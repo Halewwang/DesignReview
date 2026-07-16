@@ -7,3 +7,4 @@ data/ai-provider.json
 .DS_Store
 
 .superpowers
+.worktrees/
