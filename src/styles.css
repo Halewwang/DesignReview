@@ -71,6 +71,9 @@
   --color-electric-blue: var(--accent);
   --color-tangerine: var(--danger);
   --color-emerald: var(--success);
+  --primary-action: #0d66ff;
+  --primary-action-hover: #2f7cff;
+  --primary-action-foreground: #ffffff;
 }
 
 .dark,
@@ -3250,9 +3253,6 @@ nav button,
   overflow-y: auto !important;
 }
 
-.primary,
-.hero-button:not(.subtle),
-.action-button.primary-action,
 .choice-group button.active,
 .frame-tabs button.active,
 .segmented button.active,
@@ -3265,9 +3265,6 @@ nav button,
   box-shadow: none !important;
 }
 
-.primary:hover,
-.hero-button:not(.subtle):hover,
-.action-button.primary-action:hover,
 .choice-group button.active:hover,
 .frame-tabs button.active:hover,
 .segmented button.active:hover {
@@ -5318,6 +5315,8 @@ nav button,
   }
 
   .mobile-brand,
+  .mobile-navigation,
+  .mobile-back,
   .mobile-account,
   .mobile-account > button {
     display: inline-flex;
@@ -5325,6 +5324,7 @@ nav button,
   }
 
   .mobile-brand {
+    min-width: 0;
     gap: var(--space-2);
     min-height: 40px;
     padding: 0;
@@ -5335,9 +5335,36 @@ nav button,
     line-height: var(--line-ui);
   }
 
+  .mobile-navigation {
+    min-width: 0;
+    gap: var(--space-2);
+  }
+
+  .mobile-back {
+    flex: 0 0 auto;
+    min-width: 44px;
+    min-height: 44px;
+    gap: var(--space-1);
+    padding: 0 var(--space-2);
+    color: var(--foreground);
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: var(--section-radius);
+    font-size: var(--type-label);
+    line-height: var(--line-ui);
+  }
+
   .mobile-brand .brand-mark {
+    flex: 0 0 auto;
     width: 32px;
     height: 32px;
+  }
+
+  .mobile-brand strong {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .mobile-account {
@@ -5462,7 +5489,7 @@ nav button,
   }
 
   .review-flow-step {
-    min-height: 72px;
+    min-height: 96px;
     grid-template-columns: 1fr;
     grid-template-rows: auto auto auto;
     justify-items: center;
@@ -5480,15 +5507,16 @@ nav button,
 
   .review-flow-step strong {
     overflow: visible;
-    font-size: 10px;
-    line-height: 1.15;
+    font-size: var(--type-meta);
+    line-height: var(--line-ui);
     text-overflow: clip;
     white-space: normal;
   }
 
   .review-flow-step em {
-    font-size: 9px;
-    white-space: nowrap;
+    font-size: var(--type-meta);
+    line-height: var(--line-ui);
+    white-space: normal;
   }
 
   .workspace.detail .review-layout {
@@ -5559,6 +5587,62 @@ nav button,
     width: 100%;
     min-height: calc(var(--control-height) + var(--space-2));
     justify-content: center;
+  }
+}
+
+/* Final approved cascade: CTA, page-title, responsive labels, and recoverable form feedback. */
+.primary,
+.hero-button:not(.subtle),
+.action-button.primary-action {
+  color: var(--primary-action-foreground) !important;
+  background: var(--primary-action) !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+.primary:hover,
+.hero-button:not(.subtle):hover,
+.action-button.primary-action:hover {
+  color: var(--primary-action-foreground) !important;
+  background: var(--primary-action-hover) !important;
+}
+
+.task-page-title h2 {
+  font-size: var(--type-page) !important;
+  line-height: var(--line-page) !important;
+}
+
+.upload-label-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.upload-clear-all {
+  min-height: var(--control-height);
+  padding: 0 var(--space-2);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: var(--section-radius);
+}
+
+@media (max-width: 760px) {
+  .upload-clear-all { min-height: 44px; }
+}
+
+.field-help,
+.field-error {
+  font-size: var(--type-meta);
+  line-height: var(--line-ui);
+}
+
+.field-help { color: var(--muted); }
+.field-error { color: var(--danger); }
+
+@media (max-width: 1180px) {
+  .task-ledger-row [data-label]::before {
+    font-size: var(--type-meta);
+    line-height: var(--line-ui);
   }
 }
 

@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getAiDecisionStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "../server/services/workflow";
 import { aiImageDetail, normalizeAiReview, reviewRubric, runAiReview, toReviewIssue } from "../server/services/aiReview";
 import { dashboardLanes, defaultTaskFilters, filterIssues, filterTasks } from "../src/shared/filters";
-import { dashboardCommandCenter, locateReviewIssue, normalizeStoredReviewNavigation, resolveIssueFrameId, reviewTimeline, selectReviewRoundData, sortIssuesByPriority } from "../src/shared/reviewFlow";
+import { dashboardCommandCenter, locateReviewIssue, mobileBackTarget, normalizeStoredReviewNavigation, resolveIssueFrameId, reviewTimeline, selectReviewRoundData, sortIssuesByPriority } from "../src/shared/reviewFlow";
+import { clearUploadDraftState, validateFigmaReviewUrl } from "../src/shared/newTaskForm";
 import { partitionImageFiles, validateImageFiles } from "../src/shared/uploads";
 
 const mainSource = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
@@ -128,7 +129,7 @@ describe("AI schema validation", () => {
     }
   });
 
-  it("emits a deterministic high-confidence canvas annotation from local fallback", async () => {
+  it("keeps local fallback review content free of audit-only canvas annotations", async () => {
     const previousEnv = {
       aiConfigPath: process.env.AI_CONFIG_PATH,
       aiProviderApiKey: process.env.AI_PROVIDER_API_KEY,
@@ -178,16 +179,7 @@ describe("AI schema validation", () => {
         previousIssues: []
       });
 
-      expect(review.issues[0].annotation_suggestion).toEqual({
-        type: "rect",
-        x_percent: 54,
-        y_percent: 18,
-        width_percent: 34,
-        height_percent: 22,
-        coordinate_origin: "top_left",
-        confidence: 0.92,
-        source: "mock"
-      });
+      expect(review.issues[0]).not.toHaveProperty("annotation_suggestion");
     } finally {
       restoreEnv("AI_CONFIG_PATH", previousEnv.aiConfigPath);
       restoreEnv("AI_PROVIDER_API_KEY", previousEnv.aiProviderApiKey);
@@ -196,6 +188,30 @@ describe("AI schema validation", () => {
       restoreEnv("POSTGRES_URL", previousEnv.postgresUrl);
       restoreEnv("POSTGRES_PRISMA_URL", previousEnv.postgresPrismaUrl);
     }
+  });
+
+  it("returns a dashboard target only when mobile back navigation is meaningful", () => {
+    expect(mobileBackTarget("dashboard")).toBeNull();
+    expect(mobileBackTarget("new")).toBe("dashboard");
+    expect(mobileBackTarget("detail")).toBe("dashboard");
+    expect(mobileBackTarget("vis")).toBe("dashboard");
+  });
+
+  it("validates a recoverable Figma URL without discarding the entered value", () => {
+    expect(validateFigmaReviewUrl("figma dot com")).toEqual({
+      input: "figma dot com",
+      normalizedUrl: "",
+      error: "invalid"
+    });
+    expect(validateFigmaReviewUrl("  https://www.figma.com/design/file-key/EMKE  ")).toEqual({
+      input: "  https://www.figma.com/design/file-key/EMKE  ",
+      normalizedUrl: "https://www.figma.com/design/file-key/EMKE",
+      error: null
+    });
+  });
+
+  it("clears accepted uploads and their recoverable errors together", () => {
+    expect(clearUploadDraftState()).toEqual({ images: [], uploadErrors: {} });
   });
 
   it("accepts valid AI output with high-confidence annotations", () => {

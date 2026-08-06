@@ -22,13 +22,14 @@ import "./styles.css";
 import { formatDeductionItem } from "./shared/aiDisplay";
 import { encodeHeaderValue } from "./shared/headerEncoding";
 import { defaultTaskFilters, filterIssues, filterTasks, IssueFilters, TaskFilters } from "./shared/filters";
-import { dashboardCommandCenter, locateReviewIssue, normalizeStoredReviewNavigation, reviewTimeline, reviewUiPermissions, runAiReviewJobIfAllowed, selectReviewRoundData, sortIssuesByPriority, submitOperationReviewDraft, type ReviewAppView, type ReviewTimelineStageState } from "./shared/reviewFlow";
+import { dashboardCommandCenter, locateReviewIssue, mobileBackTarget, normalizeStoredReviewNavigation, reviewTimeline, reviewUiPermissions, runAiReviewJobIfAllowed, selectReviewRoundData, sortIssuesByPriority, submitOperationReviewDraft, type ReviewAppView, type ReviewTimelineStageState } from "./shared/reviewFlow";
 import { scoreTone } from "./shared/scoreDisplay";
 import { detectPreferredLanguage, hasHanText, languageLabel, localizeDynamicText, type Language } from "./shared/i18n";
 import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
 import { accessCodeForRoleSelection, normalizeStoredSession, type StoredSession } from "./shared/session";
 import { partitionImageFiles, validateImageFiles } from "./shared/uploads";
 import { filterVisSections, type VisDisplaySection } from "./shared/visDisplay";
+import { clearUploadDraftState, validateFigmaReviewUrl } from "./shared/newTaskForm";
 
 type Role = "设计师" | "运营" | "管理员";
 type ContentType = "电商页面" | "Amazon A+ 页面" | "官网 Banner";
@@ -230,6 +231,9 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Up to {count} images per task, each no larger than 20MB": "单个项目最多 {count} 张，单张不超过 20MB",
     "Remove image": "移除图片",
     "Figma project link": "Figma 项目链接",
+    "Paste a Figma design or file link and make sure the review account has access": "请粘贴 Figma design 或 file 链接，并确保审核账号拥有访问权限",
+    "Enter a valid Figma design or file link": "请输入有效的 Figma design 或 file 链接",
+    "Clear all": "清空全部",
     "Used to track submitters, e.g. EMKE-Hale": "用于追踪提交人，例如 EMKE-Hale",
     "Priority": "优先级",
     "Processing...": "处理中...",
@@ -623,15 +627,23 @@ function AccessScreen({ onEnter }: { onEnter: (session: Session) => void }) {
   );
 }
 
-function Shell({ session, view, onView, onLogout, onSwitchRole, children }: { session: Session; view: string; onView: (view: ReviewAppView) => void; onLogout: () => void; onSwitchRole: () => void; children: React.ReactNode }) {
+function Shell({ session, view, onView, onLogout, onSwitchRole, children }: { session: Session; view: ReviewAppView; onView: (view: ReviewAppView) => void; onLogout: () => void; onSwitchRole: () => void; children: React.ReactNode }) {
   const { t, label } = useI18n();
+  const mobileBackView = mobileBackTarget(view);
   return (
     <div className="app-shell">
       <header className="mobile-app-bar">
-        <button className="mobile-brand" type="button" onClick={() => onView("dashboard")}>
-          <span className="brand-mark"><Gauge size={17} /></span>
-          <strong>EMKE Review</strong>
-        </button>
+        <div className="mobile-navigation">
+          {view !== "dashboard" && mobileBackView ? (
+            <button className="mobile-back" aria-label={t("Back to dashboard")} onClick={() => onView("dashboard")} type="button">
+              <ArrowLeft size={18} /><span>{t("Back")}</span>
+            </button>
+          ) : null}
+          <button className="mobile-brand" type="button" onClick={() => onView("dashboard")}>
+            <span className="brand-mark"><Gauge size={17} /></span>
+            <strong>EMKE Review</strong>
+          </button>
+        </div>
         <div className="mobile-account" aria-label={t("Account and language")}>
           <LanguageSwitcher />
           <button type="button" onClick={onSwitchRole} aria-label={t("Switch role")}>
@@ -681,7 +693,7 @@ function LanguageSwitcher() {
 }
 
 function Dashboard({ session, onNew, onOpen }: { session: Session; onNew: () => void; onOpen: (id: string) => void }) {
-  const { t } = useI18n();
+  const { t, label } = useI18n();
   const { data: tasks, error, reload, loading } = useApi<Task[]>("/api/reviews", session, []);
   const [filters, setFilters] = useState<TaskFilters>(() => defaultTaskFilters(session.role));
   const [visibleTaskCount, setVisibleTaskCount] = useState(10);
@@ -747,7 +759,7 @@ function Dashboard({ session, onNew, onOpen }: { session: Session; onNew: () => 
         <div className="dashboard-secondary-groups">
           <CompactTaskGroup title={t("Pipeline")} tasks={commandCenter.liveReview} onOpen={onOpen} />
           <CompactTaskGroup title={t("Outcome watch")} tasks={commandCenter.revisionRisk} onOpen={onOpen} />
-          <CompactTaskGroup title={t("Reference archive")} tasks={commandCenter.reference.slice(0, 4)} onOpen={onOpen} />
+          <CompactTaskGroup title={label("Reference archive")} tasks={commandCenter.reference.slice(0, 4)} onOpen={onOpen} />
         </div>
 
         <section className="panel browse-panel">
@@ -943,6 +955,7 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
   const [uploadErrors, setUploadErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [figmaFieldError, setFigmaFieldError] = useState("");
   const maxUploadImages = Number(health?.maxUploadImagesPerTask ?? 9);
   const submitReason = !form.title.trim()
     ? t("Enter a task name to continue")
@@ -954,8 +967,18 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    setBusy(true);
     setError("");
+    let submittedFigmaUrl = form.figmaUrl;
+    if (sourceMode === "figma") {
+      const validation = validateFigmaReviewUrl(form.figmaUrl);
+      if (validation.error) {
+        setFigmaFieldError(validation.error === "required" ? t("Enter a Figma link to continue") : t("Enter a valid Figma design or file link"));
+        return;
+      }
+      submittedFigmaUrl = validation.normalizedUrl;
+      setFigmaFieldError("");
+    }
+    setBusy(true);
     let createdTaskId = "";
     try {
       if (sourceMode === "upload") {
@@ -971,7 +994,7 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
         onDetail(response.task.id);
         return;
       }
-      const task = await api<Task>("/api/reviews", session, { method: "POST", body: form });
+      const task = await api<Task>("/api/reviews", session, { method: "POST", body: { ...form, figmaUrl: submittedFigmaUrl } });
       createdTaskId = task.id;
       await api(`/api/reviews/${task.id}/read-figma`, session, { method: "POST" });
       onFrames(task.id);
@@ -1004,19 +1027,36 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
       }
     }));
     const rejectedByName = Object.fromEntries(rejected.map(({ file, reason }) => [file.name, reason]));
-    const readErrors = Object.fromEntries(readResults.flatMap((result) => "error" in result ? [[result.file.name, result.error]] : []));
+    const readErrors = readResults.reduce<Record<string, string>>((current, result) => {
+      if ("error" in result && result.error) current[result.file.name] = result.error;
+      return current;
+    }, {});
     const acceptedNames = new Set(accepted.map((file) => file.name));
     setUploadErrors((current) => {
       const next = { ...current };
       for (const fileName of acceptedNames) delete next[fileName];
       return { ...next, ...rejectedByName, ...readErrors };
     });
-    const drafts = readResults.flatMap((result) => "draft" in result ? [result.draft] : []);
+    const drafts = readResults.reduce<UploadedImageDraft[]>((current, result) => {
+      if ("draft" in result && result.draft) current.push(result.draft);
+      return current;
+    }, []);
     setImages((current) => [...current, ...drafts]);
   }
 
   function removeImage(id: string) {
     setImages((current) => current.filter((image) => image.id !== id));
+  }
+
+  function clearAllImages() {
+    const cleared = clearUploadDraftState<UploadedImageDraft>();
+    setImages(cleared.images);
+    setUploadErrors(cleared.uploadErrors);
+  }
+
+  function validateFigmaField() {
+    const validation = validateFigmaReviewUrl(form.figmaUrl);
+    setFigmaFieldError(validation.error === "invalid" ? t("Enter a valid Figma design or file link") : "");
   }
 
   return (
@@ -1053,7 +1093,10 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
             <section className="image-upload-field">
               <div className="upload-label-row">
                 <span>{t("Review images")}</span>
-                <span className="meta">{images.length}/{maxUploadImages}</span>
+                <span className="upload-label-actions">
+                  <span className="meta">{images.length}/{maxUploadImages}</span>
+                  {images.length > 0 || Object.keys(uploadErrors).length > 0 ? <button className="ghost upload-clear-all" type="button" onClick={clearAllImages}>{t("Clear all")}</button> : null}
+                </span>
               </div>
               <label className="image-dropzone">
                 <UploadCloud size={18} />
@@ -1078,7 +1121,26 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
               )}
             </section>
           ) : (
-            <label>{t("Figma project link")}<input value={form.figmaUrl} onChange={(event) => setForm({ ...form, figmaUrl: event.target.value })} placeholder="https://www.figma.com/design/..." required={sourceMode === "figma"} /></label>
+            <label className="figma-source-field">
+              {t("Figma project link")}
+              <input
+                value={form.figmaUrl}
+                onChange={(event) => {
+                  setForm({ ...form, figmaUrl: event.target.value });
+                  if (figmaFieldError) {
+                    const validation = validateFigmaReviewUrl(event.target.value);
+                    setFigmaFieldError(validation.error ? t("Enter a valid Figma design or file link") : "");
+                  }
+                }}
+                onBlur={validateFigmaField}
+                placeholder="https://www.figma.com/design/..."
+                required={sourceMode === "figma"}
+                aria-invalid={Boolean(figmaFieldError)}
+                aria-describedby={figmaFieldError ? "figma-url-help figma-url-error" : "figma-url-help"}
+              />
+              <small className="field-help" id="figma-url-help">{t("Paste a Figma design or file link and make sure the review account has access")}</small>
+              {figmaFieldError ? <small className="field-error" id="figma-url-error" role="alert">{figmaFieldError}</small> : null}
+            </label>
           )}
         </FormSection>
         <FormSection className="form-section submission-summary" title={t("Submission summary")}>

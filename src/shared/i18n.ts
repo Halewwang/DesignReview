@@ -52,7 +52,8 @@ const labels: Record<Language, Record<string, string>> = {
     "严重": "严重",
     "中等": "中等",
     "轻微": "轻微",
-    "建议": "建议"
+    "建议": "建议",
+    "Reference archive": "参考归档"
   },
   en: {
     "needs_revision": "Needs revision",
@@ -89,7 +90,8 @@ const labels: Record<Language, Record<string, string>> = {
     "严重": "Critical",
     "中等": "Medium",
     "轻微": "Minor",
-    "建议": "Suggestion"
+    "建议": "Suggestion",
+    "Reference archive": "Reference archive"
   }
 };
 

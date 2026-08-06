@@ -1,6 +1,19 @@
 # UI structure refresh fidelity ledger
 
-## Verification setup
+## 2026-08-06 final source-review update
+
+The final branch-review repairs are source-verified only in this entry. No new browser run or screenshot is claimed here.
+
+- The local AI fallback no longer adds a hard-coded canvas annotation. Annotation browser evidence must be created by isolated seeded audit data.
+- Non-dashboard mobile views now render a labeled back button while retaining brand, language, and account controls.
+- The new-task Figma field now provides link/access guidance, client-side `https://figma.com/(design|file)/...` validation, safe field-level feedback, and preserves its controlled input for correction.
+- Upload mode now exposes a separate `Clear all / 清空全部` action that clears accepted drafts and recoverable upload errors.
+- Final CSS-cascade checks cover the `24px/32px` new-task title, `12px/18px` mobile workflow and responsive ledger labels, and a dedicated `#0d66ff` primary-action token distinct from white selected controls.
+- The focused automated source/behavior suite passed `78/78` after first demonstrating `8` expected RED failures.
+
+The screenshots and browser observations below are the previous pass and predate these final repairs. They are retained as historical context, not current acceptance evidence. The annotation scenario, responsive screenshots, computed styles, Figma recovery, clear-all action, and mobile back behavior require a fresh isolated reseed and browser recapture.
+
+## Previous verification setup (superseded)
 
 - Accepted concepts:
   - Dashboard desktop: `/Users/murcus/.codex/generated_images/019fd231-01d8-7ef3-89ae-9be966b86859/exec-2d810720-4238-4efc-a42f-01717084fc86.png`
@@ -9,7 +22,7 @@
   - Review detail mobile: `/Users/murcus/.codex/generated_images/019fd231-01d8-7ef3-89ae-9be966b86859/exec-2367bbea-10db-4e53-a009-0e332fd27eee.png`
 - Browser method: Browser/IAB was used for the first live pass. During the final repair pass the documented IAB selector returned unavailable and browser discovery was empty, so the required fallback used standalone Playwright Core with the installed local Chrome executable.
 - Viewports and files: desktop screenshots are true PNG at exactly `1440 x 960`; mobile is true PNG at exactly `390 x 844`. PNG signatures and dimensions were verified with `file` and `sips`.
-- Final data path: isolated local JSON storage with background AI disabled; the form itself created the `Final browser upload audit` task, then the public local API ran the deterministic AI fallback.
+- Historical data path: isolated local JSON storage with background AI disabled; the form created the `Final browser upload audit` task, then the public local API ran the deterministic AI fallback that existed before the 2026-08-06 source correction.
 - Pair inspection: all four accepted concepts and all four final implementation screenshots were inspected with `view_image` in the same QA pass.
 
 ## Eight-point comparison
@@ -25,7 +38,7 @@
 | Evidence linkage | Selected issue and annotation share state and point to the reviewed frame | Deterministic local issue includes a valid rect; locating the issue activated `.annotation-note`/`.annotation-pin`, the issue card, and `accepted.png`; screenshot shows matching annotation badge `#1` and canvas rectangle | Match |
 | Mobile order | Compact workflow, decision, issues, evidence, audit, and reachable bottom action | At `390x844`: rail `y=329.86`, `h=72.30`; decision `y=414.16`, `h=66`; issues begin `y=480.16`; `scrollWidth=390`; screenshot shows the first issue above the sticky action without horizontal overflow | Match |
 
-## Browser interaction matrix
+## Previous browser interaction matrix (superseded)
 
 - Dashboard keyword/type filters update, reset works, and compact disclosure opens with Enter.
 - New-task source switches to Figma and back to upload.
@@ -48,6 +61,6 @@
 - The uploaded concept image is reused as the real review asset, so the detail canvas contains a nested command-center image; this verifies the production upload renderer and gives the annotation a visible target.
 - The sticky mobile resubmit bar remains anchored to the viewport bottom as in the accepted concept; content continues beneath it and remains reachable by scrolling.
 
-## Result
+## Previous result (superseded)
 
-All eight comparison points are `Match`. The verified core loop is dashboard -> create with valid/invalid upload feedback -> completed AI result -> issue selection -> Frame and active canvas annotation -> keyboard audit/overflow, plus administrator Settings/VIS and designer role gating.
+The previous pass recorded all eight comparison points as `Match`. That result is not current after the final source-review repairs and must not be used as completion evidence until the required isolated browser recapture is complete.

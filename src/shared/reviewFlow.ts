@@ -62,6 +62,10 @@ const liveReviewStatuses = new Set(["figma_reading", "ai_reviewing", "resubmitte
 const referenceStatuses = new Set(["approved", "archived", "withdrawn", "voided"]);
 const reviewViews = new Set<ReviewAppView>(["dashboard", "new", "frames", "detail", "vis", "settings"]);
 
+export function mobileBackTarget(view: ReviewAppView): ReviewAppView | null {
+  return view === "dashboard" ? null : "dashboard";
+}
+
 export function dashboardCommandCenter<T extends ReviewFlowTask>(
   tasks: T[],
   currentUser: ReviewFlowUser,

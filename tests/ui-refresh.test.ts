@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { resolveCssDeclarations, resolveCssValue } from "./css-cascade";
 
 const mainSource = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
 const stylesSource = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
@@ -10,6 +11,18 @@ describe("approved UI refresh contracts", () => {
     expect(shell).toContain('session.role === "管理员"');
     expect(shell).toContain('className="mobile-app-bar"');
     expect(shell).toContain('aria-label={t("Account and language")}');
+  });
+
+  it("renders a labeled dashboard back action in the mobile shell without replacing brand or account controls", () => {
+    const shell = mainSource.slice(mainSource.indexOf("function Shell"), mainSource.indexOf("function LanguageSwitcher"));
+    const mobileBack = resolveCssDeclarations(stylesSource, ".mobile-back", 390);
+
+    expect(shell).toContain('view !== "dashboard"');
+    expect(shell).toMatch(/className="mobile-back"[\s\S]*?aria-label=\{t\("Back to dashboard"\)\}[\s\S]*?onClick=\{\(\) => onView\("dashboard"\)\}/);
+    expect(shell).toContain('className="mobile-brand"');
+    expect(shell).toContain('className="mobile-account"');
+    expect(resolveCssValue(stylesSource, mobileBack["min-height"], 390)).toBe("44px");
+    expect(resolveCssValue(stylesSource, mobileBack["min-width"], 390)).toBe("44px");
   });
 
   it("defines the approved type and spacing tokens", () => {
@@ -55,15 +68,14 @@ describe("approved UI refresh contracts", () => {
   it("keeps ledger actions as native buttons and prevents a mid-width clipped ledger", () => {
     const ledger = mainSource.slice(mainSource.indexOf("function TaskLedger"), mainSource.indexOf("function TaskFilterBar"));
     const ledgerStyles = stylesSource.slice(stylesSource.indexOf(".task-ledger {"), stylesSource.indexOf("/* Option C: decision-first review detail */"));
-    const mediumBreakpoint = stylesSource.lastIndexOf("@media (max-width: 1180px)");
-    const mediumLayout = stylesSource.slice(mediumBreakpoint, stylesSource.indexOf("@media (max-width: 1280px)", mediumBreakpoint));
+    const mediumLedgerHeader = resolveCssDeclarations(stylesSource, ".task-ledger-header", 900);
 
     expect(ledger).not.toContain('<button className="task-ledger-row" role="row"');
     expect(ledger).toContain('className="task-ledger-action"');
     expect(ledger).toContain('className="lane-empty task-ledger-empty" role="row"');
     expect(ledger).toContain('role="cell" aria-colspan={columns.length}');
     expect(ledgerStyles).toContain("overflow-x: auto");
-    expect(mediumLayout).toContain(".task-ledger-header { display: none; }");
+    expect(mediumLedgerHeader.display).toBe("none");
   });
 
   it("uses the approved spacing and type tokens in the status summary", () => {
@@ -81,6 +93,45 @@ describe("approved UI refresh contracts", () => {
     expect(task).toContain('className="form-section review-assets"');
     expect(task).toContain('className="submission-summary"');
     expect(task).toContain('aria-describedby="new-task-submit-reason"');
+  });
+
+  it("provides recoverable field-level Figma validation and a distinct clear-all upload action", () => {
+    const task = mainSource.slice(mainSource.indexOf("function NewTask"), mainSource.indexOf("function FrameSelection"));
+
+    expect(task).toContain('id="figma-url-help"');
+    expect(task).toContain('id="figma-url-error"');
+    expect(task).toContain('aria-describedby={figmaFieldError ? "figma-url-help figma-url-error" : "figma-url-help"}');
+    expect(task).toContain('aria-invalid={Boolean(figmaFieldError)}');
+    expect(task).toMatch(/value=\{form\.figmaUrl\}[\s\S]*?setForm\(\{ \.\.\.form, figmaUrl: event\.target\.value \}\)/);
+    expect(task).toMatch(/className="ghost upload-clear-all"[\s\S]*?onClick=\{clearAllImages\}/);
+    expect(task).toContain('t("Clear all")');
+  });
+
+  it("resolves the final responsive cascade to approved type and action colors", () => {
+    const mobileWorkflowLabel = resolveCssDeclarations(stylesSource, ".review-flow-step strong", 390);
+    const mobileWorkflowState = resolveCssDeclarations(stylesSource, ".review-flow-step em", 390);
+    const desktopWidths = [961, 1024, 1180, 1280, 1440];
+    const responsiveWidths = [760, 900, 1180];
+    const selectedControl = resolveCssDeclarations(stylesSource, ".choice-group button.active", 1440);
+
+    for (const width of desktopWidths) {
+      const title = resolveCssDeclarations(stylesSource, ".task-page-title h2", width);
+      const primary = resolveCssDeclarations(stylesSource, ".primary", width);
+      expect(resolveCssValue(stylesSource, title["font-size"], width)).toBe("24px");
+      expect(resolveCssValue(stylesSource, title["line-height"], width)).toBe("32px");
+      expect(resolveCssValue(stylesSource, primary.background, width)).toBe("#0d66ff");
+      expect(resolveCssValue(stylesSource, primary.color, width)).toBe("#ffffff");
+    }
+    for (const workflowText of [mobileWorkflowLabel, mobileWorkflowState]) {
+      expect(resolveCssValue(stylesSource, workflowText["font-size"], 390)).toBe("12px");
+      expect(resolveCssValue(stylesSource, workflowText["line-height"], 390)).toBe("18px");
+    }
+    for (const width of responsiveWidths) {
+      const responsiveLedgerLabel = resolveCssDeclarations(stylesSource, ".task-ledger-row [data-label]::before", width);
+      expect(resolveCssValue(stylesSource, responsiveLedgerLabel["font-size"], width)).toBe("12px");
+      expect(resolveCssValue(stylesSource, responsiveLedgerLabel["line-height"], width)).toBe("18px");
+    }
+    expect(resolveCssValue(stylesSource, selectedControl.background, 1440)).toBe("#f5f5f5");
   });
 
   it("keeps final new-task spacing and controls on the approved tokens", () => {
@@ -158,8 +209,11 @@ describe("approved UI refresh contracts", () => {
   it("groups secondary review evidence into accessible audit disclosures", () => {
     const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function ReviewFlowRail"));
     const disclosure = detail.slice(detail.indexOf("function AuditDisclosure"), detail.indexOf("function WorkflowOverflowMenu"));
-    const mobileReview = stylesSource.slice(stylesSource.lastIndexOf("@media (max-width: 760px)"));
-    const narrowMobileReview = stylesSource.slice(stylesSource.lastIndexOf("@media (max-width: 380px)"));
+    const mobileDecisionActions = resolveCssDeclarations(stylesSource, ".decision-strip-actions", 390);
+    const mobileWorkspace = resolveCssDeclarations(stylesSource, ".workspace.detail", 390);
+    const narrowDecisionActions = resolveCssDeclarations(stylesSource, ".decision-strip-actions", 380);
+    const narrowPrimary = resolveCssDeclarations(stylesSource, ".decision-strip-actions .primary", 380);
+    const narrowOverflow = resolveCssDeclarations(stylesSource, ".workflow-overflow summary", 380);
 
     expect(detail).toContain("function AuditDisclosure");
     expect(detail).toContain('className="review-issues-region"');
@@ -170,23 +224,24 @@ describe("approved UI refresh contracts", () => {
     expect(stylesSource).toMatch(/@media \(max-width: 760px\)[\s\S]*?\.review-issues-region[\s\S]*?order:\s*2/);
     expect(stylesSource).toMatch(/@media \(max-width: 760px\)[\s\S]*?\.review-evidence-region[\s\S]*?order:\s*3/);
     expect(stylesSource).toMatch(/@media \(max-width: 760px\)[\s\S]*?\.review-audit-region[\s\S]*?order:\s*4/);
-    expect(mobileReview).toMatch(/\.decision-strip-actions\s*\{[\s\S]*?position:\s*fixed/);
-    expect(mobileReview).toMatch(/\.decision-strip-actions\s*\{[\s\S]*?env\(safe-area-inset-bottom\)/);
-    expect(mobileReview).toMatch(/\.workspace\.detail\s*\{[\s\S]*?padding-bottom:\s*calc\(/);
-    expect(narrowMobileReview).toMatch(/\.decision-strip-actions\s*\{[\s\S]*?grid-template-columns:\s*1fr/);
-    expect(narrowMobileReview).toMatch(/\.decision-strip-actions \.primary\s*\{[\s\S]*?white-space:\s*normal/);
-    expect(narrowMobileReview).toMatch(/\.decision-strip-actions \.primary\s*\{[\s\S]*?min-width:\s*0/);
-    expect(narrowMobileReview).toMatch(/\.workflow-overflow summary\s*\{[\s\S]*?min-height:\s*calc\(var\(--control-height\) \+ var\(--space-2\)\)/);
+    expect(mobileDecisionActions.position).toBe("fixed");
+    expect(mobileDecisionActions.inset).toContain("env(safe-area-inset-bottom)");
+    expect(mobileWorkspace["padding-bottom"]).toContain("calc(");
+    expect(narrowDecisionActions["grid-template-columns"]).toBe("1fr");
+    expect(narrowPrimary["white-space"]).toBe("normal");
+    expect(narrowPrimary["min-width"]).toBe("0");
+    expect(narrowOverflow["min-height"]).toBe("calc(var(--control-height) + var(--space-2))");
   });
 
   it("keeps the five-stage workflow compact and horizontal on mobile", () => {
-    const mobileReview = stylesSource.slice(stylesSource.lastIndexOf("@media (max-width: 760px)"));
-    const mobileRail = mobileReview.slice(mobileReview.indexOf(".review-flow-rail {"), mobileReview.indexOf(".review-flow-step {"));
+    const mobileRail = resolveCssDeclarations(stylesSource, ".review-flow-rail", 390);
+    const mobileStep = resolveCssDeclarations(stylesSource, ".review-flow-step", 390);
+    const mobileLabel = resolveCssDeclarations(stylesSource, ".review-flow-step strong", 390);
 
-    expect(mobileReview).toMatch(/\.review-flow-rail\s*\{[\s\S]*?grid-template-columns:\s*repeat\(5, minmax\(0, 1fr\)\)/);
-    expect(mobileReview).toMatch(/\.review-flow-step\s*\{[\s\S]*?min-height:\s*72px/);
-    expect(mobileReview).toMatch(/\.review-flow-step strong\s*\{[\s\S]*?white-space:\s*normal/);
-    expect(mobileRail).not.toContain("grid-template-columns: 1fr");
+    expect(mobileRail["grid-template-columns"]).toBe("repeat(5, minmax(0, 1fr))");
+    expect(mobileStep["min-height"]).toBe("96px");
+    expect(mobileLabel["white-space"]).toBe("normal");
+    expect(mobileRail["grid-template-columns"]).not.toBe("1fr");
   });
 
   it("uses native disclosure semantics for ordinary overflow buttons", () => {

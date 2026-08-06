@@ -476,17 +476,7 @@ function mockReview(
       task.contentType === "Amazon A+ 页面"
         ? { zh: "Amazon PDP / A+ Content Rules", en: "Amazon PDP / A+ Content Rules" }
         : { zh: "Design Principles", en: "Design Principles" },
-    must_fix: index === 0,
-    annotation_suggestion: {
-      type: "rect",
-      x_percent: 54,
-      y_percent: 18,
-      width_percent: 34,
-      height_percent: 22,
-      coordinate_origin: "top_left",
-      confidence: 0.92,
-      source: "mock"
-    }
+    must_fix: index === 0
   }));
 
   const dimension_scores = previousIssues.length

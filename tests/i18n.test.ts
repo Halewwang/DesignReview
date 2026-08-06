@@ -17,6 +17,8 @@ describe("language preference", () => {
     expect(languageLabel("zh", "needs_revision")).toBe("需修改");
     expect(languageLabel("en", "needs_revision")).toBe("Needs revision");
     expect(languageLabel("en", "官网 Banner")).toBe("Website banner");
+    expect(languageLabel("zh", "Reference archive")).toBe("参考归档");
+    expect(languageLabel("en", "Reference archive")).toBe("Reference archive");
   });
 
   it("localizes stored review logs and AI text for English display", () => {
