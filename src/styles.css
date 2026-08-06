@@ -38,6 +38,23 @@
   --font-sans: Inter, system-ui, sans-serif;
   --font-display: Inter, system-ui, sans-serif;
   --font-body: Inter, system-ui, sans-serif;
+  --type-page: 24px;
+  --type-section: 18px;
+  --type-row: 15px;
+  --type-body: 14px;
+  --type-label: 13px;
+  --type-meta: 12px;
+  --line-page: 32px;
+  --line-section: 26px;
+  --line-row: 22px;
+  --line-body: 22px;
+  --line-ui: 18px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
   --field-border: var(--border);
   --color-absolute-zero: #000000;
   --color-charcoal-canvas: var(--background);
@@ -119,7 +136,8 @@ body {
   background: #050505;
   color: var(--color-vapor-white);
   font-family: var(--font-body);
-  font-size: 14px;
+  font-size: var(--type-body);
+  line-height: var(--line-body);
   letter-spacing: 0;
   text-rendering: geometricPrecision;
 }
@@ -176,11 +194,11 @@ h1, h2, h3 {
   letter-spacing: 0;
   margin: 0;
 }
-h1 { font-size: clamp(28px, 3vw, 40px); line-height: 1.06; margin-top: 8px; font-weight: 650; }
-h2 { font-size: 23px; line-height: 1.08; font-weight: 650; }
-h3 { font-size: 15px; line-height: 1.2; font-weight: 650; }
-p { color: var(--color-ash-gray); line-height: 1.45; font-size: 13px; }
-label { display: grid; gap: 7px; color: var(--color-silver-mist); font-size: 12px; margin-top: 12px; }
+h1 { font-size: var(--type-page); line-height: var(--line-page); margin-top: var(--space-2); font-weight: 650; }
+h2 { font-size: var(--type-section); line-height: var(--line-section); font-weight: 650; }
+h3 { font-size: var(--type-row); line-height: var(--line-row); font-weight: 650; }
+p { color: var(--color-ash-gray); line-height: var(--line-body); font-size: var(--type-body); }
+label { display: grid; gap: 7px; color: var(--color-silver-mist); font-size: var(--type-label); line-height: var(--line-ui); margin-top: var(--space-3); }
 input, select, textarea {
   width: 100%;
   background: #111111;
@@ -189,10 +207,14 @@ input, select, textarea {
   border-radius: 8px;
   padding: 10px 12px;
   outline: none;
-  font-size: 13px;
+  font-size: var(--type-body);
+  line-height: var(--line-ui);
 }
 textarea { min-height: 96px; resize: vertical; }
-input:focus, select:focus, textarea:focus { border-color: var(--color-electric-blue); }
+input:focus, select:focus, textarea:focus {
+  border-color: var(--color-electric-blue);
+  box-shadow: 0 0 0 var(--space-1) color-mix(in oklch, var(--focus) 18%, transparent);
+}
 .primary, .ghost, .danger, .brand, nav button, .action-button {
   display: inline-flex;
   align-items: center;
@@ -306,7 +328,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--color-electric-b
 .sidebar-nav > span {
   margin: 10px 8px 6px;
   color: #9a9a9a;
-  font-size: 12px;
+  font-size: var(--type-meta);
+  line-height: var(--line-ui);
 }
 .sidebar-nav button,
 .sidebar-link {
@@ -1323,12 +1346,18 @@ h3 {
   font-weight: 740;
 }
 
-p,
+p {
+  font-size: var(--type-body);
+  line-height: var(--line-body);
+}
+
 .meta,
 .metric span,
 .log span,
 .setting span {
   color: var(--muted);
+  font-size: var(--type-meta);
+  line-height: var(--line-ui);
 }
 
 .access-card,
@@ -1375,12 +1404,16 @@ input:focus,
 select:focus,
 textarea:focus {
   border-color: var(--focus);
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--focus) 18%, transparent);
+  box-shadow: 0 0 0 var(--space-1) color-mix(in oklch, var(--focus) 18%, transparent);
+}
+
+.mobile-app-bar {
+  display: none;
 }
 
 .app-shell {
   min-height: 100vh;
-  grid-template-columns: 244px minmax(0, 1fr);
+  grid-template-columns: 208px minmax(0, 1fr);
   gap: 0;
   padding: 26px;
   background: #000;
@@ -1426,13 +1459,15 @@ textarea:focus {
 .sidebar-brand strong,
 .sidebar-user strong {
   color: var(--foreground);
-  font-size: 15px;
+  font-size: var(--type-row);
+  line-height: var(--line-row);
 }
 
 .sidebar-brand small,
 .sidebar-user small {
   color: color-mix(in oklch, var(--muted) 86%, black);
-  font-size: 12px;
+  font-size: var(--type-meta);
+  line-height: var(--line-ui);
 }
 
 .sidebar-nav {
@@ -1442,7 +1477,8 @@ textarea:focus {
 
 .sidebar-nav > span {
   color: color-mix(in oklch, var(--muted) 72%, black);
-  font-size: 11px;
+  font-size: var(--type-meta);
+  line-height: var(--line-ui);
   letter-spacing: .06em;
   text-transform: uppercase;
 }
@@ -1507,7 +1543,8 @@ textarea:focus {
   background: transparent;
   border: 1px solid var(--border);
   border-radius: 999px;
-  font-size: 12px;
+  font-size: var(--type-label);
+  line-height: var(--line-ui);
 }
 
 .sidebar-session-actions button:hover {
@@ -4560,7 +4597,8 @@ textarea,
 .filter-bar select,
 .issue-filter-bar select {
   min-height: var(--control-height);
-  font-size: 12.5px;
+  font-size: var(--type-body);
+  line-height: var(--line-ui);
   border-radius: var(--section-radius);
 }
 
@@ -4577,8 +4615,8 @@ nav button,
 .zoom-controls button {
   min-width: 0;
   max-width: 100%;
-  font-size: 12.5px;
-  line-height: 1.15;
+  font-size: var(--type-label);
+  line-height: var(--line-ui);
 }
 
 .primary,
@@ -4926,5 +4964,85 @@ nav button,
 @media (max-width: 900px) {
   .operation-review-form {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 760px) {
+  .app-shell {
+    display: block;
+    padding: 0;
+  }
+
+  .sidebar {
+    display: none;
+  }
+
+  .mobile-app-bar {
+    position: fixed;
+    inset: 0 0 auto;
+    z-index: 20;
+    min-height: 64px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    color: var(--foreground);
+    background: color-mix(in oklch, var(--surface) 94%, transparent);
+    border-bottom: 1px solid var(--separator);
+    backdrop-filter: blur(14px);
+  }
+
+  .mobile-brand,
+  .mobile-account,
+  .mobile-account > button {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .mobile-brand {
+    gap: var(--space-2);
+    min-height: 40px;
+    padding: 0;
+    color: var(--foreground);
+    background: transparent;
+    border: 0;
+    font-size: var(--type-label);
+    line-height: var(--line-ui);
+  }
+
+  .mobile-brand .brand-mark {
+    width: 32px;
+    height: 32px;
+  }
+
+  .mobile-account {
+    gap: var(--space-2);
+  }
+
+  .mobile-account .language-switcher {
+    width: 104px;
+  }
+
+  .mobile-account .language-switcher button {
+    min-height: 32px;
+  }
+
+  .mobile-account > button {
+    padding: 0;
+    background: transparent;
+    border: 0;
+  }
+
+  .mobile-account .avatar {
+    width: 36px;
+    height: 36px;
+    font-size: var(--type-meta);
+  }
+
+  .app-main {
+    padding-top: 64px;
+    border: 0;
+    border-radius: 0;
   }
 }

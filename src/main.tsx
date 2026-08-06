@@ -609,6 +609,18 @@ function Shell({ session, view, onView, onLogout, onSwitchRole, children }: { se
   const { t, label } = useI18n();
   return (
     <div className="app-shell">
+      <header className="mobile-app-bar">
+        <button className="mobile-brand" type="button" onClick={() => onView("dashboard")}>
+          <span className="brand-mark"><Gauge size={17} /></span>
+          <strong>EMKE Review</strong>
+        </button>
+        <div className="mobile-account" aria-label={t("Account and language")}>
+          <LanguageSwitcher />
+          <button type="button" onClick={onSwitchRole} aria-label={t("Switch role")}>
+            <span className="avatar">{avatarText(session.name)}</span>
+          </button>
+        </div>
+      </header>
       <aside className="sidebar">
         <button className="sidebar-brand" type="button" onClick={() => onView("dashboard")}>
           <span className="brand-mark"><Gauge size={17} /></span>
@@ -621,7 +633,11 @@ function Shell({ session, view, onView, onLogout, onSwitchRole, children }: { se
         </nav>
         <div className="sidebar-footer">
           <LanguageSwitcher />
-          <button className={`sidebar-link ${view === "settings" ? "active" : ""}`} type="button" onClick={() => onView("settings")}><Settings size={15} /> {t("Settings")}</button>
+          {session.role === "管理员" ? (
+            <button className={`sidebar-link ${view === "settings" ? "active" : ""}`} type="button" onClick={() => onView("settings")}>
+              <Settings size={16} /> {t("Settings")}
+            </button>
+          ) : null}
           <div className="sidebar-user"><div className="avatar" title={`${label(session.role)} ${session.name}`}>{avatarText(session.name)}</div><span><strong>{session.name}</strong><small>{label(session.role)}</small></span></div>
           <div className="sidebar-session-actions">
             <button type="button" onClick={onSwitchRole}>{t("Switch role")}</button>
