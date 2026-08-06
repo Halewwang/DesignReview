@@ -235,6 +235,15 @@ describe("approved UI refresh contracts", () => {
     expect(issueScroll["max-height"]).toBe("none");
   });
 
+  it("centers every decision summary label inside its pill", () => {
+    const summaryPill = resolveCssDeclarations(stylesSource, ".decision-strip-summary > span:not(.status)", 1440);
+
+    expect(summaryPill["align-items"]).toBe("center");
+    expect(summaryPill["justify-content"]).toBe("center");
+    expect(resolveCssValue(stylesSource, summaryPill["line-height"], 1440)).toBe("18px");
+    expect(resolveCssValue(stylesSource, summaryPill["min-height"], 1440)).toBe("32px");
+  });
+
   it("gives an administrator in needs revision exactly one primary decision", () => {
     const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function ReviewFlowRail"));
     const primaryAction = detail.slice(detail.indexOf("const primaryAction"), detail.indexOf("const secondaryAction"));
