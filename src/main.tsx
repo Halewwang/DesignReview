@@ -847,7 +847,7 @@ function TaskLedger({ tasks, onOpen, emptyText }: { tasks: Task[]; onOpen: (id: 
             <span className="task-ledger-action" role="cell" data-label={columns[6]}><button type="button" onClick={() => onOpen(task.id)}>{t("Open")} <ChevronRight size={14} /></button></span>
           </div>
         ))}
-        {emptyText ? <div className="lane-empty">{emptyText}</div> : null}
+        {emptyText ? <div className="lane-empty task-ledger-empty" role="row"><span role="cell" aria-colspan={columns.length}>{emptyText}</span></div> : null}
       </div>
     </div>
   );
@@ -1028,7 +1028,7 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
         </div>
         <button className="ghost" type="button" onClick={onBack}><ArrowLeft size={15} /> {t("Back")}</button>
       </div>
-      <form className="panel form-panel" onSubmit={submit}>
+      <form className="panel form-panel" onSubmit={submit} aria-busy={busy}>
         <FormSection className="form-section basic-information" title={t("Basic information")}>
           <label>{t("Task name")}<input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} placeholder={t("Example: Mother's Day website banner review")} required /></label>
           <fieldset className="choice-field">
@@ -1061,7 +1061,7 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
                 <small>{t("Up to {count} images per task, each no larger than 20MB", { count: maxUploadImages })}</small>
                 <input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={(event) => { pickImages(event.target.files); event.currentTarget.value = ""; }} />
               </label>
-              {Object.entries(uploadErrors).map(([fileName, reason]) => <div className="upload-feedback error-inline" key={fileName}>{fileName}: {reason}</div>)}
+              {Object.entries(uploadErrors).map(([fileName, reason]) => <div className="upload-feedback error-inline" role="alert" key={fileName}>{fileName}: {reason}</div>)}
               {images.length > 0 && (
                 <div className="upload-preview-grid">
                   {images.map((image) => (
@@ -1099,7 +1099,7 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
             </fieldset>
           </div>
         </FormSection>
-        {error && <div className="error">{error}</div>}
+        {error && <div className="error" role="alert">{error}</div>}
         <div className="form-submit">
           <p className="submit-reason" id="new-task-submit-reason" aria-live="polite">{submitReason}</p>
           <button className="primary" type="submit" disabled={busy || Boolean(submitReason)} aria-describedby="new-task-submit-reason">{busy ? t("Processing...") : sourceMode === "upload" ? t("Create and AI review ({count})", { count: images.length }) : t("Read Figma")} <ChevronRight size={16} /></button>
@@ -1423,7 +1423,7 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   const secondaryAction = canAdminApprove ? renderRecoveryAction("workflow-overflow-action") : null;
 
   return (
-    <main className="workspace detail">
+    <main className="workspace detail" aria-busy={aiReviewing || resubmitBusy || adminApproveBusy || operationBusy}>
       <section className="detail-head">
         <div className="detail-title-block">
           {editingMeta ? (
@@ -1455,7 +1455,7 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
         primaryAction={primaryAction}
         overflow={<WorkflowOverflowMenu secondaryAction={secondaryAction} reload={reload} canWithdraw={canWithdraw} withdrawTask={withdrawTask} canDelete={canDelete} deleteTask={deleteTask} />}
       />
-      {(loadError || error) && <div className="error">{loadError || error}</div>}
+      {(loadError || error) && <div className="error" role="alert">{loadError || error}</div>}
       {aiReviewing && <AiReviewProgressPanel minutes={reviewAgeMinutes} job={detailData.job} onRefresh={reload} />}
       <section className="review-layout">
         <aside className="review-issues-region">

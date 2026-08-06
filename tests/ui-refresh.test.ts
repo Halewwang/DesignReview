@@ -52,6 +52,8 @@ describe("approved UI refresh contracts", () => {
 
     expect(ledger).not.toContain('<button className="task-ledger-row" role="row"');
     expect(ledger).toContain('className="task-ledger-action"');
+    expect(ledger).toContain('className="lane-empty task-ledger-empty" role="row"');
+    expect(ledger).toContain('role="cell" aria-colspan={columns.length}');
     expect(ledgerStyles).toContain("overflow-x: auto");
     expect(mediumLayout).toContain(".task-ledger-header { display: none; }");
   });
@@ -71,6 +73,18 @@ describe("approved UI refresh contracts", () => {
     expect(task).toContain('className="form-section review-assets"');
     expect(task).toContain('className="submission-summary"');
     expect(task).toContain('aria-describedby="new-task-submit-reason"');
+  });
+
+  it("keeps final new-task spacing and controls on the approved tokens", () => {
+    const finalTaskStylesStart = stylesSource.lastIndexOf(".task-workspace .choice-field legend {");
+    const finalTaskStyles = stylesSource.slice(finalTaskStylesStart, stylesSource.indexOf("@media (max-width: 1180px)", finalTaskStylesStart));
+
+    expect(finalTaskStyles).toContain("margin-bottom: var(--space-2) !important");
+    expect(finalTaskStyles).toContain("background: var(--field-background) !important");
+    expect(finalTaskStyles).toContain("border-color: var(--border) !important");
+    expect(finalTaskStyles).toContain("min-height: 44px !important");
+    expect(finalTaskStyles).toContain("gap: var(--space-2) !important");
+    expect(finalTaskStyles).toContain("padding: var(--space-8) !important");
   });
 
   it("places the decision strip before evidence and isolates destructive actions", () => {
@@ -143,5 +157,17 @@ describe("approved UI refresh contracts", () => {
     expect(narrowMobileReview).toMatch(/\.decision-strip-actions \.primary\s*\{[\s\S]*?white-space:\s*normal/);
     expect(narrowMobileReview).toMatch(/\.decision-strip-actions \.primary\s*\{[\s\S]*?min-width:\s*0/);
     expect(narrowMobileReview).toMatch(/\.workflow-overflow summary\s*\{[\s\S]*?min-height:\s*calc\(var\(--control-height\) \+ var\(--space-2\)\)/);
+  });
+
+  it("provides global focus and reduced-motion behavior", () => {
+    expect(stylesSource).toMatch(/:focus-visible\s*\{/);
+    expect(stylesSource).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
+    expect(stylesSource).toMatch(/min-height:\s*44px/);
+  });
+
+  it("uses live feedback for asynchronous task creation and review errors", () => {
+    expect(mainSource).toContain('role="alert"');
+    expect(mainSource).toContain('aria-live="polite"');
+    expect(mainSource).toContain("aria-busy");
   });
 });
