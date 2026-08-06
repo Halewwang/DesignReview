@@ -123,11 +123,20 @@ describe("approved UI refresh contracts", () => {
 
   it("groups secondary review evidence into accessible audit disclosures", () => {
     const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function ReviewFlowRail"));
+    const disclosure = detail.slice(detail.indexOf("function AuditDisclosure"), detail.indexOf("function WorkflowOverflowMenu"));
+    const mobileReview = stylesSource.slice(stylesSource.lastIndexOf("@media (max-width: 760px)"));
+
     expect(detail).toContain("function AuditDisclosure");
     expect(detail).toContain('className="review-issues-region"');
     expect(detail).toContain('className="review-evidence-region"');
     expect(detail).toContain('className="review-audit-region"');
+    expect(disclosure).toContain('<details className="audit-disclosure" open={defaultOpen}>');
+    expect(disclosure).toContain("<summary>");
     expect(stylesSource).toMatch(/@media \(max-width: 760px\)[\s\S]*?\.review-issues-region[\s\S]*?order:\s*2/);
     expect(stylesSource).toMatch(/@media \(max-width: 760px\)[\s\S]*?\.review-evidence-region[\s\S]*?order:\s*3/);
+    expect(stylesSource).toMatch(/@media \(max-width: 760px\)[\s\S]*?\.review-audit-region[\s\S]*?order:\s*4/);
+    expect(mobileReview).toMatch(/\.decision-strip-actions\s*\{[\s\S]*?position:\s*fixed/);
+    expect(mobileReview).toMatch(/\.decision-strip-actions\s*\{[\s\S]*?env\(safe-area-inset-bottom\)/);
+    expect(mobileReview).toMatch(/\.workspace\.detail\s*\{[\s\S]*?padding-bottom:\s*calc\(/);
   });
 });

@@ -5337,7 +5337,7 @@ nav button,
 
 @media (max-width: 760px) {
   .workspace.detail {
-    padding-bottom: calc(var(--space-6) + env(safe-area-inset-bottom));
+    padding-bottom: calc(var(--control-height) + var(--space-8) + env(safe-area-inset-bottom));
   }
 
   .workspace.detail .review-layout {
@@ -5359,5 +5359,28 @@ nav button,
   .review-audit-region {
     grid-column: auto;
     order: 4;
+  }
+
+  .decision-strip-actions {
+    position: fixed;
+    z-index: 30;
+    inset: auto var(--space-3) calc(var(--space-2) + env(safe-area-inset-bottom));
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    flex-wrap: nowrap;
+    padding: var(--space-2);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--section-radius);
+    box-shadow: var(--shadow);
+  }
+
+  .decision-strip-actions .primary {
+    width: 100%;
+  }
+
+  .workflow-overflow [role="menu"] {
+    top: auto;
+    bottom: calc(100% + var(--space-2));
   }
 }
