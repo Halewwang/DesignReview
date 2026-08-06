@@ -2,48 +2,52 @@
 
 ## Verification setup
 
-- Accepted references:
+- Accepted concepts:
   - Dashboard desktop: `/Users/murcus/.codex/generated_images/019fd231-01d8-7ef3-89ae-9be966b86859/exec-2d810720-4238-4efc-a42f-01717084fc86.png`
   - Review detail desktop: `/Users/murcus/.codex/generated_images/019fd231-01d8-7ef3-89ae-9be966b86859/exec-0c06f3fe-3457-43a0-a1c3-fe8b138bece7.png`
   - New task desktop: `/Users/murcus/.codex/generated_images/019fd231-01d8-7ef3-89ae-9be966b86859/exec-221bd227-cfb6-4165-a66f-93eba2605f0f.png`
   - Review detail mobile: `/Users/murcus/.codex/generated_images/019fd231-01d8-7ef3-89ae-9be966b86859/exec-2367bbea-10db-4e53-a009-0e332fd27eee.png`
-- Screenshot method: Codex in-app Browser using its Playwright-backed DOM and `tab.screenshot()` APIs. File chooser automation was deliberately avoided; a temporary upload review was created through the public local API and completed with the local AI fallback.
-- Native viewports: desktop `1440 x 960`; mobile `390 x 844`.
-- Data isolation: `REVIEWS_DB_PATH=/tmp/emke-ui-audit-reviews.json`, background AI disabled, local admin code scoped to this dev-server process.
-- Accepted implementation screenshots are the four PNG files beside this ledger.
+- Browser method: Browser/IAB was used for the first live pass. During the final repair pass the documented IAB selector returned unavailable and browser discovery was empty, so the required fallback used standalone Playwright Core with the installed local Chrome executable.
+- Viewports and files: desktop screenshots are true PNG at exactly `1440 x 960`; mobile is true PNG at exactly `390 x 844`. PNG signatures and dimensions were verified with `file` and `sips`.
+- Final data path: isolated local JSON storage with background AI disabled; the form itself created the `Final browser upload audit` task, then the public local API ran the deterministic AI fallback.
+- Pair inspection: all four accepted concepts and all four final implementation screenshots were inspected with `view_image` in the same QA pass.
 
-## Interaction and permission checks
+## Eight-point comparison
 
-- Designer login can see its own seeded task, open the priority card, and reach the review detail.
-- The single primary action stays visible; `More` exposes refresh, withdraw, and void without creating a second primary action.
-- `在画布中定位` activates both the issue card and its frame; the active Frame and canvas remain synchronized.
-- Supporting history disclosures open and close independently; the audit log expanded from a 38 px summary to a 194 px content panel.
-- At `390 x 844`, the action strip begins at y=613, and the opened `More` menu fits inside the viewport (`x=195`, `right=359`, `bottom=783`) with no horizontal overflow.
-- Administrator detail exposes the `通过` action. Administrator VIS exposes the source editor; designer VIS remains read-only (`0` editor regions, `1` reader, `78` section buttons).
+| Comparison point | Concept evidence | Render evidence | Resolution |
+| --- | --- | --- | --- |
+| Copy and navigation | Code-native Workbench/VIS labels; settings absent for ordinary roles | Designer Settings count `0`; administrator Settings entry and page both visible; administrator VIS editor visible; designer paths unchanged | Match |
+| First-viewport hierarchy | Compact metrics, dominant priority queue, ledger beneath | `dashboard-desktop.png`; one-task priority panel is content-sized and the full dashboard measured `scrollHeight=960` | Match |
+| Typography | Clear display, heading, body, meta, and numeric hierarchy | Computed styles: page body `14px/22px`; detail title `23px/24.15px`; section heading `14px/22px`; supporting copy `12px/16.8px` | Match |
+| Palette and borders | True black ground, charcoal panels, white copy, blue focus/primary, semantic status colors | Computed body background `rgb(0,0,0)`; decision panel background `oklch(0.199464 0 258.37)`; border `oklch(0.28 0 258.37 / 0.64)`; screenshots show blue focus/annotation and red/yellow issue states | Match |
+| Container and spacing | Open working regions with no large empty panels | Dashboard single-task panel collapses to content; populated two-column new-task form, summary, and CTA all fit in `1440x960`; no desktop horizontal overflow | Match |
+| Review action hierarchy | Workflow and decision before evidence; one primary action; destructive actions under More | `review-detail-desktop.png`; keyboard-opened overflow exposes Refresh/Withdraw/Void, contains ordinary buttons with no false menu role, and Tab reaches the first action | Match |
+| Evidence linkage | Selected issue and annotation share state and point to the reviewed frame | Deterministic local issue includes a valid rect; locating the issue activated `.annotation-note`/`.annotation-pin`, the issue card, and `accepted.png`; screenshot shows matching annotation badge `#1` and canvas rectangle | Match |
+| Mobile order | Compact workflow, decision, issues, evidence, audit, and reachable bottom action | At `390x844`: rail `y=329.86`, `h=72.30`; decision `y=414.16`, `h=66`; issues begin `y=480.16`; `scrollWidth=390`; screenshot shows the first issue above the sticky action without horizontal overflow | Match |
 
-## Visual comparison
+## Browser interaction matrix
 
-1. **Application shell and hierarchy** — The implementation preserves the accepted black command-center shell, fixed desktop rail, compact brand block, language switcher, account controls, and mobile top bar. Content begins on a consistent 24-28 px inset rather than floating in oversized containers.
-2. **Dashboard command center** — KPI strip, priority queue, collapsed secondary lanes, filters, and ledger follow the accepted reading order. After visual QA, the one-item priority panel was reduced from about 350 px to 211 px and the complete dashboard now fits in the 960 px viewport.
-3. **Decision-first review detail** — Workflow steps and the decision strip lead the page, followed by the canvas/evidence split. There is one prominent resubmit or admin-approve action and one compact overflow control, matching the accepted action hierarchy.
-4. **Evidence-to-canvas relationship** — Issue severity, category, verdict, location, rationale, recommendation, and VIS basis are grouped in the right evidence rail; locating an issue synchronizes the selected Frame and active issue state. Audit material is collapsed below the working canvas.
-5. **New task composition** — The desktop form now uses two balanced columns for basic information and assets, with submission summary and CTA spanning the width. The whole empty form fits at `1440 x 960` (`scrollHeight=960`) while touch targets remain at least 40-44 px.
-6. **Responsive detail** — At `390 x 844`, the sidebar becomes a compact header, title and metadata wrap without horizontal overflow, workflow steps stack, the action strip remains reachable in the first viewport, and evidence/canvas/audit continue in a single reading column.
-7. **Typography and rhythm** — Display, heading, body, meta, and numeric roles use the approved type tokens with tighter headings and more relaxed supporting copy. Status, score, and issue count remain visually distinct without competing with the page title or primary action.
+- Dashboard keyword/type filters update, reset works, and compact disclosure opens with Enter.
+- New-task source switches to Figma and back to upload.
+- A valid PNG and invalid GIF selected together produce both accepted and rejected feedback; the populated summary reflects title, one accepted image, submitter, and urgent priority.
+- `创建并 AI 初审 (1)` becomes enabled, creates a real upload review, and the deterministic fallback completes it at score 76 / needs revision.
+- `在画布中定位` selects the issue, its Frame, and active canvas annotation.
+- Audit disclosure and More overflow open from the keyboard; Tab reaches an overflow action.
+- Administrator Settings navigation/page, VIS editor, VIS search/section selection, and full-source disclosure via Enter all passed.
 
-## Above-the-fold copy differences
+## Above-the-fold copy diff
 
-- Dashboard reference uses a sample identity (`Hi, Hale`) and sample queue labels (`我的下一步`, `全部审核`). The implementation uses the authenticated local identity (`Hi,EMKE-Hale`) and product-source terms (`优先处理`, `浏览全部审核`) while preserving the same information architecture.
-- Detail reference uses the sample project `ESFTR1350X5W`. The implementation uses the seeded task `Amazon A+ Hero 视觉复审`, its real round/status/score, and the existing AI-only workflow labels.
-- New-task reference includes a longer introductory sentence. The implementation keeps the title plus compact section labels and moves actionable guidance beside the controls, reducing duplicate copy and keeping the summary/CTA in the first desktop viewport.
+- Concept sample identities and task names (`Hale`, `ESFTR1350X5W`) are replaced by isolated runtime evidence (`Final-QA`, `Final browser upload audit`).
+- Dashboard source-native labels remain `优先处理` and `浏览全部审核`; they carry the accepted concept's `我的下一步` and `全部审核` roles without introducing new workflow semantics.
+- Detail keeps the repository's AI-only workflow labels (`提交/选图`, `AI 分析`, `AI 结论`, `返修闭环`, `通过归档`) and real result metadata.
+- New-task retains code-native section names and adds no unapproved copy. Its populated evidence intentionally includes an English QA description so the accepted/rejected upload and summary states remain unmistakable.
 
-## Accepted deviations
+## Intentional deviations
 
-- Counts, timestamps, issue quantity, and names reflect isolated runtime data rather than the reference mock data.
-- The desktop dashboard keeps one priority task as a readable full-width row instead of synthesizing multiple sample rows; its panel now collapses to content height, so this no longer wastes the remaining viewport.
-- The review canvas displays the uploaded accepted reference image used to seed the audit task. This creates a nested UI image inside the canvas but exercises the real upload-image rendering path.
-- Mobile preserves the production workflow labels and the actual three-line title wrap. No clipping, horizontal overflow, or unreachable actions were observed.
+- Counts, timestamps, identity, and task title come from isolated runtime data rather than static concept examples.
+- The uploaded concept image is reused as the real review asset, so the detail canvas contains a nested command-center image; this verifies the production upload renderer and gives the annotation a visible target.
+- The sticky mobile resubmit bar remains anchored to the viewport bottom as in the accepted concept; content continues beneath it and remains reachable by scrolling.
 
 ## Result
 
-Faithful verification passed for the core review loop: dashboard -> task detail -> decision/action strip -> issue selection -> canvas location -> supporting history, plus administrator approval visibility and VIS role gating.
+All eight comparison points are `Match`. The verified core loop is dashboard -> create with valid/invalid upload feedback -> completed AI result -> issue selection -> Frame and active canvas annotation -> keyboard audit/overflow, plus administrator Settings/VIS and designer role gating.
