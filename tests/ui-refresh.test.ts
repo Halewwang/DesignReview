@@ -80,4 +80,14 @@ describe("approved UI refresh contracts", () => {
     expect(detail).toContain('className="workflow-overflow"');
     expect(detail).toMatch(/workflow-overflow[\s\S]*?withdrawTask[\s\S]*?deleteTask/);
   });
+
+  it("gives an administrator in needs revision exactly one primary decision", () => {
+    const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function ReviewFlowRail"));
+    const primaryAction = detail.slice(detail.indexOf("const primaryAction"), detail.indexOf("const secondaryAction"));
+
+    expect(primaryAction).toMatch(/const primaryAction = canAdminApprove \? <button className="primary admin-approve-action"/);
+    expect(primaryAction).toContain(": recoveryAction;");
+    expect((primaryAction.match(/className="primary/g) ?? [])).toHaveLength(1);
+    expect(detail).toContain('secondaryAction={secondaryAction}');
+  });
 });

@@ -1385,19 +1385,22 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   const canWithdraw = canManageTask && ["frame_selection", "needs_revision", "resubmitted", "figma_read_failed", "ai_review_failed"].includes(detailData.task.status);
   const canDelete = canManageTask && ["draft", "figma_reading", "frame_selection", "ai_reviewing", "needs_revision", "resubmitted", "approved", "archived", "withdrawn", "figma_read_failed", "ai_review_failed"].includes(detailData.task.status);
   const canAdminApprove = session.role === "管理员" && ["needs_revision", "ai_review_failed"].includes(detailData.task.status);
-  const primaryAction = (
-    <>
-      {canAdminApprove && <button className="primary admin-approve-action" type="button" onClick={adminApproveTask} disabled={adminApproveBusy}><CheckCircle2 size={15} /> {adminApproveBusy ? t("Submitting...") : t("Admin approve")}</button>}
-      {canManageTask && detailData.task.status === "needs_revision" && detailData.task.source === "upload" ? (
-        <>
-          <button className="primary" type="button" onClick={() => uploadResubmitInputRef.current?.click()} disabled={resubmitBusy}><UploadCloud size={15} /> {resubmitBusy ? t("Submitting...") : t("Upload images and resubmit")}</button>
-          <input ref={uploadResubmitInputRef} aria-label={t("Upload images and resubmit")} className="hidden-file-input" type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={(event) => resubmitUploadedImages(event.target.files)} />
-        </>
-      ) : canManageTask && detailData.task.status === "needs_revision" && <button className="primary" type="button" onClick={resubmit}><RefreshCw size={15} /> {t("Resubmit")}</button>}
-      {canManageTask && detailData.task.status === "figma_read_failed" && <button className="primary" type="button" onClick={retryReadFigma}><RefreshCw size={15} /> {t("Reload Figma")}</button>}
-      {canManageTask && detailData.task.status === "ai_review_failed" && <button className="primary" type="button" onClick={retryAiReview}><Sparkles size={15} /> {t("Retry AI review")}</button>}
-    </>
-  );
+  const renderRecoveryAction = (className: "primary" | "workflow-overflow-action") => {
+    if (!canManageTask) return null;
+    if (detailData.task.status === "needs_revision" && detailData.task.source === "upload") return (
+      <>
+        <button className={className} type="button" onClick={() => uploadResubmitInputRef.current?.click()} disabled={resubmitBusy}><UploadCloud size={15} /> {resubmitBusy ? t("Submitting...") : t("Upload images and resubmit")}</button>
+        <input ref={uploadResubmitInputRef} aria-label={t("Upload images and resubmit")} className="hidden-file-input" type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={(event) => resubmitUploadedImages(event.target.files)} />
+      </>
+    );
+    if (detailData.task.status === "needs_revision") return <button className={className} type="button" onClick={resubmit}><RefreshCw size={15} /> {t("Resubmit")}</button>;
+    if (detailData.task.status === "figma_read_failed") return <button className={className} type="button" onClick={retryReadFigma}><RefreshCw size={15} /> {t("Reload Figma")}</button>;
+    if (detailData.task.status === "ai_review_failed") return <button className={className} type="button" onClick={retryAiReview}><Sparkles size={15} /> {t("Retry AI review")}</button>;
+    return null;
+  };
+  const recoveryAction = renderRecoveryAction("primary");
+  const primaryAction = canAdminApprove ? <button className="primary admin-approve-action" type="button" onClick={adminApproveTask} disabled={adminApproveBusy}><CheckCircle2 size={15} /> {adminApproveBusy ? t("Submitting...") : t("Admin approve")}</button> : recoveryAction;
+  const secondaryAction = canAdminApprove ? renderRecoveryAction("workflow-overflow-action") : null;
 
   return (
     <main className="workspace detail">
@@ -1430,7 +1433,7 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
         mustFixCount={issues.filter((issue) => issue.mustFix).length}
         round={currentRound}
         primaryAction={primaryAction}
-        overflow={<WorkflowOverflowMenu reload={reload} canWithdraw={canWithdraw} withdrawTask={withdrawTask} canDelete={canDelete} deleteTask={deleteTask} />}
+        overflow={<WorkflowOverflowMenu secondaryAction={secondaryAction} reload={reload} canWithdraw={canWithdraw} withdrawTask={withdrawTask} canDelete={canDelete} deleteTask={deleteTask} />}
       />
       {(loadError || error) && <div className="error">{loadError || error}</div>}
       {aiReviewing && <AiReviewProgressPanel minutes={reviewAgeMinutes} job={detailData.job} onRefresh={reload} />}
@@ -1519,12 +1522,14 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
 }
 
 function WorkflowOverflowMenu({
+  secondaryAction,
   reload,
   canWithdraw,
   withdrawTask,
   canDelete,
   deleteTask
 }: {
+  secondaryAction: React.ReactNode;
   reload: () => void;
   canWithdraw: boolean;
   withdrawTask: () => void;
@@ -1536,6 +1541,7 @@ function WorkflowOverflowMenu({
     <details className="workflow-overflow">
       <summary>{t("More")}<MoreHorizontal size={16} /></summary>
       <div role="menu">
+        {secondaryAction}
         <button type="button" onClick={reload}><RefreshCw size={16} />{t("Refresh")}</button>
         {canWithdraw ? <button type="button" onClick={withdrawTask}><Undo2 size={16} />{t("Withdraw")}</button> : null}
         {canDelete ? <button className="danger" type="button" onClick={deleteTask}><Trash2 size={16} />{t("Void")}</button> : null}
