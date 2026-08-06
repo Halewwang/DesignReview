@@ -125,6 +125,7 @@ describe("approved UI refresh contracts", () => {
     const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function ReviewFlowRail"));
     const disclosure = detail.slice(detail.indexOf("function AuditDisclosure"), detail.indexOf("function WorkflowOverflowMenu"));
     const mobileReview = stylesSource.slice(stylesSource.lastIndexOf("@media (max-width: 760px)"));
+    const narrowMobileReview = stylesSource.slice(stylesSource.lastIndexOf("@media (max-width: 380px)"));
 
     expect(detail).toContain("function AuditDisclosure");
     expect(detail).toContain('className="review-issues-region"');
@@ -138,5 +139,9 @@ describe("approved UI refresh contracts", () => {
     expect(mobileReview).toMatch(/\.decision-strip-actions\s*\{[\s\S]*?position:\s*fixed/);
     expect(mobileReview).toMatch(/\.decision-strip-actions\s*\{[\s\S]*?env\(safe-area-inset-bottom\)/);
     expect(mobileReview).toMatch(/\.workspace\.detail\s*\{[\s\S]*?padding-bottom:\s*calc\(/);
+    expect(narrowMobileReview).toMatch(/\.decision-strip-actions\s*\{[\s\S]*?grid-template-columns:\s*1fr/);
+    expect(narrowMobileReview).toMatch(/\.decision-strip-actions \.primary\s*\{[\s\S]*?white-space:\s*normal/);
+    expect(narrowMobileReview).toMatch(/\.decision-strip-actions \.primary\s*\{[\s\S]*?min-width:\s*0/);
+    expect(narrowMobileReview).toMatch(/\.workflow-overflow summary\s*\{[\s\S]*?min-height:\s*calc\(var\(--control-height\) \+ var\(--space-2\)\)/);
   });
 });

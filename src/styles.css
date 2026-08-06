@@ -5384,3 +5384,29 @@ nav button,
     bottom: calc(100% + var(--space-2));
   }
 }
+
+@media (max-width: 380px) {
+  .workspace.detail {
+    padding-bottom: calc(var(--control-height) + var(--control-height) + var(--space-2) + var(--space-2) + var(--space-8) + env(safe-area-inset-bottom));
+  }
+
+  .decision-strip-actions {
+    grid-template-columns: 1fr;
+  }
+
+  .decision-strip-actions .primary {
+    min-width: 0;
+    min-height: calc(var(--control-height) + var(--space-2));
+    white-space: normal;
+  }
+
+  .workflow-overflow {
+    width: 100%;
+  }
+
+  .workflow-overflow summary {
+    width: 100%;
+    min-height: calc(var(--control-height) + var(--space-2));
+    justify-content: center;
+  }
+}
