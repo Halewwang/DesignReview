@@ -28,6 +28,7 @@ import { detectPreferredLanguage, hasHanText, languageLabel, localizeDynamicText
 import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
 import { accessCodeForRoleSelection, normalizeStoredSession, type StoredSession } from "./shared/session";
 import { partitionImageFiles, validateImageFiles } from "./shared/uploads";
+import { filterVisSections, type VisDisplaySection } from "./shared/visDisplay";
 
 type Role = "设计师" | "运营" | "管理员";
 type ContentType = "电商页面" | "Amazon A+ 页面" | "官网 Banner";
@@ -340,6 +341,12 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Only administrators can upload or edit the VIS source. The complete current source remains available below.": "仅管理员可上传或编辑 VIS 标准源。当前完整标准源仍可在下方查看。",
     "VIS source is loading...": "VIS 标准源加载中...",
     "Title-only section": "仅标题章节",
+    "Manage standard source": "管理标准源",
+    "Search sections": "搜索章节",
+    "Search title, rule type, or content": "搜索标题、规则类型或内容",
+    "No matching sections": "没有匹配的章节",
+    "Select a section to preview its rule": "选择一个章节以预览规则",
+    "View complete source": "查看完整源文件",
     "SERVER CONFIG": "SERVER CONFIG",
     "System settings": "系统设置",
     "ACCESS": "ACCESS",
@@ -1847,6 +1854,11 @@ function VisPage({ session }: { session: Session }) {
   const [fileName, setFileName] = useState("brand-standard.md");
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [query, setQuery] = useState("");
+  const [selectedSectionId, setSelectedSectionId] = useState("");
+  const sections = (data?.sections ?? []) as VisDisplaySection[];
+  const filteredSections = filterVisSections(sections, query);
+  const selectedSection = filteredSections.find((section) => section.id === selectedSectionId) ?? filteredSections[0];
 
   useEffect(() => {
     if (data?.content) {
@@ -1882,30 +1894,53 @@ function VisPage({ session }: { session: Session }) {
           <h2>{data?.fileName ?? "品牌设计规范.md"}</h2>
           <p>{t("The AI pre-review sends these Markdown sections as the only VIS standard source and requires the vision model to understand, cite, and apply them one by one.")}</p>
           <div className="source-meta"><span>{data?.path ?? t("Path not loaded")}</span><span>{data?.sections?.length ?? 0} sections</span></div>
-          {permissions.canMutateVis && (
+        </div>
+      </section>
+      {permissions.canMutateVis && (
+        <details className="panel vis-editor">
+          <summary>{t("Manage standard source")}</summary>
+          <div className="vis-editor-body">
             <div className="vis-actions">
               <label className="file-picker">{t("Upload standard source")}<input type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" onChange={(event) => pickFile(event.target.files?.[0])} /></label>
               <button className="primary" type="button" disabled={busy || !draft.trim()} onClick={upload}>{busy ? t("Analyzing...") : t("Analyze standard source")} <UploadCloud size={15} /></button>
             </div>
-          )}
-        </div>
-        {permissions.canMutateVis ? (
-          <div className="upload-box">
-            <input value={fileName} onChange={(event) => setFileName(event.target.value)} placeholder={t("File name")} />
-            <textarea value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="# EMKE VIS Standard..." />
-            {(error || actionError) && <div className="error">{error || actionError}</div>}
-          </div>
-        ) : (
-          <div className="upload-box vis-readonly">
-            <div>
-              <strong>{t("Read-only VIS source")}</strong>
-              <p className="meta">{t("Only administrators can upload or edit the VIS source. The complete current source remains available below.")}</p>
+            <div className="upload-box">
+              <input value={fileName} onChange={(event) => setFileName(event.target.value)} placeholder={t("File name")} />
+              <textarea value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="# EMKE VIS Standard..." />
             </div>
-            {error ? <div className="error">{error}</div> : <pre>{data?.content ?? t("VIS source is loading...")}</pre>}
           </div>
-        )}
+          {(error || actionError) && <div className="error">{error || actionError}</div>}
+        </details>
+      )}
+      <section className="panel vis-reader" aria-label={t("Read-only VIS source")}>
+        <aside className="vis-section-nav">
+          <label className="vis-search">
+            <span>{t("Search sections")}</span>
+            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("Search title, rule type, or content")} />
+          </label>
+          <nav aria-label={t("Search sections")}>
+            {filteredSections.length ? filteredSections.map((section) => (
+              <button className={selectedSection?.id === section.id ? "active" : ""} type="button" aria-pressed={selectedSection?.id === section.id} key={section.id} onClick={() => setSelectedSectionId(section.id)}>
+                <span>{section.ruleType}</span>
+                <strong>{section.title || t("Title-only section")}</strong>
+              </button>
+            )) : <p className="meta">{t("No matching sections")}</p>}
+          </nav>
+        </aside>
+        <article className="vis-section-detail">
+          {error ? <div className="error">{error}</div> : selectedSection ? (
+            <>
+              <div className="eyebrow">{selectedSection.ruleType}</div>
+              <h2>{selectedSection.title || t("Title-only section")}</h2>
+              {selectedSection.content ? <p>{selectedSection.content}</p> : <p className="meta">{t("Title-only section")}</p>}
+            </>
+          ) : <p className="meta">{t("Select a section to preview its rule")}</p>}
+          <details className="vis-full-source">
+            <summary>{t("View complete source")}</summary>
+            <pre>{data?.content ?? t("VIS source is loading...")}</pre>
+          </details>
+        </article>
       </section>
-      <div className="section-list compact-sections">{data?.sections?.map((section: any) => <article className="panel standard-card" key={section.id}><div className="eyebrow">{section.ruleType}</div><h3>{section.title}</h3>{section.content ? <p>{compactPreview(section.content)}</p> : <span className="meta">{t("Title-only section")}</span>}</article>)}</div>
     </main>
   );
 }
@@ -2020,14 +2055,6 @@ function compactFrameLabel(name: string) {
 
 function avatarText(name: string) {
   return (name || "U").trim().slice(0, 1).toUpperCase();
-}
-
-function compactPreview(content: string) {
-  return content
-    .replace(/[#>*_`-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 132);
 }
 
 function readImageDraft(file: File, errorMessage = "图片读取失败"): Promise<UploadedImageDraft> {

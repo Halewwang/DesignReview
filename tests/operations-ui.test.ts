@@ -22,10 +22,14 @@ describe("operations review UI behavior", () => {
     expect(mainSource).toMatch(/setNavigation\(\(current\) => normalizeStoredReviewNavigation\([\s\S]*?session\?\.role\)\);/);
   });
 
-  it("keeps VIS mutation controls inside the administrator-only branch and renders full read-only source otherwise", () => {
+  it("keeps VIS mutation controls inside the administrator-only branch while every role can search and disclose the source", () => {
     expect(visComponentSource).toContain("const permissions = reviewUiPermissions(session.role);");
     expect(visComponentSource).toMatch(/permissions\.canMutateVis && \([\s\S]*?Upload standard source[\s\S]*?\)/);
-    expect(visComponentSource).toMatch(/permissions\.canMutateVis \? \([\s\S]*?<textarea[\s\S]*?\) : \([\s\S]*?vis-readonly[\s\S]*?data\?\.content/);
+    expect(visComponentSource).toMatch(/permissions\.canMutateVis && \([\s\S]*?<textarea[\s\S]*?\)/);
+    expect(visComponentSource).toContain('const [query, setQuery] = useState("");');
+    expect(visComponentSource).toContain('className="vis-section-nav"');
+    expect(visComponentSource).toContain('<details className="vis-full-source">');
+    expect(visComponentSource).toContain('data?.content ?? t("VIS source is loading...")');
   });
 
   it("hides Settings navigation for non-administrators while retaining the guarded Settings fallback", () => {
