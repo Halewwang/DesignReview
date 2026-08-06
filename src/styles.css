@@ -4151,7 +4151,7 @@ nav button,
 .task-lane-panel,
 .pipeline-panel,
 .browse-panel,
-.decision-actions-panel {
+.decision-strip {
   padding: 18px;
 }
 
@@ -4386,54 +4386,127 @@ nav button,
   overflow: auto !important;
 }
 
-.decision-actions-panel .panel-section-head {
+.decision-strip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
   align-items: center;
-}
-
-.decision-actions-panel .panel-section-head p {
-  margin-top: 3px;
-}
-
-.preview-workflow-panel {
   padding: 14px 16px;
+  background: color-mix(in oklch, var(--surface) 88%, var(--background)) !important;
+  border-color: color-mix(in oklch, var(--border) 64%, transparent) !important;
+  border-radius: var(--section-radius) !important;
 }
 
-.preview-workflow-panel .panel-section-head {
+.decision-strip-summary,
+.decision-strip-actions {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.preview-workflow-panel .decision-actions {
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
 }
 
-.preview-workflow-panel .decision-secondary-actions {
-  justify-self: stretch;
+.decision-strip-summary {
+  min-width: 0;
 }
 
-.preview-workflow-panel .admin-approve-action {
+.decision-strip-summary > span:not(.status) {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-height: var(--control-height-sm);
+  padding: 0 10px;
+  color: var(--muted);
+  background: var(--surface-secondary);
+  border: 1px solid var(--separator);
+  border-radius: 999px;
+  font-size: var(--type-meta);
+  white-space: nowrap;
+}
+
+.decision-strip-summary b {
+  color: var(--foreground);
+  font-size: var(--type-body);
+}
+
+.decision-strip-actions {
+  justify-content: flex-end;
+}
+
+.decision-strip-actions .primary {
+  min-height: var(--control-height);
+  margin: 0;
+  padding: 0 14px;
+}
+
+.decision-strip-actions .admin-approve-action {
   color: #06120a;
   background: var(--success);
 }
 
-.decision-actions {
+.workflow-overflow {
+  position: relative;
+}
+
+.workflow-overflow summary {
+  min-height: var(--control-height);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  color: var(--foreground);
+  background: var(--surface-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--section-radius);
+  cursor: pointer;
+  font-size: var(--type-label);
+  font-weight: 760;
+  list-style: none;
+}
+
+.workflow-overflow summary::-webkit-details-marker { display: none; }
+
+.workflow-overflow[open] summary {
+  color: var(--accent-foreground);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.workflow-overflow [role="menu"] {
+  position: absolute;
+  z-index: 4;
+  top: calc(100% + 6px);
+  right: 0;
+  width: max-content;
+  min-width: 164px;
   display: grid;
-  gap: 8px;
-  margin-top: 14px;
+  gap: 4px;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--section-radius);
+  box-shadow: var(--shadow);
 }
 
-.decision-actions .primary,
-.decision-actions .action-button,
-.decision-actions .danger {
-  width: 100%;
-  min-height: 40px !important;
-  margin: 0;
+.workflow-overflow [role="menu"] button {
+  min-height: var(--control-height-sm);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  color: var(--foreground);
+  background: transparent;
+  border: 0;
+  border-radius: calc(var(--section-radius) - 2px);
+  font-size: var(--type-label);
+  text-align: left;
 }
 
-.decision-actions .danger {
-  justify-content: center;
+.workflow-overflow [role="menu"] button:hover {
+  background: var(--surface-secondary);
+}
+
+.workflow-overflow [role="menu"] .danger {
+  color: var(--danger);
 }
 
 .score-title em {
@@ -4559,7 +4632,7 @@ nav button,
 .task-lane-panel,
 .pipeline-panel,
 .browse-panel,
-.decision-actions-panel {
+.decision-strip {
   padding: 16px;
   background: color-mix(in oklch, var(--surface) 88%, var(--background)) !important;
   border-color: color-mix(in oklch, var(--border) 64%, transparent) !important;
@@ -4745,58 +4818,24 @@ nav button,
   padding: 0;
 }
 
-.decision-actions {
+.decision-strip {
   gap: 10px;
-  margin-top: 12px;
 }
 
-.decision-actions .primary,
-.decision-actions .action-button,
-.decision-actions .danger {
-  min-height: var(--control-height) !important;
-  padding: 0 12px;
-  white-space: normal;
-  text-align: center;
-}
-
-.decision-actions > .primary {
-  min-height: 38px !important;
-}
-
-.decision-secondary-actions {
-  justify-self: end;
-  width: 100%;
-  max-width: 100%;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) var(--control-height);
-  gap: 6px;
-  align-items: center;
-  min-width: 0;
-  padding: 3px;
-  background: color-mix(in oklch, var(--surface-secondary) 60%, transparent);
-  border: 1px solid color-mix(in oklch, var(--border) 54%, transparent);
-  border-radius: 999px;
-}
-
-.decision-secondary-actions .action-button,
-.decision-secondary-actions .danger {
-  height: var(--control-height);
-  width: 100% !important;
-  min-width: 0;
-  flex: 1 1 auto;
-  padding-inline: 11px;
+.decision-strip-actions .primary,
+.workflow-overflow summary {
+  min-height: var(--control-height);
   white-space: nowrap;
 }
 
-.decision-secondary-actions .danger {
-  min-width: 0;
-}
+@media (max-width: 760px) {
+  .decision-strip {
+    grid-template-columns: 1fr;
+  }
 
-.decision-secondary-actions .icon-only {
-  width: var(--control-height) !important;
-  min-width: var(--control-height);
-  height: var(--control-height);
-  padding: 0;
+  .decision-strip-actions {
+    justify-content: space-between;
+  }
 }
 
 .frame-tabs {

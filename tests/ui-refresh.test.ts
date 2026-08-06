@@ -72,4 +72,12 @@ describe("approved UI refresh contracts", () => {
     expect(task).toContain('className="submission-summary"');
     expect(task).toContain('aria-describedby="new-task-submit-reason"');
   });
+
+  it("places the decision strip before evidence and isolates destructive actions", () => {
+    const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function ReviewFlowRail"));
+    expect(detail).toContain("function DecisionStrip");
+    expect(detail.indexOf("<DecisionStrip")).toBeLessThan(detail.indexOf('className="review-layout"'));
+    expect(detail).toContain('className="workflow-overflow"');
+    expect(detail).toMatch(/workflow-overflow[\s\S]*?withdrawTask[\s\S]*?deleteTask/);
+  });
 });

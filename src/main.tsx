@@ -10,6 +10,7 @@ import ImageIcon from "lucide-react/dist/esm/icons/image.mjs";
 import KeyRound from "lucide-react/dist/esm/icons/key-round.mjs";
 import Maximize2 from "lucide-react/dist/esm/icons/maximize-2.mjs";
 import Minus from "lucide-react/dist/esm/icons/minus.mjs";
+import MoreHorizontal from "lucide-react/dist/esm/icons/more-horizontal.mjs";
 import Plus from "lucide-react/dist/esm/icons/plus.mjs";
 import RefreshCw from "lucide-react/dist/esm/icons/refresh-cw.mjs";
 import Settings from "lucide-react/dist/esm/icons/settings.mjs";
@@ -1384,32 +1385,18 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   const canWithdraw = canManageTask && ["frame_selection", "needs_revision", "resubmitted", "figma_read_failed", "ai_review_failed"].includes(detailData.task.status);
   const canDelete = canManageTask && ["draft", "figma_reading", "frame_selection", "ai_reviewing", "needs_revision", "resubmitted", "approved", "archived", "withdrawn", "figma_read_failed", "ai_review_failed"].includes(detailData.task.status);
   const canAdminApprove = session.role === "管理员" && ["needs_revision", "ai_review_failed"].includes(detailData.task.status);
-  const workflowActions = (
-    <section className="panel decision-actions-panel preview-workflow-panel">
-      <div className="panel-section-head">
-        <div>
-          <h3>{t("Workflow actions")}</h3>
-          <p>{label(detailData.task.status)}</p>
-        </div>
-      </div>
-      <div className="decision-actions">
-        {canAdminApprove && <button className="primary admin-approve-action" type="button" onClick={adminApproveTask} disabled={adminApproveBusy}><CheckCircle2 size={15} /> {adminApproveBusy ? t("Submitting...") : t("Admin approve")}</button>}
-        {canManageTask && detailData.task.status === "needs_revision" && detailData.task.source === "upload" ? (
-          <>
-            <button className="primary" type="button" onClick={() => uploadResubmitInputRef.current?.click()} disabled={resubmitBusy}><UploadCloud size={15} /> {resubmitBusy ? t("Submitting...") : t("Upload images and resubmit")}</button>
-            <input ref={uploadResubmitInputRef} aria-label={t("Upload images and resubmit")} className="hidden-file-input" type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={(event) => resubmitUploadedImages(event.target.files)} />
-          </>
-        ) : canManageTask && detailData.task.status === "needs_revision" && <button className="primary" type="button" onClick={resubmit}><RefreshCw size={15} /> {t("Resubmit")}</button>}
-        {canManageTask && detailData.task.status === "figma_read_failed" && <button className="primary" type="button" onClick={retryReadFigma}><RefreshCw size={15} /> {t("Reload Figma")}</button>}
-        {canManageTask && detailData.task.status === "ai_review_failed" && <button className="primary" type="button" onClick={retryAiReview}><Sparkles size={15} /> {t("Retry AI review")}</button>}
-        <div className="decision-secondary-actions" aria-label={t("Workflow actions")}>
-          {canWithdraw && <button className="action-button" type="button" onClick={withdrawTask}><Undo2 size={15} /> {t("Withdraw")}</button>}
-          {canDelete && <button className="danger compact" type="button" onClick={deleteTask}><Trash2 size={15} /> {t("Void")}</button>}
-          <button className="action-button icon-only" type="button" onClick={reload} aria-label={t("Refresh")} title={t("Refresh")}><RefreshCw size={15} /></button>
-        </div>
-        {!canAdminApprove && !canWithdraw && !canDelete && detailData.task.status !== "needs_revision" && detailData.task.status !== "figma_read_failed" && detailData.task.status !== "ai_review_failed" && <span className="meta">{t("No workflow action needed")}</span>}
-      </div>
-    </section>
+  const primaryAction = (
+    <>
+      {canAdminApprove && <button className="primary admin-approve-action" type="button" onClick={adminApproveTask} disabled={adminApproveBusy}><CheckCircle2 size={15} /> {adminApproveBusy ? t("Submitting...") : t("Admin approve")}</button>}
+      {canManageTask && detailData.task.status === "needs_revision" && detailData.task.source === "upload" ? (
+        <>
+          <button className="primary" type="button" onClick={() => uploadResubmitInputRef.current?.click()} disabled={resubmitBusy}><UploadCloud size={15} /> {resubmitBusy ? t("Submitting...") : t("Upload images and resubmit")}</button>
+          <input ref={uploadResubmitInputRef} aria-label={t("Upload images and resubmit")} className="hidden-file-input" type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={(event) => resubmitUploadedImages(event.target.files)} />
+        </>
+      ) : canManageTask && detailData.task.status === "needs_revision" && <button className="primary" type="button" onClick={resubmit}><RefreshCw size={15} /> {t("Resubmit")}</button>}
+      {canManageTask && detailData.task.status === "figma_read_failed" && <button className="primary" type="button" onClick={retryReadFigma}><RefreshCw size={15} /> {t("Reload Figma")}</button>}
+      {canManageTask && detailData.task.status === "ai_review_failed" && <button className="primary" type="button" onClick={retryAiReview}><Sparkles size={15} /> {t("Retry AI review")}</button>}
+    </>
   );
 
   return (
@@ -1437,6 +1424,14 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
         </div>
       </section>
       <ReviewFlowRail status={detailData.task.status} />
+      <DecisionStrip
+        status={detailData.task.status}
+        score={result?.totalScore}
+        mustFixCount={issues.filter((issue) => issue.mustFix).length}
+        round={currentRound}
+        primaryAction={primaryAction}
+        overflow={<WorkflowOverflowMenu reload={reload} canWithdraw={canWithdraw} withdrawTask={withdrawTask} canDelete={canDelete} deleteTask={deleteTask} />}
+      />
       {(loadError || error) && <div className="error">{loadError || error}</div>}
       {aiReviewing && <AiReviewProgressPanel minutes={reviewAgeMinutes} job={detailData.job} onRefresh={reload} />}
       <section className="review-layout">
@@ -1469,7 +1464,6 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
               ) : <div className="empty">{t("No exported image")}</div>}
             </div>
           </div>
-          {workflowActions}
         </div>
         <aside className="review-sidebar">
           <ScorePanel result={result} status={detailData.task.status} issues={issues} />
@@ -1521,6 +1515,64 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
         </section>
       </section>
     </main>
+  );
+}
+
+function WorkflowOverflowMenu({
+  reload,
+  canWithdraw,
+  withdrawTask,
+  canDelete,
+  deleteTask
+}: {
+  reload: () => void;
+  canWithdraw: boolean;
+  withdrawTask: () => void;
+  canDelete: boolean;
+  deleteTask: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <details className="workflow-overflow">
+      <summary>{t("More")}<MoreHorizontal size={16} /></summary>
+      <div role="menu">
+        <button type="button" onClick={reload}><RefreshCw size={16} />{t("Refresh")}</button>
+        {canWithdraw ? <button type="button" onClick={withdrawTask}><Undo2 size={16} />{t("Withdraw")}</button> : null}
+        {canDelete ? <button className="danger" type="button" onClick={deleteTask}><Trash2 size={16} />{t("Void")}</button> : null}
+      </div>
+    </details>
+  );
+}
+
+function DecisionStrip({
+  status,
+  score,
+  mustFixCount,
+  round,
+  primaryAction,
+  overflow
+}: {
+  status: ReviewStatus;
+  score?: number;
+  mustFixCount: number;
+  round: number;
+  primaryAction: React.ReactNode;
+  overflow: React.ReactNode;
+}) {
+  const { t, label } = useI18n();
+  return (
+    <section className="panel decision-strip" aria-label={t("Workflow actions")}>
+      <div className="decision-strip-summary">
+        <span className={`status ${status}`}>{label(status)}</span>
+        <span><b>{score ?? "--"}</b>{t("AI score")}</span>
+        <span><b>{mustFixCount}</b>{t("Must fix")}</span>
+        <span>{t("Round {round}", { round })}</span>
+      </div>
+      <div className="decision-strip-actions">
+        {primaryAction}
+        {overflow}
+      </div>
+    </section>
   );
 }
 
