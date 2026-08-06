@@ -2,60 +2,41 @@
 
 Status: **DONE**
 
-Commits:
+Final source commit reviewed in this pass: `e012256`.
 
-- `6ca3f12 Verify responsive UI structure refresh`
-- `43a56b9 Tighten dashboard and task layout`
-- `f51a38f Add final UI fidelity audit`
-- `da5753a Fix mobile workflow and review annotations`
+## Final source state
 
-## Source and test work
-
-- Added global `:focus-visible`, reduced-motion behavior, `aria-busy`, alert/live feedback, and valid ARIA structure for the empty review ledger.
-- Normalized final new-task spacing, color, radius, and control rules onto the design tokens.
-- Removed the dashboard priority panel's fixed empty height and changed the desktop new-task form to a two-column first row with full-width summary/action.
-- Replaced the mobile five-row workflow stack with a compact five-column, 72px rail.
-- Removed the false `role="menu"` from the normal-button overflow panel so native Tab navigation remains the interaction model.
-- Added deterministic, valid local fallback annotations so offline review evidence can exercise issue -> Frame -> canvas annotation linkage.
-- Added regression contracts for accessibility, density, mobile rail, overflow semantics, and fallback annotations.
+- Global focus-visible and reduced-motion behavior, live upload feedback, and valid empty-ledger/overflow semantics are present.
+- Dashboard priority content is density-aware; desktop new-task content uses the compact two-column layout; mobile workflow uses a five-column rail.
+- Mobile non-dashboard views include a labeled 44px+ Back target while retaining brand, language, and account controls.
+- New-task Figma validation retains invalid input, provides safe field feedback and access guidance, and recovers as the URL is corrected.
+- Upload mode includes `清空全部` for accepted drafts and recoverable errors.
+- New-task title is `24px/32px`; responsive workflow/ledger labels have `12px/18px` coverage; primary actions use dedicated `#0d66ff` instead of the selected-control treatment.
+- Production AI fallback contains no hard-coded canvas annotation. Final linkage evidence uses an isolated manually seeded annotation.
 
 ## TDD and automated verification
 
-- RED was observed for missing focus/motion/live-region behavior, empty-ledger structure, raw token overrides, fixed dashboard height, single-column desktop task form, stacked mobile workflow, false menu semantics, and absent fallback annotation.
-- GREEN final focused suite: `67/67`.
-- GREEN full suite: `9` files, `137/137` tests.
-- `npm run build`: passed; Vite transformed 55 modules.
-- `git diff --check`: passed.
-- React Doctor: `58/100`, with the same nine multi-component and one existing role/tag warnings. No changed-scope diagnostic was introduced by the final fixes.
+- The final repair cycle first demonstrated `8` expected RED failures, then passed its focused `78/78` suite.
+- Full suite after the repair: `9` files, `143/143` tests.
+- Build passed with `56` transformed modules; typecheck and diff checks passed.
+- React Doctor changed-scope result remained `58/100`; its existing structural warnings did not regress.
 
-## Browser method
+## Final browser verification
 
-- Browser/IAB completed the initial desktop/mobile task-detail, role, and VIS pass.
-- For the final repair pass, Browser/IAB setup succeeded but the `iab` selector was unavailable and discovery returned no browsers. Following the Browser skill's permitted fallback boundary, the final matrix used standalone Playwright Core with the installed local Chrome executable.
-- The final run used an isolated designer `Final-QA`, local JSON data, public local API completion, native `1440x960` and `390x844` viewports, and no production credentials or data.
-
-## Final browser matrix
-
-All checks passed:
-
-- Designer Settings hidden; administrator Settings entry and Settings page visible.
-- Dashboard keyword/type filters, reset, compact disclosure keyboard operation, task row, open action, and create action.
-- New-task Figma/upload source switch; valid PNG and invalid GIF feedback; populated summary; enabled `创建并 AI 初审 (1)`; actual upload-task creation.
-- Deterministic AI fallback produced a needs-revision result, issue, and annotation; locating the issue activated its row, Frame, and canvas annotation.
-- Audit disclosure and overflow open with keyboard; Tab reaches an overflow button; no false menu role remains.
-- Administrator VIS editor, VIS search, selected Amazon section, and full-source disclosure via Enter.
-- Mobile geometry: workflow rail `y=329.86`, `h=72.30`; decision strip `y=414.16`, `h=66`; issues begin `y=480.16`; `scrollWidth=390` at viewport width `390`.
-- Desktop one-task dashboard: `scrollHeight=960`, `scrollWidth=1440` at `1440x960`.
+- Browser/IAB completed the initial inspection. After its selector became unavailable, the permitted fallback used local Chrome through Playwright Core.
+- Final data stayed in isolated JSON storage `/tmp/emke-ui-audit-reviews.json`, with background AI disabled and a unique `Final-Review-v4` test identity.
+- All 31 final browser checks passed, including dashboard filters/disclosure, Figma validation/retention/recovery/guidance, mixed upload feedback, clear-all behavior, actual task creation, issue-to-annotation linkage, keyboard overflow/audit behavior, mobile Back, role-aware Settings, and VIS navigation.
+- Geometry at `390x844`: workflow `y=354`, decision `y=462`, issues `y=528`, `scrollWidth=390`.
+- Desktop dashboard measured `scrollHeight=960`, `scrollWidth=1440` at `1440x960`.
 
 ## Screenshot and fidelity evidence
 
-- All required files exist under `audit/2026-08-05-ui-structure-refresh/`.
-- Four screenshots are true PNG with exact dimensions: three at `1440x960`, mobile at `390x844`.
-- All accepted/render pairs were inspected with `view_image` after the final mobile and annotation fixes.
-- `fidelity-ledger.md` contains the required eight-row `Concept evidence / Render evidence / Resolution` table; every row is `Match`.
-- Computed evidence includes body `14px/22px`, detail title `23px/24.15px`, section heading `14px/22px`, support copy `12px/16.8px`, true black body, charcoal decision surface, and semantic border/focus colors.
+- Four current files exist under `audit/2026-08-05-ui-structure-refresh/`: three exact `1440x960` desktop PNGs and one exact `390x844` mobile PNG.
+- PNG signatures, file types, and dimensions were verified; all four screenshots were visually inspected after the final source changes.
+- `fidelity-ledger.md` records the current eight-point concept/render comparison, with every point marked `Match`.
 
 ## Preservation
 
-- No production data, environment secrets, or root-worktree edits were used.
-- `package-lock.json` was not included in any commit.
+- No credentials were printed or persisted. Final acceptance used isolated local data only.
+- Two same-named test tasks accidentally created while diagnosing a stale local port were immediately voided through their designer session; the final evidence did not use them.
+- Root-worktree user edits and `package-lock.json` remain untouched.
