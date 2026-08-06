@@ -1451,7 +1451,18 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
       {(loadError || error) && <div className="error">{loadError || error}</div>}
       {aiReviewing && <AiReviewProgressPanel minutes={reviewAgeMinutes} job={detailData.job} onRefresh={reload} />}
       <section className="review-layout">
-        <div className="preview-panel">
+        <aside className="review-issues-region">
+          <section className="panel review-list-panel">
+            <div className="panel-head"><h3>{t("Evidence and issues")}</h3><span>{filteredIssues.length}/{issues.length}</span></div>
+            <IssueFilterBar filters={issueFilters} onChange={setIssueFilters} frames={frames} rounds={rounds} selectedRound={selectedRound} onRoundChange={setSelectedRound} />
+            <div className="review-list-scroll">
+              {filteredIssues.map((issue, index) => <IssueCard issue={issue} index={index + 1} annotationIndex={annotationIndexByIssueId.get(issue.id)} active={issue.id === activeIssueId} onFocus={() => setActiveIssueId(issue.id)} onLocate={() => locateIssue(issue)} key={issue.id} />)}
+              {issues.length === 0 && <p className="meta">{t("No issue records yet.")}</p>}
+              {issues.length > 0 && filteredIssues.length === 0 && <div className="lane-empty">{t("No issues match the current filters")}</div>}
+            </div>
+          </section>
+        </aside>
+        <div className="review-evidence-region">
           <div className="preview-toolbar">
             <div className="frame-tabs">{frames.map((frame) => (
               <button className={activeFrame?.id === frame.id ? "active" : ""} type="button" onClick={() => setActiveFrameId(frame.id)} title={frame.frameName} key={frame.id}>
@@ -1481,56 +1492,62 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
             </div>
           </div>
         </div>
-        <aside className="review-sidebar">
-          <ScorePanel result={result} status={detailData.task.status} issues={issues} />
-          <section className="panel review-list-panel">
-            <div className="panel-head"><h3>{t("Evidence and issues")}</h3><span>{filteredIssues.length}/{issues.length}</span></div>
-            <IssueFilterBar filters={issueFilters} onChange={setIssueFilters} frames={frames} rounds={rounds} selectedRound={selectedRound} onRoundChange={setSelectedRound} />
-            <div className="review-list-scroll">
-              {filteredIssues.map((issue, index) => <IssueCard issue={issue} index={index + 1} annotationIndex={annotationIndexByIssueId.get(issue.id)} active={issue.id === activeIssueId} onFocus={() => setActiveIssueId(issue.id)} onLocate={() => locateIssue(issue)} key={issue.id} />)}
-              {issues.length === 0 && <p className="meta">{t("No issue records yet.")}</p>}
-              {issues.length > 0 && filteredIssues.length === 0 && <div className="lane-empty">{t("No issues match the current filters")}</div>}
-            </div>
-          </section>
-        </aside>
-        <section className="panel operation-review-panel">
-          <div className="panel-head">
-            <div>
-              <h3>{t("Operations supplemental reviews")}</h3>
-              <p className="meta">{t("Append-only context that does not change the AI decision or workflow status.")}</p>
-            </div>
-            <span>{detailData.operationReviews.length}</span>
-          </div>
-          <div className="operation-review-list">
-            {detailData.operationReviews.map((review) => (
-              <article className="operation-review-card" key={review.id}>
+        <section className="review-audit-region" aria-label={t("Supporting history")}>
+          <AuditDisclosure title={t("Dimension evidence")} count={Object.keys(result?.dimensionScores ?? {}).length}>
+            <ScorePanel result={result} status={detailData.task.status} issues={issues} />
+          </AuditDisclosure>
+          <AuditDisclosure title={t("Operations supplemental reviews")} count={detailData.operationReviews.length}>
+            <section className="panel operation-review-panel">
+              <div className="panel-head">
                 <div>
-                  <strong>{review.reviewerName}</strong>
-                  <span>{t("Round {round} submission", { round: review.submissionRound })}</span>
-                  <time>{new Date(review.createdAt).toLocaleString()}</time>
+                  <h3>{t("Operations supplemental reviews")}</h3>
+                  <p className="meta">{t("Append-only context that does not change the AI decision or workflow status.")}</p>
                 </div>
-                {review.focus && <em>{review.focus}</em>}
-                <p>{review.comment}</p>
-              </article>
-            ))}
-            {detailData.operationReviews.length === 0 && <p className="meta">{t("No operations reviews yet")}</p>}
-          </div>
-          {session.role === "运营" && (
-            <form className="operation-review-form" onSubmit={submitOperationReview}>
-              <label>{t("Review focus")}<input value={operationDraft.focus} onChange={(event) => setOperationDraft({ ...operationDraft, focus: event.target.value })} /></label>
-              <label>{t("Supplemental review")}<textarea required value={operationDraft.comment} onChange={(event) => setOperationDraft({ ...operationDraft, comment: event.target.value })} /></label>
-              <button className="primary" type="submit" disabled={operationBusy}>{operationBusy ? t("Submitting...") : t("Submit supplemental review")}</button>
-            </form>
-          )}
-        </section>
-        <section className="panel log-panel review-log-panel">
-          <div className="panel-head"><h3>{t("Supporting history")}</h3><span>{detailData.logs.length}</span></div>
-          <div className="log-grid">
-            {detailData.logs.map((log) => <div className="log" key={log.id}>{dynamic(log.action)}<span>{new Date(log.createdAt).toLocaleString()}</span></div>)}
-          </div>
+                <span>{detailData.operationReviews.length}</span>
+              </div>
+              <div className="operation-review-list">
+                {detailData.operationReviews.map((review) => (
+                  <article className="operation-review-card" key={review.id}>
+                    <div>
+                      <strong>{review.reviewerName}</strong>
+                      <span>{t("Round {round} submission", { round: review.submissionRound })}</span>
+                      <time>{new Date(review.createdAt).toLocaleString()}</time>
+                    </div>
+                    {review.focus && <em>{review.focus}</em>}
+                    <p>{review.comment}</p>
+                  </article>
+                ))}
+                {detailData.operationReviews.length === 0 && <p className="meta">{t("No operations reviews yet")}</p>}
+              </div>
+              {session.role === "运营" && (
+                <form className="operation-review-form" onSubmit={submitOperationReview}>
+                  <label>{t("Review focus")}<input value={operationDraft.focus} onChange={(event) => setOperationDraft({ ...operationDraft, focus: event.target.value })} /></label>
+                  <label>{t("Supplemental review")}<textarea required value={operationDraft.comment} onChange={(event) => setOperationDraft({ ...operationDraft, comment: event.target.value })} /></label>
+                  <button className="primary" type="submit" disabled={operationBusy}>{operationBusy ? t("Submitting...") : t("Submit supplemental review")}</button>
+                </form>
+              )}
+            </section>
+          </AuditDisclosure>
+          <AuditDisclosure title={t("Supporting history")} count={detailData.logs.length}>
+            <section className="panel log-panel review-log-panel">
+              <div className="panel-head"><h3>{t("Supporting history")}</h3><span>{detailData.logs.length}</span></div>
+              <div className="log-grid">
+                {detailData.logs.map((log) => <div className="log" key={log.id}>{dynamic(log.action)}<span>{new Date(log.createdAt).toLocaleString()}</span></div>)}
+              </div>
+            </section>
+          </AuditDisclosure>
         </section>
       </section>
     </main>
+  );
+}
+
+function AuditDisclosure({ title, count, children, defaultOpen = false }: { title: string; count?: number; children: React.ReactNode; defaultOpen?: boolean }) {
+  return (
+    <details className="audit-disclosure" open={defaultOpen}>
+      <summary><span>{title}</span>{typeof count === "number" ? <strong>{count}</strong> : null}<ChevronDown size={16} /></summary>
+      <div className="audit-disclosure-body">{children}</div>
+    </details>
   );
 }
 

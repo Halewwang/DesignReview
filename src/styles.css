@@ -5258,3 +5258,106 @@ nav button,
     border-radius: 0;
   }
 }
+
+/* Review audit disclosures keep workflow decisions and issue resolution primary. */
+.workspace.detail .review-layout {
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr) !important;
+}
+
+.workspace.detail .review-evidence-region {
+  grid-column: 1;
+  grid-row: 1;
+  min-width: 0;
+  display: grid;
+  gap: var(--space-3);
+}
+
+.workspace.detail .review-issues-region {
+  grid-column: 2;
+  grid-row: 1;
+  position: sticky;
+  top: var(--space-4);
+  display: grid;
+  gap: var(--space-3);
+  max-height: calc(100vh - 36px);
+  overflow: auto;
+}
+
+.review-audit-region {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--space-3);
+}
+
+.audit-disclosure {
+  overflow: hidden;
+  background: color-mix(in oklch, var(--surface) 88%, var(--background));
+  border: 1px solid var(--border);
+  border-radius: var(--section-radius);
+}
+
+.audit-disclosure summary {
+  min-height: var(--control-height);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-4);
+  color: var(--foreground);
+  cursor: pointer;
+  font-size: var(--type-label);
+  font-weight: 760;
+  list-style: none;
+}
+
+.audit-disclosure summary::-webkit-details-marker { display: none; }
+.audit-disclosure summary strong { color: var(--muted); font-size: var(--type-meta); }
+.audit-disclosure summary svg { transition: transform 160ms ease; }
+.audit-disclosure:not([open]) summary svg { transform: rotate(-90deg); }
+.audit-disclosure summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.audit-disclosure-body {
+  padding: 0 var(--space-3) var(--space-3);
+  border-top: 1px solid var(--separator);
+}
+
+.audit-disclosure-body > .panel,
+.audit-disclosure-body > .score-panel {
+  border: 0;
+  border-radius: 0;
+}
+
+@media (max-width: 1280px) {
+  .workspace.detail .review-issues-region {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+}
+
+@media (max-width: 760px) {
+  .workspace.detail {
+    padding-bottom: calc(var(--space-6) + env(safe-area-inset-bottom));
+  }
+
+  .workspace.detail .review-layout {
+    grid-template-columns: 1fr !important;
+  }
+
+  .workspace.detail .review-issues-region {
+    grid-column: auto;
+    grid-row: auto;
+    order: 2;
+  }
+
+  .workspace.detail .review-evidence-region {
+    grid-column: auto;
+    grid-row: auto;
+    order: 3;
+  }
+
+  .review-audit-region {
+    grid-column: auto;
+    order: 4;
+  }
+}

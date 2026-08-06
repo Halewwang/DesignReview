@@ -120,4 +120,14 @@ describe("approved UI refresh contracts", () => {
     expect(issueLocate).toContain("width: fit-content");
     expect(issueLocate).toContain("margin: var(--space-3) 0 0 auto");
   });
+
+  it("groups secondary review evidence into accessible audit disclosures", () => {
+    const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function ReviewFlowRail"));
+    expect(detail).toContain("function AuditDisclosure");
+    expect(detail).toContain('className="review-issues-region"');
+    expect(detail).toContain('className="review-evidence-region"');
+    expect(detail).toContain('className="review-audit-region"');
+    expect(stylesSource).toMatch(/@media \(max-width: 760px\)[\s\S]*?\.review-issues-region[\s\S]*?order:\s*2/);
+    expect(stylesSource).toMatch(/@media \(max-width: 760px\)[\s\S]*?\.review-evidence-region[\s\S]*?order:\s*3/);
+  });
 });
