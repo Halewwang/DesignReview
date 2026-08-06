@@ -201,6 +201,40 @@ describe("approved UI refresh contracts", () => {
     expect(detail).toMatch(/workflow-overflow[\s\S]*?withdrawTask[\s\S]*?deleteTask/);
   });
 
+  it("aligns the decision actions, canvas toolbar, and issue panel to one desktop grid", () => {
+    const decision = resolveCssDeclarations(stylesSource, ".decision-strip", 1440);
+    const actions = resolveCssDeclarations(stylesSource, ".decision-strip-actions", 1440);
+    const primary = resolveCssDeclarations(stylesSource, ".decision-strip-actions .primary", 1440);
+    const layout = resolveCssDeclarations(stylesSource, ".workspace.detail .review-layout", 1440);
+    const toolbar = resolveCssDeclarations(stylesSource, ".preview-toolbar", 1440);
+    const issues = resolveCssDeclarations(stylesSource, ".workspace.detail .review-issues-region", 1440);
+    const issuePanel = resolveCssDeclarations(stylesSource, ".workspace.detail .review-list-panel", 1440);
+    const issueScroll = resolveCssDeclarations(stylesSource, ".workspace.detail .review-list-scroll", 1440);
+    const imageStage = resolveCssDeclarations(stylesSource, ".image-stage", 1440);
+
+    expect(decision["grid-template-columns"]).toBe("minmax(0, 7fr) minmax(0, 5fr)");
+    expect(decision["grid-template-columns"]).toBe(layout["grid-template-columns"]);
+    expect(resolveCssValue(stylesSource, decision["column-gap"], 1440)).toBe("16px");
+    expect(resolveCssValue(stylesSource, decision["margin-bottom"], 1440)).toBe("16px");
+    expect(actions.width).toBe("100%");
+    expect(primary.flex).toBe("1 1 auto");
+
+    expect(resolveCssValue(stylesSource, toolbar.padding, 1440)).toBe(resolveCssValue(stylesSource, decision.padding, 1440));
+    expect(toolbar["margin-bottom"]).toBe("0");
+    expect(toolbar.background).toBe(decision.background);
+    expect(toolbar.border).toBe("1px solid var(--border)");
+    expect(toolbar["border-radius"]).toBe("var(--section-radius)");
+    expect(issuePanel.background).toBe(toolbar.background);
+    expect(issuePanel["border-radius"]).toBe(toolbar["border-radius"]);
+    expect(imageStage["border-radius"]).toBe(toolbar["border-radius"]);
+
+    expect(layout["align-items"]).toBe("stretch");
+    expect(issues["align-self"]).toBe("stretch");
+    expect(issues.height).toBe("100%");
+    expect(issuePanel.height).toBe("100%");
+    expect(issueScroll["max-height"]).toBe("none");
+  });
+
   it("gives an administrator in needs revision exactly one primary decision", () => {
     const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function ReviewFlowRail"));
     const primaryAction = detail.slice(detail.indexOf("const primaryAction"), detail.indexOf("const secondaryAction"));

@@ -5655,6 +5655,61 @@ nav button,
   }
 }
 
+/* Shared desktop alignment for the decision, canvas, and issue columns. */
+.preview-toolbar {
+  margin-bottom: 0 !important;
+  padding: var(--space-4);
+  background: color-mix(in oklch, var(--surface) 88%, var(--background));
+  border: 1px solid var(--border);
+  border-radius: var(--section-radius);
+}
+
+.workspace.detail .review-list-panel {
+  background: color-mix(in oklch, var(--surface) 88%, var(--background));
+  border: 1px solid var(--border);
+  border-radius: var(--section-radius);
+}
+
+.image-stage {
+  border-radius: var(--section-radius);
+}
+
+@media (min-width: 761px) {
+  .decision-strip {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    column-gap: var(--space-4);
+    margin-bottom: var(--space-4);
+  }
+
+  .decision-strip-actions {
+    width: 100%;
+  }
+
+  .decision-strip-actions .primary {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .workspace.detail .review-layout {
+    align-items: stretch !important;
+  }
+
+  .workspace.detail .review-issues-region {
+    align-self: stretch;
+    height: 100%;
+  }
+
+  .workspace.detail .review-list-panel {
+    height: 100% !important;
+    max-height: none;
+  }
+
+  .workspace.detail .review-list-scroll {
+    flex: 1 1 auto !important;
+    max-height: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
