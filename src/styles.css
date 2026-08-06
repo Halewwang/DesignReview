@@ -3037,6 +3037,98 @@ nav button,
   justify-self: start;
 }
 
+.task-workspace .form-panel {
+  gap: var(--space-4) !important;
+}
+
+.form-section {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: color-mix(in oklch, var(--surface) 94%, var(--background));
+  border: 1px solid var(--separator);
+  border-radius: var(--field-radius);
+}
+
+.form-section h3 {
+  margin: 0;
+  font-size: var(--type-section);
+  line-height: var(--line-section);
+}
+
+.form-section-content {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.submission-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.submission-summary {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.submission-details > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.submission-details span,
+.submit-reason {
+  color: var(--muted);
+  font-size: var(--type-meta);
+  line-height: var(--line-ui);
+}
+
+.submission-details strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upload-feedback {
+  padding: 8px 10px;
+  background: color-mix(in oklch, var(--danger) 12%, transparent);
+  border: 1px solid color-mix(in oklch, var(--danger) 35%, transparent);
+  border-radius: var(--field-radius);
+  font-size: var(--type-meta);
+}
+
+.form-submit {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+
+.submit-reason {
+  min-height: var(--line-ui);
+  margin: 0;
+}
+
+@media (max-width: 680px) {
+  .task-workspace .form-panel {
+    padding: var(--space-3) !important;
+  }
+
+  .form-section {
+    padding: var(--space-3);
+  }
+
+  .submission-details {
+    grid-template-columns: 1fr;
+  }
+
+  .form-submit,
+  .form-submit .primary {
+    width: 100%;
+  }
+}
+
 /* Final comment pass: fixed detail modules, neutral highlights, compact cards */
 .review-sidebar {
   grid-template-columns: minmax(380px, .92fr) minmax(0, 1.08fr) !important;

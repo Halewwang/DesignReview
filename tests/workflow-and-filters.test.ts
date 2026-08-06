@@ -4,7 +4,7 @@ import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPe
 import { aiImageDetail, normalizeAiReview, reviewRubric, runAiReview, toReviewIssue } from "../server/services/aiReview";
 import { dashboardLanes, defaultTaskFilters, filterIssues, filterTasks } from "../src/shared/filters";
 import { dashboardCommandCenter, normalizeStoredReviewNavigation, reviewTimeline, selectReviewRoundData } from "../src/shared/reviewFlow";
-import { validateImageFiles } from "../src/shared/uploads";
+import { partitionImageFiles, validateImageFiles } from "../src/shared/uploads";
 
 const mainSource = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
 const stylesSource = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
@@ -575,6 +575,31 @@ describe("front-end filters", () => {
     expect(() => validateImageFiles([{ name: "hero.png", type: "image/png", size: 1024 }], { currentCount: 1, maxCount: 1 })).toThrow("单个项目最多上传 1 张图片");
     expect(() => validateImageFiles([{ name: "hero.gif", type: "image/gif", size: 1024 }], { currentCount: 0, maxCount: 9 })).toThrow("仅支持 PNG、JPG、WebP 图片");
     expect(() => validateImageFiles([{ name: "hero.png", type: "image/png", size: 21 * 1024 * 1024 }], { currentCount: 0, maxCount: 9 })).toThrow("单张图片不能超过 20MB");
+  });
+
+  it("keeps valid upload files when another file is rejected", () => {
+    const result = partitionImageFiles(
+      [
+        { name: "hero.png", type: "image/png", size: 1024 },
+        { name: "motion.gif", type: "image/gif", size: 1024 }
+      ],
+      { currentCount: 0, maxCount: 9 }
+    );
+    expect(result.accepted.map((file) => file.name)).toEqual(["hero.png"]);
+    expect(result.rejected).toEqual([{ file: expect.objectContaining({ name: "motion.gif" }), reason: "仅支持 PNG、JPG、WebP 图片" }]);
+  });
+
+  it("uses zero as the current upload count when it is omitted", () => {
+    const result = partitionImageFiles(
+      [
+        { name: "hero.png", type: "image/png", size: 1024 },
+        { name: "detail.png", type: "image/png", size: 1024 }
+      ],
+      { maxCount: 1 }
+    );
+
+    expect(result.accepted.map((file) => file.name)).toEqual(["hero.png"]);
+    expect(result.rejected).toEqual([{ file: expect.objectContaining({ name: "detail.png" }), reason: "单个项目最多上传 1 张图片" }]);
   });
 
   it("filters issues by frame, type, severity, must-fix, and resolution status", () => {

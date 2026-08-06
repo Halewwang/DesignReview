@@ -26,7 +26,7 @@ import { scoreTone } from "./shared/scoreDisplay";
 import { detectPreferredLanguage, hasHanText, languageLabel, localizeDynamicText, type Language } from "./shared/i18n";
 import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
 import { accessCodeForRoleSelection, normalizeStoredSession, type StoredSession } from "./shared/session";
-import { validateImageFiles } from "./shared/uploads";
+import { partitionImageFiles, validateImageFiles } from "./shared/uploads";
 
 type Role = "设计师" | "运营" | "管理员";
 type ContentType = "电商页面" | "Amazon A+ 页面" | "官网 Banner";
@@ -214,6 +214,9 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "NEW REVIEW": "NEW REVIEW",
     "Back": "返回",
     "Task name": "任务名称",
+    "Basic information": "基本信息",
+    "Review assets": "审核素材",
+    "Submission summary": "提交摘要",
     "Example: Mother's Day website banner review": "例如：母亲节官网 Banner 审核",
     "Submission method": "提交方式",
     "Upload images": "上传图片",
@@ -236,6 +239,9 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "A single image cannot exceed 20MB": "单张图片不能超过 20MB",
     "Image read failed": "图片读取失败",
     "Create failed": "创建失败",
+    "Enter a task name to continue": "请输入任务名称后继续",
+    "Upload at least one valid image to continue": "请至少上传一张有效图片后继续",
+    "Enter a Figma link to continue": "请输入 Figma 链接后继续",
     "Choose Frames to review": "选择需要审核的 Frame",
     "Only manually selected top-level Frames are exported. Up to {max} per review. Selected {selected}/{max}.": "只导出手动选择的顶层 Frame，单次最多 {max} 个。已选 {selected}/{max}。",
     "Start AI review ({count})": "开始 AI 初审 ({count})",
@@ -910,15 +916,32 @@ function TaskCard({ task, onOpen, compact = false }: { task: Task; onOpen: (id: 
   );
 }
 
+function FormSection({ className, title, children }: { className: string; title: string; children: React.ReactNode }) {
+  return (
+    <section className={className} aria-label={title}>
+      <h3>{title}</h3>
+      <div className="form-section-content">{children}</div>
+    </section>
+  );
+}
+
 function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; onBack: () => void; onFrames: (id: string) => void; onDetail: (id: string) => void }) {
   const { t, label } = useI18n();
   const [form, setForm] = useState({ title: "", contentType: "官网 Banner" as ContentType, description: "", figmaUrl: "", priority: "普通" });
   const { data: health } = useApi<any>("/api/health", session, null);
   const [sourceMode, setSourceMode] = useState<"upload" | "figma">("upload");
   const [images, setImages] = useState<UploadedImageDraft[]>([]);
+  const [uploadErrors, setUploadErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const maxUploadImages = Number(health?.maxUploadImagesPerTask ?? 9);
+  const submitReason = !form.title.trim()
+    ? t("Enter a task name to continue")
+    : sourceMode === "upload" && images.length === 0
+      ? t("Upload at least one valid image to continue")
+      : sourceMode === "figma" && !form.figmaUrl.trim()
+        ? t("Enter a Figma link to continue")
+        : "";
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -954,23 +977,33 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
   async function pickImages(fileList?: FileList | null) {
     if (!fileList?.length) return;
     setError("");
-    try {
-      const files = Array.from(fileList);
-      if (images.length + files.length > maxUploadImages) throw new Error(t("A task can include at most {count} images", { count: maxUploadImages }));
-      const accepted = validateImageFiles(files, {
-        currentCount: images.length,
-        maxCount: maxUploadImages,
-        messages: {
-          tooMany: t("A task can include at most {count} images", { count: maxUploadImages }),
-          unsupported: t("Only PNG, JPG, and WebP images are supported"),
-          tooLarge: t("A single image cannot exceed 20MB")
-        }
-      });
-      const drafts = await Promise.all(accepted.map((file) => readImageDraft(file, t("Image read failed"))));
-      setImages((current) => [...current, ...drafts]);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("Image read failed"));
-    }
+    const files = Array.from(fileList);
+    const { accepted, rejected } = partitionImageFiles(files, {
+      currentCount: images.length,
+      maxCount: maxUploadImages,
+      messages: {
+        tooMany: t("A task can include at most {count} images", { count: maxUploadImages }),
+        unsupported: t("Only PNG, JPG, and WebP images are supported"),
+        tooLarge: t("A single image cannot exceed 20MB")
+      }
+    });
+    const readResults = await Promise.all(accepted.map(async (file) => {
+      try {
+        return { file, draft: await readImageDraft(file, t("Image read failed")) };
+      } catch (err) {
+        return { file, error: err instanceof Error ? err.message : t("Image read failed") };
+      }
+    }));
+    const rejectedByName = Object.fromEntries(rejected.map(({ file, reason }) => [file.name, reason]));
+    const readErrors = Object.fromEntries(readResults.flatMap((result) => "error" in result ? [[result.file.name, result.error]] : []));
+    const acceptedNames = new Set(accepted.map((file) => file.name));
+    setUploadErrors((current) => {
+      const next = { ...current };
+      for (const fileName of acceptedNames) delete next[fileName];
+      return { ...next, ...rejectedByName, ...readErrors };
+    });
+    const drafts = readResults.flatMap((result) => "draft" in result ? [result.draft] : []);
+    setImages((current) => [...current, ...drafts]);
   }
 
   function removeImage(id: string) {
@@ -987,64 +1020,81 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
         <button className="ghost" type="button" onClick={onBack}><ArrowLeft size={15} /> {t("Back")}</button>
       </div>
       <form className="panel form-panel" onSubmit={submit}>
-        <label>{t("Task name")}<input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} placeholder={t("Example: Mother's Day website banner review")} required /></label>
-        <fieldset className="choice-field compact">
-          <legend>{t("Submission method")}</legend>
-          <div className="choice-group">
-            <button type="button" className={sourceMode === "upload" ? "active" : ""} aria-pressed={sourceMode === "upload"} onClick={() => setSourceMode("upload")}><UploadCloud size={15} /> {t("Upload images")}</button>
-            <button type="button" className={sourceMode === "figma" ? "active" : ""} aria-pressed={sourceMode === "figma"} onClick={() => setSourceMode("figma")}><ImageIcon size={15} /> {t("Figma link")}</button>
-          </div>
-        </fieldset>
-        <fieldset className="choice-field">
-          <legend>{t("Content type")}</legend>
-          <div className="choice-group">
-            {(["电商页面", "Amazon A+ 页面", "官网 Banner"] as ContentType[]).map((contentType) => (
-              <button type="button" className={form.contentType === contentType ? "active" : ""} aria-pressed={form.contentType === contentType} key={contentType} onClick={() => setForm({ ...form, contentType })}>{label(contentType)}</button>
-            ))}
-          </div>
-        </fieldset>
-        <label>{t("Project notes")}<textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} placeholder={t("Use case, channel, key product selling points")} /></label>
-        {sourceMode === "upload" ? (
-          <section className="image-upload-field">
-            <div className="upload-label-row">
-              <span>{t("Review images")}</span>
-              <span className={images.length > maxUploadImages ? "error-inline" : "meta"}>{images.length}/{maxUploadImages}</span>
+        <FormSection className="form-section basic-information" title={t("Basic information")}>
+          <label>{t("Task name")}<input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} placeholder={t("Example: Mother's Day website banner review")} required /></label>
+          <fieldset className="choice-field">
+            <legend>{t("Content type")}</legend>
+            <div className="choice-group">
+              {(["电商页面", "Amazon A+ 页面", "官网 Banner"] as ContentType[]).map((contentType) => (
+                <button type="button" className={form.contentType === contentType ? "active" : ""} aria-pressed={form.contentType === contentType} key={contentType} onClick={() => setForm({ ...form, contentType })}>{label(contentType)}</button>
+              ))}
             </div>
-            <label className="image-dropzone">
-              <UploadCloud size={18} />
-              <span>{t("Choose PNG / JPG / WebP images")}</span>
-              <small>{t("Up to {count} images per task, each no larger than 20MB", { count: maxUploadImages })}</small>
-              <input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={(event) => { pickImages(event.target.files); event.currentTarget.value = ""; }} />
-            </label>
-            {images.length > 0 && (
-              <div className="upload-preview-grid">
-                {images.map((image) => (
-                  <article className="upload-preview-card" key={image.id}>
-                    <div className="thumb"><img src={image.dataUrl} alt={image.fileName} /></div>
-                    <div>
-                      <strong>{image.fileName}</strong>
-                      <span>{formatFileSize(image.size)}</span>
-                    </div>
-                    <button type="button" className="danger compact icon-only" onClick={() => removeImage(image.id)} aria-label={t("Remove image")} title={t("Remove image")}><Trash2 size={14} /></button>
-                  </article>
+          </fieldset>
+          <label>{t("Project notes")}<textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} placeholder={t("Use case, channel, key product selling points")} /></label>
+        </FormSection>
+        <FormSection className="form-section review-assets" title={t("Review assets")}>
+          <fieldset className="choice-field compact">
+            <legend>{t("Submission method")}</legend>
+            <div className="choice-group">
+              <button type="button" className={sourceMode === "upload" ? "active" : ""} aria-pressed={sourceMode === "upload"} onClick={() => setSourceMode("upload")}><UploadCloud size={15} /> {t("Upload images")}</button>
+              <button type="button" className={sourceMode === "figma" ? "active" : ""} aria-pressed={sourceMode === "figma"} onClick={() => setSourceMode("figma")}><ImageIcon size={15} /> {t("Figma link")}</button>
+            </div>
+          </fieldset>
+          {sourceMode === "upload" ? (
+            <section className="image-upload-field">
+              <div className="upload-label-row">
+                <span>{t("Review images")}</span>
+                <span className="meta">{images.length}/{maxUploadImages}</span>
+              </div>
+              <label className="image-dropzone">
+                <UploadCloud size={18} />
+                <span>{t("Choose PNG / JPG / WebP images")}</span>
+                <small>{t("Up to {count} images per task, each no larger than 20MB", { count: maxUploadImages })}</small>
+                <input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={(event) => { pickImages(event.target.files); event.currentTarget.value = ""; }} />
+              </label>
+              {Object.entries(uploadErrors).map(([fileName, reason]) => <div className="upload-feedback error-inline" key={fileName}>{fileName}: {reason}</div>)}
+              {images.length > 0 && (
+                <div className="upload-preview-grid">
+                  {images.map((image) => (
+                    <article className="upload-preview-card" key={image.id}>
+                      <div className="thumb"><img src={image.dataUrl} alt={image.fileName} /></div>
+                      <div>
+                        <strong>{image.fileName}</strong>
+                        <span>{formatFileSize(image.size)}</span>
+                      </div>
+                      <button type="button" className="danger compact icon-only" onClick={() => removeImage(image.id)} aria-label={t("Remove image")} title={t("Remove image")}><Trash2 size={14} /></button>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+          ) : (
+            <label>{t("Figma project link")}<input value={form.figmaUrl} onChange={(event) => setForm({ ...form, figmaUrl: event.target.value })} placeholder="https://www.figma.com/design/..." required={sourceMode === "figma"} /></label>
+          )}
+        </FormSection>
+        <FormSection className="form-section submission-summary" title={t("Submission summary")}>
+          <div className="submission-summary">
+            <div className="submission-details">
+              <div><span>{t("Task name")}</span><strong>{form.title.trim() || "--"}</strong></div>
+              <div><span>{t("Submission method")}</span><strong>{sourceMode === "upload" ? t("Upload images") : t("Figma link")}</strong></div>
+              <div><span>{t("Review images")}</span><strong>{sourceMode === "upload" ? `${images.length}/${maxUploadImages}` : form.figmaUrl.trim() || "--"}</strong></div>
+              <div><span>{t("Submitter: {name}", { name: session.name })}</span><strong>ID {session.userId ?? session.name}</strong></div>
+            </div>
+            <fieldset className="choice-field compact">
+              <legend>{t("Priority")}</legend>
+              <div className="choice-group">
+                {["普通", "加急"].map((priority) => (
+                  <button type="button" className={form.priority === priority ? "active" : ""} aria-pressed={form.priority === priority} key={priority} onClick={() => setForm({ ...form, priority })}>{label(priority)}</button>
                 ))}
               </div>
-            )}
-          </section>
-        ) : (
-          <label>{t("Figma project link")}<input value={form.figmaUrl} onChange={(event) => setForm({ ...form, figmaUrl: event.target.value })} placeholder="https://www.figma.com/design/..." required={sourceMode === "figma"} /></label>
-        )}
-        <div className="meta">{t("Submitter: {name}", { name: session.name })} · ID {session.userId ?? session.name}</div>
-        <fieldset className="choice-field compact">
-          <legend>{t("Priority")}</legend>
-          <div className="choice-group">
-            {["普通", "加急"].map((priority) => (
-              <button type="button" className={form.priority === priority ? "active" : ""} aria-pressed={form.priority === priority} key={priority} onClick={() => setForm({ ...form, priority })}>{label(priority)}</button>
-            ))}
+            </fieldset>
           </div>
-        </fieldset>
+        </FormSection>
         {error && <div className="error">{error}</div>}
-        <button className="primary" type="submit" disabled={busy || (sourceMode === "upload" && images.length === 0)}>{busy ? t("Processing...") : sourceMode === "upload" ? t("Create and AI review ({count})", { count: images.length }) : t("Read Figma")} <ChevronRight size={16} /></button>
+        <div className="form-submit">
+          <p className="submit-reason" id="new-task-submit-reason" aria-live="polite">{submitReason}</p>
+          <button className="primary" type="submit" disabled={busy || Boolean(submitReason)} aria-describedby="new-task-submit-reason">{busy ? t("Processing...") : sourceMode === "upload" ? t("Create and AI review ({count})", { count: images.length }) : t("Read Figma")} <ChevronRight size={16} /></button>
+        </div>
       </form>
     </main>
   );

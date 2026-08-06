@@ -64,4 +64,12 @@ describe("approved UI refresh contracts", () => {
     expect(statusSummary).not.toContain("14px");
     expect(statusSummary).not.toContain("20px");
   });
+
+  it("renders the approved three-section task form and a disabled reason", () => {
+    const task = mainSource.slice(mainSource.indexOf("function NewTask"), mainSource.indexOf("function FrameSelection"));
+    expect(task).toContain('className="form-section basic-information"');
+    expect(task).toContain('className="form-section review-assets"');
+    expect(task).toContain('className="submission-summary"');
+    expect(task).toContain('aria-describedby="new-task-submit-reason"');
+  });
 });

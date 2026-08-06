@@ -29,3 +29,20 @@ export function validateImageFiles<T extends ImageFileLike>(files: T[], options:
     return file;
   });
 }
+
+export function partitionImageFiles<T extends ImageFileLike>(files: T[], options: ImageValidationOptions) {
+  const accepted: T[] = [];
+  const rejected: Array<{ file: T; reason: string }> = [];
+  const currentCount = options.currentCount ?? 0;
+
+  for (const file of files) {
+    try {
+      validateImageFiles([file], { ...options, currentCount: currentCount + accepted.length });
+      accepted.push(file);
+    } catch (error) {
+      rejected.push({ file, reason: error instanceof Error ? error.message : "图片校验失败" });
+    }
+  }
+
+  return { accepted, rejected };
+}
