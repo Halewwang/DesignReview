@@ -103,4 +103,21 @@ describe("approved UI refresh contracts", () => {
     expect(issueCard).toMatch(/<button className="issue-select"[^>]*onClick=\{onLocate\}>[\s\S]*?<\/button>\s*<button className="issue-locate"[^>]*onClick=\{onLocate\}>/);
     expect(annotationBox).toContain("data-issue-id={issue.id}");
   });
+
+  it("uses design tokens for issue details and reliably right-aligns locate", () => {
+    const issueDetails = stylesSource.slice(stylesSource.indexOf(".issue-details {"), stylesSource.indexOf(".issue-locate {"));
+    const issueLocate = stylesSource.slice(stylesSource.indexOf(".issue-locate {"), stylesSource.indexOf(".issue-locate:hover"));
+
+    expect(issueDetails).toContain("gap: var(--space-2)");
+    expect(issueDetails).toContain("color: var(--muted)");
+    expect(issueDetails).toContain("font-size: var(--type-meta)");
+    expect(issueDetails).toContain("color: var(--color-silver-mist)");
+    expect(issueDetails).toContain("font-size: var(--type-label)");
+    expect(issueDetails).toContain("line-height: var(--line-ui)");
+    expect(issueDetails).toContain("color: var(--foreground)");
+    expect(issueDetails).not.toMatch(/(?:gap|grid-template-columns|color|font-size|line-height):\s*(?:8px|64px 1fr|10px|#666|12px|#ccc|13px|#fff|1\.35)/);
+    expect(issueLocate).toContain("display: flex");
+    expect(issueLocate).toContain("width: fit-content");
+    expect(issueLocate).toContain("margin: var(--space-3) 0 0 auto");
+  });
 });
