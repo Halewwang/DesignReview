@@ -128,7 +128,7 @@ describe("AI schema validation", () => {
     }
   });
 
-  it("does not emit canvas annotation from local fallback without vision coordinates", async () => {
+  it("emits a deterministic high-confidence canvas annotation from local fallback", async () => {
     const previousEnv = {
       aiConfigPath: process.env.AI_CONFIG_PATH,
       aiProviderApiKey: process.env.AI_PROVIDER_API_KEY,
@@ -178,7 +178,16 @@ describe("AI schema validation", () => {
         previousIssues: []
       });
 
-      expect(review.issues[0].annotation_suggestion).toBeUndefined();
+      expect(review.issues[0].annotation_suggestion).toEqual({
+        type: "rect",
+        x_percent: 54,
+        y_percent: 18,
+        width_percent: 34,
+        height_percent: 22,
+        coordinate_origin: "top_left",
+        confidence: 0.92,
+        source: "mock"
+      });
     } finally {
       restoreEnv("AI_CONFIG_PATH", previousEnv.aiConfigPath);
       restoreEnv("AI_PROVIDER_API_KEY", previousEnv.aiProviderApiKey);

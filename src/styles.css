@@ -4675,7 +4675,7 @@ nav button,
   border-color: var(--accent);
 }
 
-.workflow-overflow [role="menu"] {
+.workflow-overflow-panel {
   position: absolute;
   z-index: 4;
   top: calc(100% + 6px);
@@ -4691,7 +4691,7 @@ nav button,
   box-shadow: var(--shadow);
 }
 
-.workflow-overflow [role="menu"] button {
+.workflow-overflow-panel button {
   min-height: var(--control-height-sm);
   display: flex;
   align-items: center;
@@ -4705,11 +4705,11 @@ nav button,
   text-align: left;
 }
 
-.workflow-overflow [role="menu"] button:hover {
+.workflow-overflow-panel button:hover {
   background: var(--surface-secondary);
 }
 
-.workflow-overflow [role="menu"] .danger {
+.workflow-overflow-panel .danger {
   color: var(--danger);
 }
 
@@ -5454,6 +5454,43 @@ nav button,
     padding-bottom: calc(var(--control-height) + var(--space-8) + env(safe-area-inset-bottom));
   }
 
+  .review-flow-rail {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: var(--space-1);
+    margin-bottom: var(--space-3);
+    overflow-x: clip;
+  }
+
+  .review-flow-step {
+    min-height: 72px;
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto auto;
+    justify-items: center;
+    gap: var(--space-1);
+    padding: var(--space-2) var(--space-1);
+    text-align: center;
+  }
+
+  .review-flow-step span {
+    grid-row: auto;
+    width: 24px;
+    height: 24px;
+    font-size: var(--type-meta);
+  }
+
+  .review-flow-step strong {
+    overflow: visible;
+    font-size: 10px;
+    line-height: 1.15;
+    text-overflow: clip;
+    white-space: normal;
+  }
+
+  .review-flow-step em {
+    font-size: 9px;
+    white-space: nowrap;
+  }
+
   .workspace.detail .review-layout {
     grid-template-columns: 1fr !important;
   }
@@ -5493,7 +5530,7 @@ nav button,
     width: 100%;
   }
 
-  .workflow-overflow [role="menu"] {
+  .workflow-overflow-panel {
     top: auto;
     bottom: calc(100% + var(--space-2));
   }

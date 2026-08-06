@@ -179,6 +179,23 @@ describe("approved UI refresh contracts", () => {
     expect(narrowMobileReview).toMatch(/\.workflow-overflow summary\s*\{[\s\S]*?min-height:\s*calc\(var\(--control-height\) \+ var\(--space-2\)\)/);
   });
 
+  it("keeps the five-stage workflow compact and horizontal on mobile", () => {
+    const mobileReview = stylesSource.slice(stylesSource.lastIndexOf("@media (max-width: 760px)"));
+    const mobileRail = mobileReview.slice(mobileReview.indexOf(".review-flow-rail {"), mobileReview.indexOf(".review-flow-step {"));
+
+    expect(mobileReview).toMatch(/\.review-flow-rail\s*\{[\s\S]*?grid-template-columns:\s*repeat\(5, minmax\(0, 1fr\)\)/);
+    expect(mobileReview).toMatch(/\.review-flow-step\s*\{[\s\S]*?min-height:\s*72px/);
+    expect(mobileReview).toMatch(/\.review-flow-step strong\s*\{[\s\S]*?white-space:\s*normal/);
+    expect(mobileRail).not.toContain("grid-template-columns: 1fr");
+  });
+
+  it("uses native disclosure semantics for ordinary overflow buttons", () => {
+    const overflow = mainSource.slice(mainSource.indexOf("function WorkflowOverflowMenu"), mainSource.indexOf("function DecisionStrip"));
+
+    expect(overflow).toContain('className="workflow-overflow-panel"');
+    expect(overflow).not.toContain('role="menu"');
+  });
+
   it("provides global focus and reduced-motion behavior", () => {
     expect(stylesSource).toMatch(/:focus-visible\s*\{/);
     expect(stylesSource).toMatch(/@media \(prefers-reduced-motion: reduce\)/);

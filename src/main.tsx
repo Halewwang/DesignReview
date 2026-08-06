@@ -1577,7 +1577,7 @@ function WorkflowOverflowMenu({
   return (
     <details className="workflow-overflow">
       <summary>{t("More")}<MoreHorizontal size={16} /></summary>
-      <div role="menu">
+      <div className="workflow-overflow-panel">
         {secondaryAction}
         <button type="button" onClick={reload}><RefreshCw size={16} />{t("Refresh")}</button>
         {canWithdraw ? <button type="button" onClick={withdrawTask}><Undo2 size={16} />{t("Withdraw")}</button> : null}
