@@ -90,4 +90,15 @@ describe("approved UI refresh contracts", () => {
     expect((primaryAction.match(/className="primary/g) ?? [])).toHaveLength(1);
     expect(detail).toContain('secondaryAction={secondaryAction}');
   });
+
+  it("links issue checklist actions to matching canvas annotations", () => {
+    const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function ReviewFlowRail"));
+    const issueCard = mainSource.slice(mainSource.indexOf("function IssueCard"), mainSource.indexOf("function displayIssueTitle"));
+    const annotationBox = mainSource.slice(mainSource.indexOf("function AnnotationBox"), mainSource.indexOf("function VisPage"));
+
+    expect(detail).toContain("<IssueCard issue={issue}");
+    expect(detail).toContain("onLocate={() => locateIssue(issue)}");
+    expect(issueCard).toContain('t("Locate on canvas")');
+    expect(annotationBox).toContain("data-issue-id={issue.id}");
+  });
 });

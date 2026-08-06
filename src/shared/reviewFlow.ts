@@ -55,6 +55,8 @@ export type OperationReviewDraft = {
   comment: string;
 };
 
+const issueSeverityRank: Record<string, number> = { 严重: 0, 中等: 1, 轻微: 2, 建议: 3 };
+
 const actionStatuses = new Set(["draft", "frame_selection", "figma_read_failed", "ai_review_failed"]);
 const liveReviewStatuses = new Set(["figma_reading", "ai_reviewing", "resubmitted"]);
 const referenceStatuses = new Set(["approved", "archived", "withdrawn", "voided"]);
@@ -158,6 +160,22 @@ export function selectReviewRoundData<TResult extends ReviewRoundRecord, TIssue 
     result: results.filter((result) => (result.submissionRound ?? fallbackRound) === currentRound).at(-1),
     issues: issues.filter((issue) => (issue.submissionRound ?? fallbackRound) === currentRound)
   };
+}
+
+export function sortIssuesByPriority<T extends { severity?: string; mustFix?: boolean }>(issues: T[]): T[] {
+  return issues
+    .map((issue, index) => ({ issue, index }))
+    .sort((a, b) => Number(Boolean(b.issue.mustFix)) - Number(Boolean(a.issue.mustFix))
+      || (issueSeverityRank[a.issue.severity ?? ""] ?? 9) - (issueSeverityRank[b.issue.severity ?? ""] ?? 9)
+      || a.index - b.index)
+    .map(({ issue }) => issue);
+}
+
+export function resolveIssueFrameId(
+  issue: { frameName?: string },
+  frames: Array<{ id: string; frameName: string }>
+) {
+  return frames.find((frame) => frame.frameName === issue.frameName)?.id;
 }
 
 export async function runAiReviewJobIfAllowed({

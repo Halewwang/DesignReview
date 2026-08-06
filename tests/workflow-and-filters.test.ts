@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getAiDecisionStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "../server/services/workflow";
 import { aiImageDetail, normalizeAiReview, reviewRubric, runAiReview, toReviewIssue } from "../server/services/aiReview";
 import { dashboardLanes, defaultTaskFilters, filterIssues, filterTasks } from "../src/shared/filters";
-import { dashboardCommandCenter, normalizeStoredReviewNavigation, reviewTimeline, selectReviewRoundData } from "../src/shared/reviewFlow";
+import { dashboardCommandCenter, normalizeStoredReviewNavigation, resolveIssueFrameId, reviewTimeline, selectReviewRoundData, sortIssuesByPriority } from "../src/shared/reviewFlow";
 import { partitionImageFiles, validateImageFiles } from "../src/shared/uploads";
 
 const mainSource = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
@@ -617,6 +617,21 @@ describe("front-end filters", () => {
     });
 
     expect(result.map((issue) => issue.id)).toEqual(["i1"]);
+  });
+
+  it("orders must-fix and severe issues first without mutating input", () => {
+    const input = [
+      { id: "minor", severity: "轻微", mustFix: false },
+      { id: "severe", severity: "严重", mustFix: true },
+      { id: "medium", severity: "中等", mustFix: true }
+    ];
+
+    expect(sortIssuesByPriority(input).map((issue) => issue.id)).toEqual(["severe", "medium", "minor"]);
+    expect(input.map((issue) => issue.id)).toEqual(["minor", "severe", "medium"]);
+  });
+
+  it("resolves an issue frame by exact frame name", () => {
+    expect(resolveIssueFrameId({ frameName: "Hero" }, [{ id: "frame-1", frameName: "Hero" }])).toBe("frame-1");
   });
 });
 

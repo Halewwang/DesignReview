@@ -22,7 +22,7 @@ import "./styles.css";
 import { formatDeductionItem } from "./shared/aiDisplay";
 import { encodeHeaderValue } from "./shared/headerEncoding";
 import { defaultTaskFilters, filterIssues, filterTasks, IssueFilters, TaskFilters } from "./shared/filters";
-import { dashboardCommandCenter, normalizeStoredReviewNavigation, reviewTimeline, reviewUiPermissions, runAiReviewJobIfAllowed, selectReviewRoundData, submitOperationReviewDraft, type ReviewAppView, type ReviewTimelineStageState } from "./shared/reviewFlow";
+import { dashboardCommandCenter, normalizeStoredReviewNavigation, resolveIssueFrameId, reviewTimeline, reviewUiPermissions, runAiReviewJobIfAllowed, selectReviewRoundData, sortIssuesByPriority, submitOperationReviewDraft, type ReviewAppView, type ReviewTimelineStageState } from "./shared/reviewFlow";
 import { scoreTone } from "./shared/scoreDisplay";
 import { detectPreferredLanguage, hasHanText, languageLabel, localizeDynamicText, type Language } from "./shared/i18n";
 import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
@@ -322,6 +322,7 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "AI suggests optimization": "AI 建议优化",
     "Canvas annotation #{index}": "画面标注 #{index}",
     "No canvas annotation": "未生成画面标注",
+    "Locate on canvas": "在画布中定位",
     "Location": "位置",
     "See canvas annotation #{index}": "见画面标注 #{index}",
     "Unspecified area": "未指定区域",
@@ -1221,7 +1222,7 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
     issues: detailData?.issues ?? []
   });
   const { rounds, currentRound, result, issues } = roundData;
-  const filteredIssues = filterIssues(issues, issueFilters);
+  const filteredIssues = sortIssuesByPriority(filterIssues(issues, issueFilters));
   const visibleAnnotatedIssues = filteredIssues.filter((issue) => issue.annotationSuggestion && (!issue.frameName || !activeFrame?.frameName || issue.frameName === activeFrame.frameName));
   const annotationIndexByIssueId = new Map(visibleAnnotatedIssues.map((issue, index) => [issue.id, index + 1]));
   const aiReviewing = detailData?.task.status === "ai_reviewing";
@@ -1229,6 +1230,17 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   const maxUploadImages = Number(health?.maxUploadImagesPerTask ?? 9);
   const reviewUpdatedAt = detailData?.task.updatedAt ? Date.parse(detailData.task.updatedAt) : NaN;
   const reviewAgeMinutes = Number.isFinite(reviewUpdatedAt) ? Math.max(0, Math.floor((Date.now() - reviewUpdatedAt) / 60000)) : 0;
+
+  function locateIssue(issue: Issue) {
+    setActiveIssueId(issue.id);
+    const issueFrameId = resolveIssueFrameId(issue, frames);
+    if (issueFrameId && issueFrameId !== activeFrame?.id) setActiveFrameId(issueFrameId);
+    window.requestAnimationFrame(() => {
+      const annotation = document.querySelector<HTMLElement>(`[data-issue-id="${CSS.escape(issue.id)}"]`);
+      annotation?.focus({ preventScroll: true });
+      annotation?.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
+    });
+  }
 
   useEffect(() => {
     if (!aiReviewing) return;
@@ -1474,7 +1486,7 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
             <div className="panel-head"><h3>{t("Evidence and issues")}</h3><span>{filteredIssues.length}/{issues.length}</span></div>
             <IssueFilterBar filters={issueFilters} onChange={setIssueFilters} frames={frames} rounds={rounds} selectedRound={selectedRound} onRoundChange={setSelectedRound} />
             <div className="review-list-scroll">
-              {filteredIssues.map((issue, index) => <IssueCard issue={issue} index={index + 1} annotationIndex={annotationIndexByIssueId.get(issue.id)} active={issue.id === activeIssueId} onFocus={() => setActiveIssueId(issue.id)} key={issue.id} />)}
+              {filteredIssues.map((issue, index) => <IssueCard issue={issue} index={index + 1} annotationIndex={annotationIndexByIssueId.get(issue.id)} active={issue.id === activeIssueId} onFocus={() => setActiveIssueId(issue.id)} onLocate={() => locateIssue(issue)} key={issue.id} />)}
               {issues.length === 0 && <p className="meta">{t("No issue records yet.")}</p>}
               {issues.length > 0 && filteredIssues.length === 0 && <div className="lane-empty">{t("No issues match the current filters")}</div>}
             </div>
@@ -1742,10 +1754,10 @@ function ScorePanel({ result, status, issues = [] }: { result: any; status?: Rev
   );
 }
 
-function IssueCard({ issue, index, annotationIndex, active, onFocus }: { issue: Issue; index: number; annotationIndex?: number; active?: boolean; onFocus?: () => void }) {
+function IssueCard({ issue, index, annotationIndex, active, onFocus, onLocate }: { issue: Issue; index: number; annotationIndex?: number; active?: boolean; onFocus?: () => void; onLocate: () => void }) {
   const { t, label, dynamic, language } = useI18n();
   return (
-    <article className={`issue ${issue.mustFix ? "must" : ""} ${active ? "active" : ""}`} onMouseEnter={onFocus} onFocus={onFocus} onClick={onFocus} tabIndex={0}>
+    <article className={`issue ${issue.mustFix ? "must" : ""} ${active ? "active" : ""}`} onMouseEnter={onFocus} onFocus={onFocus} onClick={onLocate} tabIndex={0}>
       <div className="issue-top">
         <span className="issue-index">{index}</span>
         <strong>{displayIssueTitle(issue, language, dynamic)}</strong>
@@ -1758,6 +1770,9 @@ function IssueCard({ issue, index, annotationIndex, active, onFocus }: { issue: 
         <dt>{t("Revision suggestion")}</dt><dd>{localizedIssueText(issue, "suggestion", language, dynamic)}</dd>
         <dt>{t("Basis")}</dt><dd>{localizedIssueText(issue, "relatedStandardSection", language, dynamic)}</dd>
       </dl>
+      <div className="issue-actions">
+        <button className="issue-locate" type="button" onClick={(event) => { event.stopPropagation(); onLocate(); }}><Maximize2 size={14} />{t("Locate on canvas")}</button>
+      </div>
     </article>
   );
 }
@@ -1797,11 +1812,11 @@ function AnnotationBox({ issue, index, active, onFocus }: { issue: Issue; index:
       <span aria-hidden="true" className={`annotation-region ${issue.severity} ${active ? "active" : ""} ${broad ? "broad" : ""}`} style={{ left: `${left}%`, top: `${top}%`, width: `${width}%`, height: `${height}%` }}>
         <span>{index}</span>
       </span>
-      <button title={title} className={`annotation-note ${issue.severity} ${active ? "active" : ""}`} type="button" onMouseEnter={onFocus} onFocus={onFocus} style={{ left: `${noteX}%`, top: `${noteY}%` }}>
+      <button data-issue-id={issue.id} title={title} className={`annotation-note ${issue.severity} ${active ? "active" : ""}`} type="button" onMouseEnter={onFocus} onFocus={onFocus} style={{ left: `${noteX}%`, top: `${noteY}%` }}>
         <strong>{index}. {title}</strong>
         <em>{suggestion}</em>
       </button>
-      <button aria-label={title} title={title} className={`annotation-pin ${issue.severity} ${active ? "active" : ""}`} type="button" onMouseEnter={onFocus} onFocus={onFocus} style={{ left: `${pinX}%`, top: `${pinY}%` }}>{index}</button>
+      <button data-issue-id={issue.id} aria-label={title} title={title} className={`annotation-pin ${issue.severity} ${active ? "active" : ""}`} type="button" onMouseEnter={onFocus} onFocus={onFocus} style={{ left: `${pinX}%`, top: `${pinY}%` }}>{index}</button>
     </>
   );
 }
