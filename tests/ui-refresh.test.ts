@@ -19,4 +19,20 @@ describe("approved UI refresh contracts", () => {
     expect(stylesSource).toContain("--space-6: 24px");
     expect(stylesSource).toMatch(/\.mobile-app-bar\s*\{/);
   });
+
+  it("keeps the mobile app bar solid and gives account controls full tap targets", () => {
+    const mobileBar = stylesSource.slice(stylesSource.lastIndexOf(".mobile-app-bar {"), stylesSource.lastIndexOf(".mobile-brand,"));
+    const mobileAccount = stylesSource.slice(stylesSource.lastIndexOf(".mobile-account .language-switcher"), stylesSource.lastIndexOf(".app-main {"));
+
+    expect(mobileBar).toContain("background: var(--surface)");
+    expect(mobileBar).not.toContain("backdrop-filter");
+    expect(mobileAccount).toMatch(/\.mobile-account \.language-switcher button\s*\{[\s\S]*?min-height:\s*40px/);
+    expect(mobileAccount).toMatch(/\.mobile-account > button\s*\{[\s\S]*?width:\s*40px;[\s\S]*?height:\s*40px/);
+    expect(mobileAccount).toMatch(/\.mobile-account \.avatar\s*\{[\s\S]*?width:\s*40px;[\s\S]*?height:\s*40px/);
+  });
+
+  it("uses the approved page and section scale for dashboard headings", () => {
+    expect(stylesSource).toMatch(/\.dashboard-hero h1\s*\{[\s\S]*?font-size:\s*var\(--type-page\) !important;[\s\S]*?line-height:\s*var\(--line-page\) !important;/);
+    expect(stylesSource).toMatch(/\.command-topline h2\s*\{[\s\S]*?font-size:\s*var\(--type-section\);[\s\S]*?line-height:\s*var\(--line-section\);/);
+  });
 });

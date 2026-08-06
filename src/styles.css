@@ -4407,8 +4407,8 @@ nav button,
 }
 
 .dashboard-hero h1 {
-  font-size: clamp(32px, 2.7vw, 38px) !important;
-  line-height: 1.04 !important;
+  font-size: var(--type-page) !important;
+  line-height: var(--line-page) !important;
 }
 
 .dashboard-hero p,
@@ -4428,8 +4428,8 @@ nav button,
 }
 
 .command-topline h2 {
-  font-size: clamp(22px, 2vw, 28px);
-  line-height: 1.08;
+  font-size: var(--type-section);
+  line-height: var(--line-section);
 }
 
 .command-metrics {
@@ -4481,8 +4481,8 @@ nav button,
 }
 
 .panel-section-head h3 {
-  font-size: 14.5px;
-  line-height: 1.18;
+  font-size: var(--type-row);
+  line-height: var(--line-row);
 }
 
 .secondary-workflow-stack,
@@ -4853,7 +4853,8 @@ nav button,
 
 @media (max-width: 760px) {
   .dashboard-hero h1 {
-    font-size: 30px !important;
+    font-size: var(--type-page) !important;
+    line-height: var(--line-page) !important;
   }
 
   .command-topline {
@@ -4988,9 +4989,8 @@ nav button,
     gap: var(--space-3);
     padding: var(--space-2) var(--space-3);
     color: var(--foreground);
-    background: color-mix(in oklch, var(--surface) 94%, transparent);
+    background: var(--surface);
     border-bottom: 1px solid var(--separator);
-    backdrop-filter: blur(14px);
   }
 
   .mobile-brand,
@@ -5025,18 +5025,20 @@ nav button,
   }
 
   .mobile-account .language-switcher button {
-    min-height: 32px;
+    min-height: 40px;
   }
 
   .mobile-account > button {
+    width: 40px;
+    height: 40px;
     padding: 0;
     background: transparent;
     border: 0;
   }
 
   .mobile-account .avatar {
-    width: 36px;
-    height: 36px;
+    width: 40px;
+    height: 40px;
     font-size: var(--type-meta);
   }
 
