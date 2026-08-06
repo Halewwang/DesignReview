@@ -4178,6 +4178,50 @@ nav button,
   gap: var(--space-2);
 }
 
+@media (min-width: 961px) {
+  .task-workspace .form-panel {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4) !important;
+    padding: var(--space-4) !important;
+  }
+
+  .task-workspace .form-section {
+    align-self: start;
+    padding: var(--space-3);
+  }
+
+  .task-workspace .form-section.submission-summary,
+  .task-workspace .form-submit,
+  .task-workspace .form-panel > .error {
+    grid-column: 1 / -1;
+  }
+
+  .task-workspace .form-section.submission-summary .submission-summary {
+    grid-template-columns: minmax(0, 1fr) minmax(240px, .36fr);
+    align-items: start;
+    gap: var(--space-4);
+  }
+
+  .task-workspace .submission-details {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .task-workspace .form-section.submission-summary .choice-group {
+    width: 100% !important;
+  }
+
+  .task-workspace .form-submit {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  .task-workspace .form-submit .primary {
+    min-height: 44px;
+    justify-self: end;
+    margin-top: 0;
+  }
+}
+
 @media (max-width: 1180px) {
   .review-sidebar {
     grid-template-columns: 1fr !important;
@@ -4818,7 +4862,7 @@ nav button,
 }
 
 .priority-panel {
-  min-height: 350px;
+  min-height: 0;
 }
 
 .reference-panel {

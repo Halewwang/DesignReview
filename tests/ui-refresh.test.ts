@@ -44,6 +44,14 @@ describe("approved UI refresh contracts", () => {
     expect(mainSource).not.toContain('className="command-metrics"');
   });
 
+  it("lets the priority queue grow from its task rows instead of reserving empty height", () => {
+    const finalPriorityStart = stylesSource.lastIndexOf(".priority-panel {");
+    const finalPriorityStyles = stylesSource.slice(finalPriorityStart, stylesSource.indexOf(".reference-panel {", finalPriorityStart));
+
+    expect(finalPriorityStyles).toContain("min-height: 0");
+    expect(finalPriorityStyles).not.toContain("min-height: 350px");
+  });
+
   it("keeps ledger actions as native buttons and prevents a mid-width clipped ledger", () => {
     const ledger = mainSource.slice(mainSource.indexOf("function TaskLedger"), mainSource.indexOf("function TaskFilterBar"));
     const ledgerStyles = stylesSource.slice(stylesSource.indexOf(".task-ledger {"), stylesSource.indexOf("/* Option C: decision-first review detail */"));
@@ -85,6 +93,18 @@ describe("approved UI refresh contracts", () => {
     expect(finalTaskStyles).toContain("min-height: 44px !important");
     expect(finalTaskStyles).toContain("gap: var(--space-2) !important");
     expect(finalTaskStyles).toContain("padding: var(--space-8) !important");
+  });
+
+  it("uses a compact desktop task grid while preserving full-width summary and tap targets", () => {
+    const desktopTaskStart = stylesSource.indexOf("@media (min-width: 961px)");
+    const desktopTaskStyles = stylesSource.slice(desktopTaskStart, stylesSource.indexOf("@media (max-width: 1180px)", desktopTaskStart));
+
+    expect(desktopTaskStyles).toMatch(/\.task-workspace \.form-panel\s*\{[\s\S]*?grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/);
+    expect(desktopTaskStyles).toContain("padding: var(--space-4) !important");
+    expect(desktopTaskStyles).toMatch(/\.task-workspace \.form-section\.submission-summary[\s\S]*?grid-column:\s*1 \/ -1/);
+    expect(desktopTaskStyles).toMatch(/\.task-workspace \.submission-details\s*\{[\s\S]*?grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\)/);
+    expect(desktopTaskStyles).toMatch(/\.task-workspace \.form-submit \.primary\s*\{[\s\S]*?min-height:\s*44px/);
+    expect(stylesSource).toMatch(/@media \(max-width: 680px\)[\s\S]*?\.submission-details\s*\{[\s\S]*?grid-template-columns:\s*1fr/);
   });
 
   it("places the decision strip before evidence and isolates destructive actions", () => {
