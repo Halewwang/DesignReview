@@ -2,6 +2,7 @@ import React, { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import ArrowLeft from "lucide-react/dist/esm/icons/arrow-left.mjs";
 import CheckCircle2 from "lucide-react/dist/esm/icons/check-circle-2.mjs";
+import ChevronDown from "lucide-react/dist/esm/icons/chevron-down.mjs";
 import ChevronRight from "lucide-react/dist/esm/icons/chevron-right.mjs";
 import FileText from "lucide-react/dist/esm/icons/file-text.mjs";
 import Gauge from "lucide-react/dist/esm/icons/gauge.mjs";
@@ -205,6 +206,8 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Content type": "内容类型",
     "All types": "全部类型",
     "Task status": "任务状态",
+    "Updated": "更新时间",
+    "Open": "打开",
     "All statuses": "全部状态",
     "Submitter ID": "提交人 ID",
     "Reset": "重置",
@@ -673,8 +676,8 @@ function Dashboard({ session, onNew, onOpen }: { session: Session; onNew: () => 
     [tasks, filters, session.userId, session.name]
   );
   const commandCenter = useMemo(
-    () => dashboardCommandCenter(tasks, { currentUserId: session.userId, currentUserName: session.name }),
-    [tasks, session.userId, session.name]
+    () => dashboardCommandCenter(tasks, { currentUserId: session.userId, currentUserName: session.name }, session.role),
+    [tasks, session.userId, session.name, session.role]
   );
 
   function updateFilters(nextFilters: TaskFilters) {
@@ -713,14 +716,9 @@ function Dashboard({ session, onNew, onOpen }: { session: Session; onNew: () => 
         </div>
         {error && <div className="error">{error}</div>}
 
-        <div className="command-metrics">
-          <CommandMetric label={t("Decision required")} value={commandCenter.metrics.primaryAction} accent={t("Next action")} tone="action" />
-          <CommandMetric label={t("Live AI review")} value={commandCenter.metrics.liveReview} accent={t("Watching")} tone="live" />
-          <CommandMetric label={t("Revision risk")} value={commandCenter.metrics.revisionRisk} accent={t("Primary workflow")} tone="revision" />
-          <CommandMetric label={t("Average AI score")} value={commandCenter.metrics.averageScore} accent="/100" tone="score" />
-        </div>
+        <StatusSummary commandCenter={commandCenter} />
 
-        <div className="command-main-grid">
+        <div className="dashboard-primary-grid">
           <TaskLanePanel
             className="priority-panel"
             title={t("Priority work")}
@@ -729,41 +727,12 @@ function Dashboard({ session, onNew, onOpen }: { session: Session; onNew: () => 
             emptyText={error ? t("Unable to load tasks. Existing results are retained; retry to refresh.") : loading ? t("Loading tasks...") : t("Empty")}
             onOpen={onOpen}
           />
+        </div>
 
-          <section className="panel pipeline-panel">
-            <div className="panel-section-head">
-              <div>
-                <h3>{t("Pipeline")}</h3>
-                <p>{t("Reviews currently reading Figma, running AI, or comparing resubmissions.")}</p>
-              </div>
-              <span className="chip-soft">{commandCenter.liveReview.length}</span>
-            </div>
-            <div className="pipeline-review-stack">
-              {commandCenter.liveReview.map((task) => <TaskCard task={task} onOpen={onOpen} key={task.id} compact />)}
-              {commandCenter.liveReview.length === 0 && <div className="lane-empty">{error ? t("Unable to load tasks. Existing results are retained; retry to refresh.") : loading ? t("Loading tasks...") : t("Empty")}</div>}
-            </div>
-          </section>
-
-          <div className="secondary-workflow-stack">
-            <TaskLanePanel
-              className="secondary-panel"
-              title={t("Outcome watch")}
-              description={t("Returned work from other submitters and completed reference items.")}
-              tasks={commandCenter.revisionRisk}
-              emptyText={loading ? t("Loading tasks...") : t("Empty")}
-              onOpen={onOpen}
-              compact
-            />
-            <TaskLanePanel
-              className="secondary-panel reference-panel"
-              title={t("Reference archive")}
-              description={t("Reference")}
-              tasks={commandCenter.reference.slice(0, 4)}
-              emptyText={loading ? t("Loading tasks...") : t("Empty")}
-              onOpen={onOpen}
-              compact
-            />
-          </div>
+        <div className="dashboard-secondary-groups">
+          <CompactTaskGroup title={t("Pipeline")} tasks={commandCenter.liveReview} onOpen={onOpen} />
+          <CompactTaskGroup title={t("Outcome watch")} tasks={commandCenter.revisionRisk} onOpen={onOpen} />
+          <CompactTaskGroup title={t("Reference archive")} tasks={commandCenter.reference.slice(0, 4)} onOpen={onOpen} />
         </div>
 
         <section className="panel browse-panel">
@@ -775,11 +744,11 @@ function Dashboard({ session, onNew, onOpen }: { session: Session; onNew: () => 
             <span className="chip-soft">{filteredTasks.length}</span>
           </div>
           <TaskFilterBar filters={filters} onChange={updateFilters} />
-          <div className="task-ledger-list">
-            {filteredTasks.slice(0, visibleTaskCount).map((task) => <TaskCard task={task} onOpen={onOpen} key={task.id} compact />)}
-            {!loading && !error && filteredTasks.length === 0 && tasks.length > 0 && <div className="lane-empty">{t("No tasks match the current filters")}</div>}
-            {!loading && !error && tasks.length === 0 && <div className="empty">{t("No review tasks yet. Create a task and start AI review first.")}</div>}
-          </div>
+          <TaskLedger
+            tasks={filteredTasks.slice(0, visibleTaskCount)}
+            onOpen={onOpen}
+            emptyText={!loading && !error && filteredTasks.length === 0 && tasks.length > 0 ? t("No tasks match the current filters") : !loading && !error && tasks.length === 0 ? t("No review tasks yet. Create a task and start AI review first.") : ""}
+          />
           {filteredTasks.length > visibleTaskCount && <button className="hero-button subtle browse-more" type="button" onClick={() => setVisibleTaskCount((count) => count + 10)}>{t("Show more ({count} remaining)", { count: filteredTasks.length - visibleTaskCount })}</button>}
         </section>
       </section>
@@ -787,13 +756,18 @@ function Dashboard({ session, onNew, onOpen }: { session: Session; onNew: () => 
   );
 }
 
-function CommandMetric({ label, value, accent, tone }: { label: string; value: number; accent: string; tone: "action" | "live" | "revision" | "score" }) {
+function StatusSummary({ commandCenter }: { commandCenter: ReturnType<typeof dashboardCommandCenter<Task>> }) {
+  const { t } = useI18n();
+  const items = [
+    { label: t("Decision required"), value: commandCenter.metrics.primaryAction, tone: "action" },
+    { label: t("Live AI review"), value: commandCenter.metrics.liveReview, tone: "live" },
+    { label: t("Revision risk"), value: commandCenter.metrics.revisionRisk, tone: "revision" },
+    { label: t("Average AI score"), value: commandCenter.metrics.averageScore, tone: "score", suffix: "/100" }
+  ];
   return (
-    <article className={`command-metric command-metric--${tone}`}>
-      <span>{label}</span>
-      <strong>{value}</strong>
-      <em>{accent}</em>
-    </article>
+    <div className="status-summary" aria-label={t("Command center")}>
+      {items.map((item) => <div className={`status-summary-item status-summary-item--${item.tone}`} key={item.label}><span>{item.label}</span><strong>{item.value}{item.suffix}</strong></div>)}
+    </div>
   );
 }
 
@@ -828,6 +802,39 @@ function TaskLanePanel({
         {tasks.length === 0 && <div className="lane-empty">{emptyText}</div>}
       </div>
     </section>
+  );
+}
+
+function CompactTaskGroup({ title, tasks, onOpen }: { title: string; tasks: Task[]; onOpen: (id: string) => void }) {
+  return (
+    <details className="compact-task-group" open={tasks.length > 0}>
+      <summary><span>{title}</span><strong>{tasks.length}</strong><ChevronDown size={16} /></summary>
+      {tasks.length > 0 ? <div>{tasks.map((task) => <TaskCard key={task.id} task={task} onOpen={onOpen} compact />)}</div> : null}
+    </details>
+  );
+}
+
+function TaskLedger({ tasks, onOpen, emptyText }: { tasks: Task[]; onOpen: (id: string) => void; emptyText: string }) {
+  const { t, label } = useI18n();
+  const columns = [t("Task name"), t("Content type"), t("Submitter ID"), t("Average AI score"), t("Task status"), t("Updated"), t("Next action")];
+  return (
+    <div className="task-ledger" role="table" aria-label={t("Browse all reviews")}>
+      <div className="task-ledger-header" role="row">{columns.map((column) => <span key={column} role="columnheader">{column}</span>)}</div>
+      <div className="task-ledger-body">
+        {tasks.map((task) => (
+          <button className="task-ledger-row" role="row" type="button" onClick={() => onOpen(task.id)} key={task.id}>
+            <span role="cell" data-label={columns[0]}><strong>{task.title}</strong></span>
+            <span role="cell" data-label={columns[1]}>{label(task.contentType)}</span>
+            <span role="cell" data-label={columns[2]}>{task.submitterName}{task.submitterId ? ` #${task.submitterId}` : ""}</span>
+            <span role="cell" data-label={columns[3]}>{task.aiTotalScore ?? "--"}</span>
+            <span role="cell" data-label={columns[4]}><em className={`status ${task.status}`}>{label(task.status)}</em></span>
+            <time role="cell" data-label={columns[5]} dateTime={task.updatedAt}>{new Date(task.updatedAt).toLocaleString()}</time>
+            <span role="cell" data-label={columns[6]}>{t("Open")} <ChevronRight size={14} /></span>
+          </button>
+        ))}
+        {emptyText ? <div className="lane-empty">{emptyText}</div> : null}
+      </div>
+    </div>
   );
 }
 

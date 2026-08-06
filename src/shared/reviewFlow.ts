@@ -60,10 +60,20 @@ const liveReviewStatuses = new Set(["figma_reading", "ai_reviewing", "resubmitte
 const referenceStatuses = new Set(["approved", "archived", "withdrawn", "voided"]);
 const reviewViews = new Set<ReviewAppView>(["dashboard", "new", "frames", "detail", "vis", "settings"]);
 
-export function dashboardCommandCenter<T extends ReviewFlowTask>(tasks: T[], currentUser: ReviewFlowUser) {
-  const primaryAction = tasks.filter((task) => actionStatuses.has(task.status ?? "") || (task.status === "needs_revision" && isCurrentUserTask(task, currentUser)));
+export function dashboardCommandCenter<T extends ReviewFlowTask>(
+  tasks: T[],
+  currentUser: ReviewFlowUser,
+  role: ClientRole = "设计师"
+) {
+  const needsRevision = tasks.filter((task) => task.status === "needs_revision");
+  const privileged = role === "运营" || role === "管理员";
+  const primaryAction = tasks.filter((task) => {
+    if (task.status === "needs_revision") return privileged || isCurrentUserTask(task, currentUser);
+    if (role === "运营") return false;
+    return actionStatuses.has(task.status ?? "");
+  });
   const liveReview = tasks.filter((task) => liveReviewStatuses.has(task.status ?? ""));
-  const revisionRisk = tasks.filter((task) => task.status === "needs_revision" && !isCurrentUserTask(task, currentUser));
+  const revisionRisk = privileged ? [] : needsRevision.filter((task) => !isCurrentUserTask(task, currentUser));
   const reference = tasks.filter((task) => referenceStatuses.has(task.status ?? ""));
   const scoredTasks = tasks.filter((task) => typeof task.aiTotalScore === "number");
   const averageScore = Math.round(scoredTasks.reduce((sum, task) => sum + Number(task.aiTotalScore), 0) / Math.max(1, scoredTasks.length));

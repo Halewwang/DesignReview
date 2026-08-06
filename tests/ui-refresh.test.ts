@@ -35,4 +35,12 @@ describe("approved UI refresh contracts", () => {
     expect(stylesSource).toMatch(/\.dashboard-hero h1\s*\{[\s\S]*?font-size:\s*var\(--type-page\) !important;[\s\S]*?line-height:\s*var\(--line-page\) !important;/);
     expect(stylesSource).toMatch(/\.command-topline h2\s*\{[\s\S]*?font-size:\s*var\(--type-section\);[\s\S]*?line-height:\s*var\(--line-section\);/);
   });
+
+  it("uses one dominant task queue, compact secondary groups, and a ledger", () => {
+    expect(mainSource).toContain("function StatusSummary");
+    expect(mainSource).toContain("function CompactTaskGroup");
+    expect(mainSource).toContain("function TaskLedger");
+    expect(mainSource).toContain('className="dashboard-primary-grid"');
+    expect(mainSource).not.toContain('className="command-metrics"');
+  });
 });

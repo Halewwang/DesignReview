@@ -478,6 +478,16 @@ describe("front-end filters", () => {
     });
   });
 
+  it("puts every revision task into the operations primary queue without duplicate revision-watch rows", () => {
+    const tasks = [
+      { ...baseTask, id: "mine", submitterId: "EMKE-Hale" },
+      { ...baseTask, id: "other", submitterId: "Other" }
+    ] as any[];
+    const result = dashboardCommandCenter(tasks, { currentUserId: "Ops", currentUserName: "Ops" }, "运营");
+    expect(result.primaryAction.map((task) => task.id)).toEqual(["mine", "other"]);
+    expect(result.revisionRisk).toEqual([]);
+  });
+
   it("builds a review timeline that highlights the active workflow state", () => {
     expect(reviewTimeline("frame_selection").map((stage) => [stage.key, stage.state])).toEqual([
       ["intake", "active"],
