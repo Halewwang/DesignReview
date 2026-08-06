@@ -17,16 +17,17 @@ Final source commit reviewed in this pass: `e012256`.
 ## TDD and automated verification
 
 - The final repair cycle first demonstrated `8` expected RED failures, then passed its focused `78/78` suite.
-- Full suite after the repair: `9` files, `143/143` tests.
+- Full suite after the final typography/spacing closure: `9` files, `144/144` tests.
 - Build passed with `56` transformed modules; typecheck and diff checks passed.
 - React Doctor changed-scope result remained `58/100`; its existing structural warnings did not regress.
+- The final review follow-up is covered by a new cascade contract for `24px/32px` detail titles, `15px/22px` row headings, `12px/18px` metadata, and spacing-scale membership on active dashboard/review layouts.
 
 ## Final browser verification
 
 - Browser/IAB completed the initial inspection. After its selector became unavailable, the permitted fallback used local Chrome through Playwright Core.
-- Final data stayed in isolated JSON storage `/tmp/emke-ui-audit-reviews.json`, with background AI disabled and a unique `Final-Review-v4` test identity.
+- Final data stayed in isolated JSON storage `/tmp/emke-ui-audit-reviews.json`, with background AI disabled and a unique `Final-Review-v6` test identity.
 - All 31 final browser checks passed, including dashboard filters/disclosure, Figma validation/retention/recovery/guidance, mixed upload feedback, clear-all behavior, actual task creation, issue-to-annotation linkage, keyboard overflow/audit behavior, mobile Back, role-aware Settings, and VIS navigation.
-- Geometry at `390x844`: workflow `y=354`, decision `y=462`, issues `y=528`, `scrollWidth=390`.
+- Geometry at `390x844`: workflow `y=418`, decision `y=526`, issues `y=592`, `scrollWidth=390`.
 - Desktop dashboard measured `scrollHeight=960`, `scrollWidth=1440` at `1440x960`.
 
 ## Screenshot and fidelity evidence

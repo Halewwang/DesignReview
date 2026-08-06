@@ -110,6 +110,14 @@ describe("approved UI refresh contracts", () => {
   it("resolves the final responsive cascade to approved type and action colors", () => {
     const mobileWorkflowLabel = resolveCssDeclarations(stylesSource, ".review-flow-step strong", 390);
     const mobileWorkflowState = resolveCssDeclarations(stylesSource, ".review-flow-step em", 390);
+    const detailTitle = resolveCssDeclarations(stylesSource, ".workspace.detail h2", 1440);
+    const detailHeading = resolveCssDeclarations(stylesSource, ".workspace.detail h3", 1440);
+    const desktopWorkflowLabel = resolveCssDeclarations(stylesSource, ".review-flow-step strong", 1440);
+    const desktopWorkflowState = resolveCssDeclarations(stylesSource, ".review-flow-step em", 1440);
+    const statusChip = resolveCssDeclarations(stylesSource, ".status", 1440);
+    const scoreChip = resolveCssDeclarations(stylesSource, ".score-chip", 1440);
+    const detailMetadata = resolveCssDeclarations(stylesSource, ".detail-meta-grid", 1440);
+    const detailMetadataItem = resolveCssDeclarations(stylesSource, ".detail-meta-grid span", 1440);
     const desktopWidths = [961, 1024, 1180, 1280, 1440];
     const responsiveWidths = [760, 900, 1180];
     const selectedControl = resolveCssDeclarations(stylesSource, ".choice-group button.active", 1440);
@@ -126,12 +134,39 @@ describe("approved UI refresh contracts", () => {
       expect(resolveCssValue(stylesSource, workflowText["font-size"], 390)).toBe("12px");
       expect(resolveCssValue(stylesSource, workflowText["line-height"], 390)).toBe("18px");
     }
+    expect(resolveCssValue(stylesSource, detailTitle["font-size"], 1440)).toBe("24px");
+    expect(resolveCssValue(stylesSource, detailTitle["line-height"], 1440)).toBe("32px");
+    expect(resolveCssValue(stylesSource, detailHeading["font-size"], 1440)).toBe("15px");
+    expect(resolveCssValue(stylesSource, detailHeading["line-height"], 1440)).toBe("22px");
+    for (const metadata of [desktopWorkflowLabel, desktopWorkflowState, statusChip, scoreChip]) {
+      expect(resolveCssValue(stylesSource, metadata["font-size"], 1440)).toBe("12px");
+      expect(resolveCssValue(stylesSource, metadata["line-height"], 1440)).toBe("18px");
+    }
+    for (const metadata of [detailMetadata, detailMetadataItem]) {
+      expect(resolveCssValue(stylesSource, metadata["line-height"], 1440)).toBe("18px");
+    }
     for (const width of responsiveWidths) {
       const responsiveLedgerLabel = resolveCssDeclarations(stylesSource, ".task-ledger-row [data-label]::before", width);
       expect(resolveCssValue(stylesSource, responsiveLedgerLabel["font-size"], width)).toBe("12px");
       expect(resolveCssValue(stylesSource, responsiveLedgerLabel["line-height"], width)).toBe("18px");
     }
     expect(resolveCssValue(stylesSource, selectedControl.background, 1440)).toBe("#f5f5f5");
+  });
+
+  it("keeps active dashboard and review spacing on the approved scale", () => {
+    const scale = new Set(["4px", "8px", "12px", "16px", "24px", "32px"]);
+    const selectors = [
+      [".dashboard-primary-grid", "gap"],
+      [".decision-strip", "gap"],
+      [".review-flow-step", "padding"],
+      [".workspace.detail .review-layout", "gap"],
+      [".score-panel", "padding"]
+    ] as const;
+
+    for (const [selector, property] of selectors) {
+      const declarations = resolveCssDeclarations(stylesSource, selector, 1440);
+      expect(scale.has(resolveCssValue(stylesSource, declarations[property], 1440))).toBe(true);
+    }
   });
 
   it("keeps final new-task spacing and controls on the approved tokens", () => {

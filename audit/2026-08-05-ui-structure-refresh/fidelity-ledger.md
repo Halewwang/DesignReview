@@ -16,8 +16,8 @@ The final browser pass validates the post-review source at `e012256` against the
 | Comparison point | Concept evidence | Final render evidence | Resolution |
 | --- | --- | --- | --- |
 | Copy and navigation | Persistent product identity and role-aware navigation | Designer Settings count `0`; administrator Settings and VIS are visible; mobile detail retains labeled Back, brand, language, and account controls; `Reference archive` is localized | Match |
-| First-viewport hierarchy | Compact metrics, priority queue, then searchable ledger | `dashboard-desktop.png`; single-task dashboard is exactly one `1440x960` viewport; at mobile, workflow starts at `y=354`, decision at `y=462`, and issues at `y=528` | Match |
-| Typography | Distinct display, section, body, and metadata levels | New-task title `24px/32px`; body `14px/22px`; detail title `23px/24.15px`; section heading `14px/22px`; responsive workflow/ledger labels are covered by `12px/18px` cascade contracts | Match |
+| First-viewport hierarchy | Compact metrics, priority queue, then searchable ledger | `dashboard-desktop.png`; single-task dashboard is exactly one `1440x960` viewport; at mobile, workflow starts at `y=418`, decision at `y=526`, and issues at `y=592` | Match |
+| Typography | Distinct display, section, body, and metadata levels | New-task and detail titles `24px/32px`; body `14px/22px`; section heading `15px/22px`; detail metadata and workflow/ledger labels are `12px/18px` | Match |
 | Palette and borders | Black ground, charcoal panels, white copy, blue primary/focus, semantic status colors | Body `rgb(0,0,0)`; decision surface `oklch(0.199464 0 258.37)`; primary CTA `rgb(13,102,255)` with white text; selected controls remain `rgb(245,245,245)` with dark text | Match |
 | Container and spacing | Dense working regions without oversized empty modules | Priority panel collapses to content; desktop new-task form, upload queue, summary, priority, and CTA fit at `1440x960`; no horizontal overflow | Match |
 | Action hierarchy | One primary path with secondary/destructive actions separated | Create/resubmit uses dedicated blue treatment; selected controls no longer look primary; More overflow contains ordinary buttons, opens by keyboard, and Tab reaches its first action | Match |
@@ -38,7 +38,7 @@ All 31 checks passed:
 
 ## Above-the-fold copy diff
 
-- Concept sample identities and task names are replaced by isolated runtime evidence (`Final-Review-v4`, `Final browser upload audit v4`).
+- Concept sample identities and task names are replaced by isolated runtime evidence (`Final-Review-v6`, `Final browser upload audit v6`).
 - Dashboard keeps source-native labels `优先处理` and `浏览全部审核`, preserving the concept's information roles without introducing new workflow semantics.
 - Detail keeps the repository's AI-only workflow labels: `提交/选图`, `AI 分析`, `AI 结论`, `返修闭环`, and `通过归档`.
 - New-task copy adds only actionable Figma access/validation guidance and the requested clear-all control.

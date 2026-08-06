@@ -791,11 +791,12 @@ input:focus, select:focus, textarea:focus {
   padding-top: 24px;
 }
 .workspace.detail h2 {
-  font-size: 23px;
-  line-height: 1.05;
+  font-size: var(--type-page);
+  line-height: var(--line-page);
 }
 .workspace.detail h3 {
-  font-size: 14px;
+  font-size: var(--type-row);
+  line-height: var(--line-row);
 }
 .detail-head {
   align-items: center;
@@ -810,7 +811,8 @@ input:focus, select:focus, textarea:focus {
 .detail-title-block { min-width: 0; }
 .detail-kicker {
   color: var(--color-electric-blue);
-  font-size: 11px;
+  font-size: var(--type-meta);
+  line-height: var(--line-ui);
   font-weight: 700;
   text-transform: uppercase;
   margin-bottom: 6px;
@@ -4346,7 +4348,7 @@ nav button,
 .dashboard-primary-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
+  gap: var(--space-4);
 }
 
 .task-lane-panel,
@@ -4363,7 +4365,7 @@ nav button,
 .pipeline-panel {
   display: grid;
   grid-template-rows: auto 1fr;
-  gap: 14px;
+  gap: var(--space-4);
 }
 
 .task-lane-list,
@@ -4378,13 +4380,13 @@ nav button,
 .dashboard-secondary-groups {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
+  gap: var(--space-4);
 }
 
 .task-lane-panel {
   display: grid;
   grid-template-rows: auto 1fr;
-  gap: 14px;
+  gap: var(--space-4);
 }
 
 .reference-panel {
@@ -4393,7 +4395,7 @@ nav button,
 
 .browse-panel {
   display: grid;
-  gap: 14px;
+  gap: var(--space-4);
 }
 
 .browse-panel .hero-filter-bar {
@@ -4476,15 +4478,15 @@ nav button,
 .review-flow-rail {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 8px;
-  margin: -4px 0 14px;
+  gap: var(--space-2);
+  margin: calc(-1 * var(--space-1)) 0 var(--space-4);
 }
 
 .review-flow-step {
   min-width: 0;
   display: grid;
   grid-template-columns: 28px minmax(0, 1fr);
-  gap: 4px 9px;
+  gap: var(--space-1) var(--space-2);
   align-items: center;
   padding: 12px;
   background: var(--surface);
@@ -4919,8 +4921,8 @@ nav button,
   align-items: center;
   justify-content: center;
   padding: 0 8px;
-  font-size: 11px;
-  line-height: 1;
+  font-size: var(--type-meta);
+  line-height: var(--line-ui);
 }
 
 .browse-panel .hero-filter-bar {
@@ -5020,7 +5022,7 @@ nav button,
 }
 
 .decision-strip {
-  gap: 10px;
+  gap: var(--space-3);
 }
 
 .decision-strip-actions .primary,
@@ -5040,7 +5042,7 @@ nav button,
 }
 
 .frame-tabs {
-  gap: 5px;
+  gap: var(--space-1);
   margin-bottom: 0;
 }
 
@@ -5055,7 +5057,7 @@ nav button,
 
 .zoom-controls {
   max-width: none !important;
-  gap: 6px;
+  gap: var(--space-2);
   padding: 0 !important;
   background: transparent !important;
   border: 0 !important;
@@ -5072,7 +5074,7 @@ nav button,
   width: 64px !important;
   min-width: 64px;
   max-width: none !important;
-  gap: 5px;
+  gap: var(--space-1);
   padding-inline: 8px;
   overflow: visible;
   white-space: nowrap;
@@ -5085,30 +5087,32 @@ nav button,
 }
 
 .review-flow-rail {
-  gap: 6px;
+  gap: var(--space-2);
 }
 
 .review-flow-step {
-  padding: 10px;
+  padding: var(--space-3);
   background: color-mix(in oklch, var(--surface) 88%, var(--background)) !important;
   border-color: color-mix(in oklch, var(--border) 66%, transparent) !important;
   border-radius: var(--section-radius) !important;
 }
 
 .review-flow-step strong {
-  font-size: 12.5px;
+  font-size: var(--type-meta);
+  line-height: var(--line-ui);
 }
 
 .review-flow-step em {
-  font-size: 10.5px;
+  font-size: var(--type-meta);
+  line-height: var(--line-ui);
 }
 
 .workspace.detail .review-layout {
-  gap: 14px !important;
+  gap: var(--space-4) !important;
 }
 
 .score-panel {
-  padding: 14px !important;
+  padding: var(--space-4) !important;
   border-radius: var(--section-radius) !important;
 }
 
@@ -5123,8 +5127,8 @@ nav button,
 }
 
 .score-title em {
-  font-size: 11.5px;
-  line-height: 1.35;
+  font-size: var(--type-meta);
+  line-height: var(--line-ui);
 }
 
 .score-hero strong {
@@ -5133,7 +5137,7 @@ nav button,
 
 .score-signal-grid span {
   min-height: 50px;
-  padding: 9px 10px;
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--section-radius);
 }
 
@@ -5610,6 +5614,11 @@ nav button,
 .task-page-title h2 {
   font-size: var(--type-page) !important;
   line-height: var(--line-page) !important;
+}
+
+.detail-meta-grid,
+.detail-meta-grid span {
+  line-height: var(--line-ui);
 }
 
 .upload-label-actions {
