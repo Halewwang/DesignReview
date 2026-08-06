@@ -43,4 +43,25 @@ describe("approved UI refresh contracts", () => {
     expect(mainSource).toContain('className="dashboard-primary-grid"');
     expect(mainSource).not.toContain('className="command-metrics"');
   });
+
+  it("keeps ledger actions as native buttons and prevents a mid-width clipped ledger", () => {
+    const ledger = mainSource.slice(mainSource.indexOf("function TaskLedger"), mainSource.indexOf("function TaskFilterBar"));
+    const ledgerStyles = stylesSource.slice(stylesSource.indexOf(".task-ledger {"), stylesSource.indexOf("/* Option C: decision-first review detail */"));
+    const mediumBreakpoint = stylesSource.lastIndexOf("@media (max-width: 1180px)");
+    const mediumLayout = stylesSource.slice(mediumBreakpoint, stylesSource.indexOf("@media (max-width: 1280px)", mediumBreakpoint));
+
+    expect(ledger).not.toContain('<button className="task-ledger-row" role="row"');
+    expect(ledger).toContain('className="task-ledger-action"');
+    expect(ledgerStyles).toContain("overflow-x: auto");
+    expect(mediumLayout).toContain(".task-ledger-header { display: none; }");
+  });
+
+  it("uses the approved spacing and type tokens in the status summary", () => {
+    const statusSummary = stylesSource.slice(stylesSource.indexOf(".status-summary-item {"), stylesSource.indexOf(".status-summary-item--live"));
+
+    expect(statusSummary).toContain("padding: var(--space-3) var(--space-4)");
+    expect(statusSummary).toContain("font-size: var(--type-section)");
+    expect(statusSummary).not.toContain("14px");
+    expect(statusSummary).not.toContain("20px");
+  });
 });

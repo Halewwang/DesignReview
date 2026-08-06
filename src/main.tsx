@@ -820,17 +820,17 @@ function TaskLedger({ tasks, onOpen, emptyText }: { tasks: Task[]; onOpen: (id: 
   return (
     <div className="task-ledger" role="table" aria-label={t("Browse all reviews")}>
       <div className="task-ledger-header" role="row">{columns.map((column) => <span key={column} role="columnheader">{column}</span>)}</div>
-      <div className="task-ledger-body">
+      <div className="task-ledger-body" role="rowgroup">
         {tasks.map((task) => (
-          <button className="task-ledger-row" role="row" type="button" onClick={() => onOpen(task.id)} key={task.id}>
+          <div className="task-ledger-row" role="row" key={task.id}>
             <span role="cell" data-label={columns[0]}><strong>{task.title}</strong></span>
             <span role="cell" data-label={columns[1]}>{label(task.contentType)}</span>
             <span role="cell" data-label={columns[2]}>{task.submitterName}{task.submitterId ? ` #${task.submitterId}` : ""}</span>
             <span role="cell" data-label={columns[3]}>{task.aiTotalScore ?? "--"}</span>
             <span role="cell" data-label={columns[4]}><em className={`status ${task.status}`}>{label(task.status)}</em></span>
             <time role="cell" data-label={columns[5]} dateTime={task.updatedAt}>{new Date(task.updatedAt).toLocaleString()}</time>
-            <span role="cell" data-label={columns[6]}>{t("Open")} <ChevronRight size={14} /></span>
-          </button>
+            <span className="task-ledger-action" role="cell" data-label={columns[6]}><button type="button" onClick={() => onOpen(task.id)}>{t("Open")} <ChevronRight size={14} /></button></span>
+          </div>
         ))}
         {emptyText ? <div className="lane-empty">{emptyText}</div> : null}
       </div>

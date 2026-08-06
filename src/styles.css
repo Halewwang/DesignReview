@@ -4029,7 +4029,7 @@ nav button,
   align-items: baseline;
   justify-content: space-between;
   gap: var(--space-2);
-  padding: 12px 14px;
+  padding: var(--space-3) var(--space-4);
   color: var(--foreground);
   background: color-mix(in oklch, var(--surface) 92%, var(--background));
 }
@@ -4041,7 +4041,7 @@ nav button,
 }
 
 .status-summary-item strong {
-  font-size: 20px;
+  font-size: var(--type-section);
   line-height: 1;
   letter-spacing: -.02em;
 }
@@ -4136,7 +4136,7 @@ nav button,
 
 .task-ledger {
   min-width: 0;
-  overflow: hidden;
+  overflow-x: auto;
   border: 1px solid var(--separator);
   border-radius: var(--section-radius);
 }
@@ -4166,19 +4166,17 @@ nav button,
   min-height: 58px;
   padding: 10px 14px;
   color: var(--foreground);
-  text-align: left;
   background: transparent;
   border: 0;
   border-top: 1px solid var(--separator);
   border-radius: 0;
-  font: inherit;
 }
 
 .task-ledger-row:hover { background: color-mix(in oklch, var(--surface-secondary) 56%, transparent); }
 .task-ledger-row [role="cell"] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-ledger-row [role="cell"] strong { font-size: var(--type-body); }
 .task-ledger-row time { color: var(--muted); font-size: var(--type-meta); }
-.task-ledger-row [data-label]:last-child { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); font-weight: 760; }
+.task-ledger-action button { display: inline-flex; align-items: center; gap: 4px; min-height: var(--control-height-sm); padding: 0; color: var(--accent); background: transparent; border: 0; font: inherit; font-weight: 760; }
 .task-ledger-row .status { max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-style: normal; white-space: nowrap; }
 
 /* Option C: decision-first review detail */
@@ -4816,7 +4814,7 @@ nav button,
   font-size: 12.5px;
 }
 
-@media (max-width: 980px) {
+@media (max-width: 1180px) {
   .hero-filter-bar > .filter-bar-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -4852,7 +4850,7 @@ nav button,
     line-height: 1.2;
   }
 
-  .task-ledger-row [data-label]:last-child { display: grid; }
+  .task-ledger-action button { display: inline-flex; width: fit-content; }
 }
 
 @media (max-width: 1280px) {
