@@ -99,6 +99,8 @@ describe("approved UI refresh contracts", () => {
     expect(detail).toContain("<IssueCard issue={issue}");
     expect(detail).toContain("onLocate={() => locateIssue(issue)}");
     expect(issueCard).toContain('t("Locate on canvas")');
+    expect(issueCard).not.toMatch(/<article[^>]*(?:tabIndex|onClick|onFocus)=/);
+    expect(issueCard).toMatch(/<button className="issue-select"[^>]*onClick=\{onLocate\}>[\s\S]*?<\/button>\s*<button className="issue-locate"[^>]*onClick=\{onLocate\}>/);
     expect(annotationBox).toContain("data-issue-id={issue.id}");
   });
 });

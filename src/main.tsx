@@ -22,7 +22,7 @@ import "./styles.css";
 import { formatDeductionItem } from "./shared/aiDisplay";
 import { encodeHeaderValue } from "./shared/headerEncoding";
 import { defaultTaskFilters, filterIssues, filterTasks, IssueFilters, TaskFilters } from "./shared/filters";
-import { dashboardCommandCenter, normalizeStoredReviewNavigation, resolveIssueFrameId, reviewTimeline, reviewUiPermissions, runAiReviewJobIfAllowed, selectReviewRoundData, sortIssuesByPriority, submitOperationReviewDraft, type ReviewAppView, type ReviewTimelineStageState } from "./shared/reviewFlow";
+import { dashboardCommandCenter, locateReviewIssue, normalizeStoredReviewNavigation, reviewTimeline, reviewUiPermissions, runAiReviewJobIfAllowed, selectReviewRoundData, sortIssuesByPriority, submitOperationReviewDraft, type ReviewAppView, type ReviewTimelineStageState } from "./shared/reviewFlow";
 import { scoreTone } from "./shared/scoreDisplay";
 import { detectPreferredLanguage, hasHanText, languageLabel, localizeDynamicText, type Language } from "./shared/i18n";
 import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
@@ -1232,13 +1232,14 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   const reviewAgeMinutes = Number.isFinite(reviewUpdatedAt) ? Math.max(0, Math.floor((Date.now() - reviewUpdatedAt) / 60000)) : 0;
 
   function locateIssue(issue: Issue) {
-    setActiveIssueId(issue.id);
-    const issueFrameId = resolveIssueFrameId(issue, frames);
-    if (issueFrameId && issueFrameId !== activeFrame?.id) setActiveFrameId(issueFrameId);
-    window.requestAnimationFrame(() => {
-      const annotation = document.querySelector<HTMLElement>(`[data-issue-id="${CSS.escape(issue.id)}"]`);
-      annotation?.focus({ preventScroll: true });
-      annotation?.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
+    locateReviewIssue({
+      issue,
+      frames,
+      activeFrameId: activeFrame?.id,
+      onIssueChange: setActiveIssueId,
+      onFrameChange: setActiveFrameId,
+      requestFrame: (callback) => { window.requestAnimationFrame(callback); },
+      findAnnotation: (issueId) => document.querySelector<HTMLElement>(`[data-issue-id="${CSS.escape(issueId)}"]`)
     });
   }
 
@@ -1757,22 +1758,22 @@ function ScorePanel({ result, status, issues = [] }: { result: any; status?: Rev
 function IssueCard({ issue, index, annotationIndex, active, onFocus, onLocate }: { issue: Issue; index: number; annotationIndex?: number; active?: boolean; onFocus?: () => void; onLocate: () => void }) {
   const { t, label, dynamic, language } = useI18n();
   return (
-    <article className={`issue ${issue.mustFix ? "must" : ""} ${active ? "active" : ""}`} onMouseEnter={onFocus} onFocus={onFocus} onClick={onLocate} tabIndex={0}>
-      <div className="issue-top">
-        <span className="issue-index">{index}</span>
-        <strong>{displayIssueTitle(issue, language, dynamic)}</strong>
-        <span className={`severity ${issue.severity}`}>{label(issue.severity)}</span>
-      </div>
-      <div className="issue-tags"><span>{label(issue.type)}</span>{issue.mustFix ? <span>{t("AI marks must fix")}</span> : <span>{t("AI suggests optimization")}</span>}{annotationIndex ? <span className="annotation-link">{t("Canvas annotation #{index}", { index: annotationIndex })}</span> : <span>{t("No canvas annotation")}</span>}</div>
-      <dl>
-        <dt>{t("Location")}</dt><dd>{annotationIndex ? t("See canvas annotation #{index}", { index: annotationIndex }) : (issue.frameName || "--")} · {issue.locationDescription ? localizedIssueText(issue, "locationDescription", language, dynamic) : t("Unspecified area")}</dd>
-        <dt>{t("Judgment")}</dt><dd>{localizedIssueText(issue, "description", language, dynamic)}</dd>
-        <dt>{t("Revision suggestion")}</dt><dd>{localizedIssueText(issue, "suggestion", language, dynamic)}</dd>
-        <dt>{t("Basis")}</dt><dd>{localizedIssueText(issue, "relatedStandardSection", language, dynamic)}</dd>
-      </dl>
-      <div className="issue-actions">
-        <button className="issue-locate" type="button" onClick={(event) => { event.stopPropagation(); onLocate(); }}><Maximize2 size={14} />{t("Locate on canvas")}</button>
-      </div>
+    <article className={`issue ${issue.mustFix ? "must" : ""} ${active ? "active" : ""}`} onMouseEnter={onFocus}>
+      <button className="issue-select" type="button" aria-pressed={Boolean(active)} onClick={onLocate}>
+        <span className="issue-top">
+          <span className="issue-index">{index}</span>
+          <strong>{displayIssueTitle(issue, language, dynamic)}</strong>
+          <span className={`severity ${issue.severity}`}>{label(issue.severity)}</span>
+        </span>
+        <span className="issue-tags"><span>{label(issue.type)}</span>{issue.mustFix ? <span>{t("AI marks must fix")}</span> : <span>{t("AI suggests optimization")}</span>}{annotationIndex ? <span className="annotation-link">{t("Canvas annotation #{index}", { index: annotationIndex })}</span> : <span>{t("No canvas annotation")}</span>}</span>
+        <span className="issue-details">
+          <span className="issue-detail"><span>{t("Location")}</span><span>{annotationIndex ? t("See canvas annotation #{index}", { index: annotationIndex }) : (issue.frameName || "--")} · {issue.locationDescription ? localizedIssueText(issue, "locationDescription", language, dynamic) : t("Unspecified area")}</span></span>
+          <span className="issue-detail"><span>{t("Judgment")}</span><span>{localizedIssueText(issue, "description", language, dynamic)}</span></span>
+          <span className="issue-detail"><span>{t("Revision suggestion")}</span><span>{localizedIssueText(issue, "suggestion", language, dynamic)}</span></span>
+          <span className="issue-detail"><span>{t("Basis")}</span><span>{localizedIssueText(issue, "relatedStandardSection", language, dynamic)}</span></span>
+        </span>
+      </button>
+      <button className="issue-locate" type="button" onClick={onLocate}><Maximize2 size={14} />{t("Locate on canvas")}</button>
     </article>
   );
 }

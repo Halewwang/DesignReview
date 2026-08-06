@@ -3597,21 +3597,63 @@ nav button,
 }
 
 .issue {
-  cursor: pointer;
+  cursor: default;
 }
 
 .issue.active,
 .issue:hover,
-.issue:focus-visible {
+.issue:focus-within {
   outline: none;
   border-color: color-mix(in oklch, var(--accent) 70%, var(--border));
   box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--accent) 52%, transparent), 0 12px 30px rgba(0,0,0,.18);
 }
 
-.issue-actions {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: var(--space-3);
+.issue-select {
+  width: 100%;
+  max-width: none;
+  min-height: 0;
+  display: block;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+}
+
+.issue-select:hover {
+  background: transparent;
+}
+
+.issue-select:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 4px;
+}
+
+.issue-details {
+  display: grid;
+  gap: 8px;
+}
+
+.issue-detail {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  gap: 10px;
+}
+
+.issue-detail > span:first-child {
+  color: #666;
+  font-size: 12px;
+}
+
+.issue-detail > span:last-child {
+  color: #ccc;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.issue-detail:nth-child(2) > span:last-child {
+  color: #fff;
 }
 
 .issue-locate {
@@ -3619,6 +3661,7 @@ nav button,
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
+  margin: var(--space-3) 0 0 auto;
   padding: 0 var(--space-3);
   color: var(--accent-foreground);
   background: color-mix(in oklch, var(--accent) 16%, transparent);

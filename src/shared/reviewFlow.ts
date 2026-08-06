@@ -178,6 +178,33 @@ export function resolveIssueFrameId(
   return frames.find((frame) => frame.frameName === issue.frameName)?.id;
 }
 
+export function locateReviewIssue({
+  issue,
+  frames,
+  activeFrameId,
+  onIssueChange,
+  onFrameChange,
+  requestFrame,
+  findAnnotation
+}: {
+  issue: { id: string; frameName?: string };
+  frames: Array<{ id: string; frameName: string }>;
+  activeFrameId?: string;
+  onIssueChange: (issueId: string) => void;
+  onFrameChange: (frameId: string) => void;
+  requestFrame: (callback: () => void) => void;
+  findAnnotation: (issueId: string) => Pick<HTMLElement, "focus" | "scrollIntoView"> | null | undefined;
+}) {
+  onIssueChange(issue.id);
+  const issueFrameId = resolveIssueFrameId(issue, frames);
+  if (issueFrameId && issueFrameId !== activeFrameId) onFrameChange(issueFrameId);
+  requestFrame(() => {
+    const annotation = findAnnotation(issue.id);
+    annotation?.focus({ preventScroll: true });
+    annotation?.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
+  });
+}
+
 export async function runAiReviewJobIfAllowed({
   role,
   aiReviewing,

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getAiDecisionStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "../server/services/workflow";
 import { aiImageDetail, normalizeAiReview, reviewRubric, runAiReview, toReviewIssue } from "../server/services/aiReview";
 import { dashboardLanes, defaultTaskFilters, filterIssues, filterTasks } from "../src/shared/filters";
-import { dashboardCommandCenter, normalizeStoredReviewNavigation, resolveIssueFrameId, reviewTimeline, selectReviewRoundData, sortIssuesByPriority } from "../src/shared/reviewFlow";
+import { dashboardCommandCenter, locateReviewIssue, normalizeStoredReviewNavigation, resolveIssueFrameId, reviewTimeline, selectReviewRoundData, sortIssuesByPriority } from "../src/shared/reviewFlow";
 import { partitionImageFiles, validateImageFiles } from "../src/shared/uploads";
 
 const mainSource = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
@@ -632,6 +632,37 @@ describe("front-end filters", () => {
 
   it("resolves an issue frame by exact frame name", () => {
     expect(resolveIssueFrameId({ frameName: "Hero" }, [{ id: "frame-1", frameName: "Hero" }])).toBe("frame-1");
+  });
+
+  it("switches cross-frame issues before next-frame annotation focus and scroll", () => {
+    const events: string[] = [];
+    let nextFrame: (() => void) | undefined;
+
+    locateReviewIssue({
+      issue: { id: "issue-footer", frameName: "Footer" },
+      frames: [
+        { id: "frame-hero", frameName: "Hero" },
+        { id: "frame-footer", frameName: "Footer" }
+      ],
+      activeFrameId: "frame-hero",
+      onIssueChange: (id) => events.push(`issue:${id}`),
+      onFrameChange: (id) => events.push(`frame:${id}`),
+      requestFrame: (callback) => {
+        events.push("schedule");
+        nextFrame = callback;
+      },
+      findAnnotation: (id) => {
+        events.push(`find:${id}`);
+        return {
+          focus: () => events.push("focus"),
+          scrollIntoView: () => events.push("scroll")
+        };
+      }
+    });
+
+    expect(events).toEqual(["issue:issue-footer", "frame:frame-footer", "schedule"]);
+    nextFrame?.();
+    expect(events).toEqual(["issue:issue-footer", "frame:frame-footer", "schedule", "find:issue-footer", "focus", "scroll"]);
   });
 });
 
