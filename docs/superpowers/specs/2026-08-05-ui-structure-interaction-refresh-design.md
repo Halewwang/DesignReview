@@ -1,8 +1,8 @@
 # EMKE Design Review UI Structure and Interaction Refresh
 
-**Date:** 2026-08-05  
-**Status:** Approved for implementation  
-**Scope:** Frontend information hierarchy, layout density, typography, interaction feedback, accessibility, and responsive behavior  
+**Date:** 2026-08-05
+**Status:** Approved for implementation
+**Scope:** Frontend information hierarchy, layout density, typography, interaction feedback, accessibility, and responsive behavior
 **Out of scope:** API contracts, permissions, review state machine, database schema, AI provider behavior, and production deployment
 
 ## 1. Objective
