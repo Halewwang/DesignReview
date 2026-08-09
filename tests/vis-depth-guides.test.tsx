@@ -25,6 +25,13 @@ describe("VisDepthGuides", () => {
     expect(html).not.toContain('class="vis-depth-guide is-terminal continues"');
   });
 
+  it("continues the terminal lane when the following row has equal depth", () => {
+    const html = renderToStaticMarkup(<VisDepthGuides depth={4} nextDepth={4} />);
+
+    expect(html.match(/\bcontinues\b/g)).toHaveLength(4);
+    expect(html).toContain('class="vis-depth-guide is-terminal continues"');
+  });
+
   it("clamps malformed values to four lanes without continuations", () => {
     const html = renderToStaticMarkup(<VisDepthGuides depth={99} nextDepth={-4} />);
 
