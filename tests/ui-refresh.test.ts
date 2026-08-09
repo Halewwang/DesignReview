@@ -35,13 +35,17 @@ describe("approved UI refresh contracts", () => {
 
   it("keeps the mobile app bar solid and gives account controls full tap targets", () => {
     const mobileBar = stylesSource.slice(stylesSource.lastIndexOf(".mobile-app-bar {"), stylesSource.lastIndexOf(".mobile-brand,"));
-    const mobileAccount = stylesSource.slice(stylesSource.lastIndexOf(".mobile-account .language-switcher"), stylesSource.lastIndexOf(".app-main {"));
+    const mobileLanguageButton = resolveCssDeclarations(stylesSource, ".mobile-account .language-switcher button", 390);
+    const mobileAccountButton = resolveCssDeclarations(stylesSource, ".mobile-account > button", 390);
+    const mobileAvatar = resolveCssDeclarations(stylesSource, ".mobile-account .avatar", 390);
 
     expect(mobileBar).toContain("background: var(--surface)");
     expect(mobileBar).not.toContain("backdrop-filter");
-    expect(mobileAccount).toMatch(/\.mobile-account \.language-switcher button\s*\{[\s\S]*?min-height:\s*40px/);
-    expect(mobileAccount).toMatch(/\.mobile-account > button\s*\{[\s\S]*?width:\s*40px;[\s\S]*?height:\s*40px/);
-    expect(mobileAccount).toMatch(/\.mobile-account \.avatar\s*\{[\s\S]*?width:\s*40px;[\s\S]*?height:\s*40px/);
+    expect(mobileLanguageButton["min-height"]).toBe("40px");
+    expect(mobileAccountButton.width).toBe("40px");
+    expect(mobileAccountButton.height).toBe("40px");
+    expect(mobileAvatar.width).toBe("40px");
+    expect(mobileAvatar.height).toBe("40px");
   });
 
   it("uses the approved page and section scale for dashboard headings", () => {
@@ -333,6 +337,35 @@ describe("approved UI refresh contracts", () => {
     expect(stylesSource).toMatch(/:focus-visible\s*\{/);
     expect(stylesSource).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
     expect(stylesSource).toMatch(/min-height:\s*44px/);
+  });
+
+  it("routes application surfaces and theme controls through semantic theme tokens", () => {
+    const body = resolveCssDeclarations(stylesSource, "body", 1440);
+    const shell = resolveCssDeclarations(stylesSource, ".app-shell", 1440);
+    const sidebar = resolveCssDeclarations(stylesSource, ".sidebar", 1440);
+    const accessPage = resolveCssDeclarations(stylesSource, ".access-page", 1440);
+    const accessCard = resolveCssDeclarations(stylesSource, ".access-card", 1440);
+    const panel = resolveCssDeclarations(stylesSource, ".panel", 1440);
+    const input = resolveCssDeclarations(stylesSource, "input", 1440);
+    const themeSwitcher = resolveCssDeclarations(stylesSource, ".theme-switcher", 1440);
+    const themeButton = resolveCssDeclarations(stylesSource, ".theme-switcher button", 1440);
+    const selectedTheme = resolveCssDeclarations(stylesSource, ".theme-switcher button.active", 1440);
+    const mobileThemeButton = resolveCssDeclarations(stylesSource, ".theme-switcher button", 390);
+
+    expect(body.background).toBe("var(--color-app-canvas)");
+    expect(shell.background).toBe("var(--color-app-canvas)");
+    expect(sidebar.background).toBe("var(--color-sidebar)");
+    expect(sidebar["border-right"]).toBe("1px solid var(--separator)");
+    expect(accessPage.background).toBe("var(--color-app-canvas)");
+    expect(accessCard.background).toBe("var(--surface)");
+    expect(panel.background).toContain("var(--surface)");
+    expect(input.background).toBe("var(--field-background)");
+    expect(input.color).toBe("var(--field-foreground)");
+    expect(themeSwitcher.display).toBe("grid");
+    expect(themeButton["min-height"]).toBe("40px");
+    expect(selectedTheme.background).toBe("var(--foreground)");
+    expect(selectedTheme.color).toBe("var(--background)");
+    expect(mobileThemeButton["min-height"]).toBe("44px");
   });
 
   it("uses live feedback for asynchronous task creation and review errors", () => {
