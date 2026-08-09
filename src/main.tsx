@@ -1935,7 +1935,7 @@ function VisPage({ session }: { session: Session }) {
   const [query, setQuery] = useState("");
   const [selectedSectionKey, setSelectedSectionKey] = useState("");
   const [expandedChapterKeys, setExpandedChapterKeys] = useState<Set<string>>(() => new Set());
-  const sections = (data?.sections ?? []) as VisDisplaySection[];
+  const sections = useMemo(() => (data?.sections ?? []) as VisDisplaySection[], [data?.sections]);
   const outline = useMemo(() => buildVisOutline(sections), [sections]);
   const filteredOutline = useMemo(() => filterVisOutline(outline, query), [outline, query]);
   const fallbackSelection = outline.chapters.flatMap((chapter) => [chapter.root, ...chapter.children]
@@ -1947,20 +1947,6 @@ function VisPage({ session }: { session: Session }) {
   const selectedChapter = selectedOutlineEntry?.chapter;
   const searchActive = Boolean(query.trim());
   const visibleSectionCount = countVisOutlineNodes(filteredOutline);
-
-  useEffect(() => {
-    if (!selectedOutlineEntry) {
-      if (selectedSectionKey) setSelectedSectionKey("");
-      return;
-    }
-    if (selectedSectionKey !== selectedOutlineEntry.node.key) setSelectedSectionKey(selectedOutlineEntry.node.key);
-    setExpandedChapterKeys((current) => {
-      if (current.has(selectedOutlineEntry.chapter.key)) return current;
-      const next = new Set(current);
-      next.add(selectedOutlineEntry.chapter.key);
-      return next;
-    });
-  }, [selectedOutlineEntry?.chapter.key, selectedOutlineEntry?.node.key, selectedSectionKey]);
 
   useEffect(() => {
     if (data?.content) {
