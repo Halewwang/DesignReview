@@ -1,8 +1,12 @@
-import React from "react";
+/** @vitest-environment happy-dom */
+import React, { act, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { VisOutlineNavigation } from "../src/VisOutlineNavigation";
 import { buildVisOutline } from "../src/shared/visDisplay";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const outline = buildVisOutline([
   { id: "document", title: "EMKE Style Reference", headingLevel: 1, ruleType: "brand", content: "Overview" },
@@ -21,6 +25,14 @@ const labels = {
   expand: "Expand chapter",
   collapse: "Collapse chapter"
 };
+
+let root: Root | null = null;
+
+afterEach(async () => {
+  if (root) await act(async () => root!.unmount());
+  root = null;
+  document.body.replaceChildren();
+});
 
 describe("VisOutlineNavigation", () => {
   it("renders chapter disclosures, descendant counts, indentation, and the current section", () => {
@@ -139,26 +151,46 @@ describe("VisOutlineNavigation", () => {
     expect(html).not.toContain("aria-controls");
   });
 
-  it("expands an H2 chapter when its root is initially selected in a document without H1", () => {
+  it("shows an initially seeded H2 fallback chapter and still lets the user collapse it", async () => {
     const rootSelectedOutline = buildVisOutline([
       { id: "style", title: "1. Style Essence", headingLevel: 2, ruleType: "brand", content: "Warm minimal" },
       { id: "theme", title: "Theme", headingLevel: 3, ruleType: "general", content: "Build trust" }
     ]);
     const chapter = rootSelectedOutline.chapters[0];
-    const html = renderToStaticMarkup(
-      <VisOutlineNavigation
-        outline={rootSelectedOutline}
-        selectedKey={chapter.root!.key}
-        expandedChapterKeys={new Set()}
-        forceExpanded={false}
-        labels={labels}
-        onSelect={() => undefined}
-        onToggle={() => undefined}
-      />
-    );
 
-    expect(html).toContain('aria-expanded="true"');
-    expect(html).toMatch(/class="vis-chapter-sections" id="[^"]+"><button/);
-    expect(html).toContain("<strong>Theme</strong>");
+    function FallbackChapterHarness() {
+      const [expandedChapterKeys, setExpandedChapterKeys] = useState(() => new Set([chapter.key]));
+      return (
+        <VisOutlineNavigation
+          outline={rootSelectedOutline}
+          selectedKey={chapter.root!.key}
+          expandedChapterKeys={expandedChapterKeys}
+          forceExpanded={false}
+          labels={labels}
+          onSelect={() => undefined}
+          onToggle={(chapterKey) => setExpandedChapterKeys((current) => {
+            const next = new Set(current);
+            if (next.has(chapterKey)) next.delete(chapterKey);
+            else next.add(chapterKey);
+            return next;
+          })}
+        />
+      );
+    }
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(<FallbackChapterHarness />));
+    const toggle = host.querySelector<HTMLButtonElement>(".vis-chapter-toggle")!;
+    const children = host.querySelector<HTMLElement>(".vis-chapter-sections")!;
+
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(children.hidden).toBe(false);
+    expect(children.textContent).toContain("Theme");
+
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(children.hidden).toBe(true);
   });
 });
