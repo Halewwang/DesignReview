@@ -5798,12 +5798,83 @@ textarea {
   border-color: var(--separator);
 }
 
-.sidebar-preferences {
+.sidebar-account-trigger {
+  width: 100%;
+  min-height: 58px;
   display: grid;
-  grid-template-columns: 1fr;
-  justify-items: start;
+  grid-template-columns: 42px minmax(0, 1fr) 20px;
+  align-items: center;
   gap: var(--space-2);
+  padding: var(--space-2);
+  color: var(--foreground);
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--section-radius);
 }
+
+.sidebar-account-trigger:hover,
+.sidebar-account-trigger[aria-expanded="true"] {
+  background: var(--interactive-hover);
+  border-color: var(--border);
+}
+
+.sidebar-account-trigger > span:nth-child(2) { min-width: 0; }
+.sidebar-account-trigger strong,
+.sidebar-account-trigger small {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-account-trigger small { color: var(--muted); }
+.sidebar-account-trigger > svg { color: var(--muted); }
+
+.account-settings-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 39;
+  background: transparent;
+}
+
+.account-settings-panel {
+  position: fixed;
+  left: var(--account-settings-left);
+  top: var(--account-settings-top);
+  z-index: 40;
+  width: min(292px, calc(100vw - 24px));
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  color: var(--foreground);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--section-radius);
+  box-shadow: 0 18px 50px var(--shadow-color);
+}
+
+.account-settings-header,
+.account-settings-user,
+.account-settings-preference,
+.account-settings-actions button {
+  display: flex;
+  align-items: center;
+}
+
+.account-settings-header { justify-content: space-between; gap: var(--space-3); }
+.account-settings-user { min-width: 0; gap: var(--space-2); }
+.account-settings-user strong,
+.account-settings-user small { display: block; }
+.account-settings-user small { color: var(--muted); }
+.account-settings-close { width: 40px; min-height: 40px; padding: 0; border: 0; border-radius: 999px; background: transparent; }
+.account-settings-close:hover { background: var(--interactive-hover); }
+.account-settings-preference { justify-content: space-between; gap: var(--space-3); }
+.account-settings-preference > span { color: var(--muted); font-size: var(--type-label); }
+.account-settings-actions { display: grid; gap: var(--space-1); padding-top: var(--space-2); border-top: 1px solid var(--separator); }
+.account-settings-actions button { min-height: 44px; gap: var(--space-2); padding: 0 var(--space-3); color: var(--foreground); background: transparent; border: 0; border-radius: var(--field-radius); }
+.account-settings-actions button:hover { background: var(--interactive-hover); }
+.account-settings-actions .account-settings-logout { color: var(--danger-foreground, #c2413a); }
 
 .access-language {
   align-items: center;
@@ -5848,10 +5919,33 @@ textarea {
     gap: var(--space-1);
   }
 
-  .mobile-account .preference-switcher {
-    grid-template-columns: repeat(2, 40px);
-    padding: 2px;
+  .mobile-account-trigger {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-grid;
+    place-items: center;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    border-radius: 999px;
   }
+
+  .mobile-account-trigger[aria-expanded="true"] { background: var(--interactive-hover); }
+  .mobile-account-trigger .avatar { width: 40px; height: 40px; }
+  .account-settings-backdrop { background: rgba(0, 0, 0, .34); }
+  .account-settings-panel {
+    left: var(--space-3);
+    right: var(--space-3);
+    top: auto;
+    bottom: calc(var(--space-3) + env(safe-area-inset-bottom));
+    width: auto;
+    max-height: calc(100dvh - 88px);
+    overflow-y: auto;
+    border-radius: calc(var(--section-radius) + var(--space-1));
+  }
+  .account-settings-close { width: 44px; min-height: 44px; }
 
   .preference-switcher button {
     min-height: 44px;

@@ -4,8 +4,6 @@ import ArrowLeft from "lucide-react/dist/esm/icons/arrow-left.mjs";
 import CheckCircle2 from "lucide-react/dist/esm/icons/check-circle-2.mjs";
 import ChevronDown from "lucide-react/dist/esm/icons/chevron-down.mjs";
 import ChevronRight from "lucide-react/dist/esm/icons/chevron-right.mjs";
-import FileText from "lucide-react/dist/esm/icons/file-text.mjs";
-import Gauge from "lucide-react/dist/esm/icons/gauge.mjs";
 import ImageIcon from "lucide-react/dist/esm/icons/image.mjs";
 import KeyRound from "lucide-react/dist/esm/icons/key-round.mjs";
 import Maximize2 from "lucide-react/dist/esm/icons/maximize-2.mjs";
@@ -18,6 +16,7 @@ import Sparkles from "lucide-react/dist/esm/icons/sparkles.mjs";
 import Trash2 from "lucide-react/dist/esm/icons/trash-2.mjs";
 import Undo2 from "lucide-react/dist/esm/icons/undo-2.mjs";
 import UploadCloud from "lucide-react/dist/esm/icons/upload-cloud.mjs";
+import { AppShell } from "./AppShell";
 import { LanguageSwitcherControl } from "./LanguageSwitcherControl";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { VisOutlineNavigation } from "./VisOutlineNavigation";
@@ -25,7 +24,7 @@ import "./styles.css";
 import { formatDeductionItem } from "./shared/aiDisplay";
 import { encodeHeaderValue } from "./shared/headerEncoding";
 import { defaultTaskFilters, filterIssues, filterTasks, IssueFilters, TaskFilters } from "./shared/filters";
-import { dashboardCommandCenter, locateReviewIssue, mobileBackTarget, normalizeStoredReviewNavigation, reviewTimeline, reviewUiPermissions, runAiReviewJobIfAllowed, selectReviewRoundData, sortIssuesByPriority, submitOperationReviewDraft, type ReviewAppView, type ReviewTimelineStageState } from "./shared/reviewFlow";
+import { dashboardCommandCenter, locateReviewIssue, normalizeStoredReviewNavigation, reviewTimeline, reviewUiPermissions, runAiReviewJobIfAllowed, selectReviewRoundData, sortIssuesByPriority, submitOperationReviewDraft, type ReviewAppView, type ReviewTimelineStageState } from "./shared/reviewFlow";
 import { scoreTone } from "./shared/scoreDisplay";
 import { detectPreferredLanguage, hasHanText, languageLabel, localizeDynamicText, type Language } from "./shared/i18n";
 import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
@@ -166,6 +165,8 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Dashboard": "工作台",
     "VIS source": "VIS 标准源",
     "Settings": "设置",
+    "Account settings": "账户设置",
+    "Close account settings": "关闭账户设置",
     "Language": "界面语言",
     "Chinese language": "中文界面",
     "English language": "英文界面",
@@ -644,61 +645,23 @@ function AccessScreen({ theme, onThemeChange, onEnter }: { theme: Theme; onTheme
 }
 
 function Shell({ theme, onThemeChange, session, view, onView, onLogout, onSwitchRole, children }: { theme: Theme; onThemeChange: (theme: Theme) => void; session: Session; view: ReviewAppView; onView: (view: ReviewAppView) => void; onLogout: () => void; onSwitchRole: () => void; children: React.ReactNode }) {
-  const { t, label } = useI18n();
-  const mobileBackView = mobileBackTarget(view);
+  const { t, label, language, setLanguage } = useI18n();
   return (
-    <div className="app-shell">
-      <header className="mobile-app-bar">
-        <div className="mobile-navigation">
-          {view !== "dashboard" && mobileBackView ? (
-            <button className="mobile-back" aria-label={t("Back to dashboard")} onClick={() => onView("dashboard")} type="button">
-              <ArrowLeft size={18} /><span>{t("Back")}</span>
-            </button>
-          ) : null}
-          <button className="mobile-brand" type="button" onClick={() => onView("dashboard")}>
-            <span className="brand-mark"><Gauge size={17} /></span>
-            <strong>EMKE Review</strong>
-          </button>
-        </div>
-        <div className="mobile-account" aria-label={t("Account and language")}>
-          <LanguageSwitcher />
-          <ThemeSwitcher theme={theme} labels={{ group: t("Appearance"), light: t("Light theme"), dark: t("Dark theme") }} onThemeChange={onThemeChange} />
-          <button type="button" onClick={onSwitchRole} aria-label={t("Switch role")}>
-            <span className="avatar">{avatarText(session.name)}</span>
-          </button>
-        </div>
-      </header>
-      <aside className="sidebar">
-        <button className="sidebar-brand" type="button" onClick={() => onView("dashboard")}>
-          <span className="brand-mark"><Gauge size={17} /></span>
-          <span><strong>EMKE Review</strong><small>AI Design Audit</small></span>
-        </button>
-        <nav className="sidebar-nav">
-          <span>{t("Menu")}</span>
-          <button className={view === "dashboard" ? "active" : ""} type="button" onClick={() => onView("dashboard")}><Gauge size={15} /> {t("Dashboard")}</button>
-          <button className={view === "vis" ? "active" : ""} type="button" onClick={() => onView("vis")}><FileText size={15} /> {t("VIS source")}</button>
-        </nav>
-        <div className="sidebar-footer">
-          <div className="sidebar-preferences">
-            <LanguageSwitcher />
-            <ThemeSwitcher theme={theme} labels={{ group: t("Appearance"), light: t("Light theme"), dark: t("Dark theme") }} onThemeChange={onThemeChange} />
-          </div>
-          {session.role === "管理员" ? (
-            <button className={`sidebar-link ${view === "settings" ? "active" : ""}`} type="button" onClick={() => onView("settings")}>
-              <Settings size={16} /> {t("Settings")}
-            </button>
-          ) : null}
-          <div className="sidebar-user"><div className="avatar" title={`${label(session.role)} ${session.name}`}>{avatarText(session.name)}</div><span><strong>{session.name}</strong><small>{label(session.role)}</small></span></div>
-          <div className="sidebar-session-actions">
-            <button type="button" onClick={onSwitchRole}>{t("Switch role")}</button>
-            <button type="button" onClick={onLogout}>{t("Log out")}</button>
-          </div>
-        </div>
-      </aside>
-      <section className="app-main">
-        {children}
-      </section>
-    </div>
+    <AppShell
+      theme={theme}
+      onThemeChange={onThemeChange}
+      language={language}
+      onLanguageChange={setLanguage}
+      session={session}
+      view={view}
+      onView={onView}
+      onLogout={onLogout}
+      onSwitchRole={onSwitchRole}
+      translate={t}
+      label={label}
+    >
+      {children}
+    </AppShell>
   );
 }
 
@@ -2184,10 +2147,6 @@ function compactFrameLabel(name: string) {
   const base = extension ? trimmed.slice(0, -extension.length) : trimmed;
   if (base.length <= 18) return trimmed;
   return extension ? `${base.slice(0, 8)}...${base.slice(-4)}${extension}` : `${trimmed.slice(0, 10)}...${trimmed.slice(-5)}`;
-}
-
-function avatarText(name: string) {
-  return (name || "U").trim().slice(0, 1).toUpperCase();
 }
 
 function readImageDraft(file: File, errorMessage = "图片读取失败"): Promise<UploadedImageDraft> {

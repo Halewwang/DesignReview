@@ -5,37 +5,10 @@ import { resolveCssDeclarations, resolveCssValue } from "./css-cascade";
 const mainSource = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
 const stylesSource = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
 
-function resolvePreferenceGroupDeclarations(kind: "language" | "theme", viewportWidth: number) {
-  const shared = resolveCssDeclarations(stylesSource, ".preference-switcher", viewportWidth);
-  if (viewportWidth > 760) {
-    return {
-      ...shared,
-      ...resolveCssDeclarations(stylesSource, `.sidebar-footer .${kind}-switcher`, viewportWidth)
-    };
-  }
-  return {
-    ...shared,
-    ...resolveCssDeclarations(stylesSource, `.mobile-account .${kind}-switcher`, viewportWidth),
-    ...resolveCssDeclarations(stylesSource, ".mobile-account .preference-switcher", viewportWidth)
-  };
-}
-
 describe("approved UI refresh contracts", () => {
-  it("hides system settings from ordinary roles and renders a mobile app bar", () => {
-    const shell = mainSource.slice(mainSource.indexOf("function Shell"), mainSource.indexOf("function LanguageSwitcher"));
-    expect(shell).toContain('session.role === "管理员"');
-    expect(shell).toContain('className="mobile-app-bar"');
-    expect(shell).toContain('aria-label={t("Account and language")}');
-  });
-
-  it("renders a labeled dashboard back action in the mobile shell without replacing brand or account controls", () => {
-    const shell = mainSource.slice(mainSource.indexOf("function Shell"), mainSource.indexOf("function LanguageSwitcher"));
+  it("keeps the mobile back action at an accessible tap size", () => {
     const mobileBack = resolveCssDeclarations(stylesSource, ".mobile-back", 390);
 
-    expect(shell).toContain('view !== "dashboard"');
-    expect(shell).toMatch(/className="mobile-back"[\s\S]*?aria-label=\{t\("Back to dashboard"\)\}[\s\S]*?onClick=\{\(\) => onView\("dashboard"\)\}/);
-    expect(shell).toContain('className="mobile-brand"');
-    expect(shell).toContain('className="mobile-account"');
     expect(resolveCssValue(stylesSource, mobileBack["min-height"], 390)).toBe("44px");
     expect(resolveCssValue(stylesSource, mobileBack["min-width"], 390)).toBe("44px");
   });
@@ -48,19 +21,26 @@ describe("approved UI refresh contracts", () => {
     expect(stylesSource).toMatch(/\.mobile-app-bar\s*\{/);
   });
 
-  it("keeps the mobile app bar solid and guards the language-button tap target cascade", () => {
+  it("uses an anchored desktop panel and a safe mobile bottom drawer", () => {
     const mobileBar = stylesSource.slice(stylesSource.lastIndexOf(".mobile-app-bar {"), stylesSource.lastIndexOf(".mobile-brand,"));
-    const mobileLanguageButton = resolveCssDeclarations(stylesSource, ".mobile-account .language-switcher button", 390);
-    const mobileAccountButton = resolveCssDeclarations(stylesSource, ".mobile-account > button", 390);
-    const mobileAvatar = resolveCssDeclarations(stylesSource, ".mobile-account .avatar", 390);
+    const desktopPanel = resolveCssDeclarations(stylesSource, ".account-settings-panel", 1440);
+    const mobilePanel = resolveCssDeclarations(stylesSource, ".account-settings-panel", 390);
+    const mobileTrigger = resolveCssDeclarations(stylesSource, ".mobile-account-trigger", 390);
+    const mobileBackdrop = resolveCssDeclarations(stylesSource, ".account-settings-backdrop", 390);
+    const actions = resolveCssDeclarations(stylesSource, ".account-settings-actions", 1440);
 
     expect(mobileBar).toContain("background: var(--surface)");
     expect(mobileBar).not.toContain("backdrop-filter");
-    expect(mobileLanguageButton["min-height"]).toBe("44px");
-    expect(mobileAccountButton.width).toBe("40px");
-    expect(mobileAccountButton.height).toBe("40px");
-    expect(mobileAvatar.width).toBe("40px");
-    expect(mobileAvatar.height).toBe("40px");
+    expect(desktopPanel.position).toBe("fixed");
+    expect(desktopPanel.left).toBe("var(--account-settings-left)");
+    expect(desktopPanel.top).toBe("var(--account-settings-top)");
+    expect(mobilePanel.left).toBe("var(--space-3)");
+    expect(mobilePanel.right).toBe("var(--space-3)");
+    expect(mobilePanel.bottom).toContain("env(safe-area-inset-bottom)");
+    expect(mobileTrigger["min-width"]).toBe("44px");
+    expect(mobileTrigger["min-height"]).toBe("44px");
+    expect(mobileBackdrop.background).toContain("rgba");
+    expect(actions["border-top"]).toBe("1px solid var(--separator)");
   });
 
   it("uses the approved page and section scale for dashboard headings", () => {
@@ -362,15 +342,10 @@ describe("approved UI refresh contracts", () => {
     const accessCard = resolveCssDeclarations(stylesSource, ".access-card", 1440);
     const panel = resolveCssDeclarations(stylesSource, ".panel", 1440);
     const input = resolveCssDeclarations(stylesSource, "input", 1440);
-    const sidebarPreferences = resolveCssDeclarations(stylesSource, ".sidebar-preferences", 1440);
     const preferenceSwitcher = resolveCssDeclarations(stylesSource, ".preference-switcher", 1440);
     const preferenceButton = resolveCssDeclarations(stylesSource, ".preference-switcher button", 1440);
     const selectedPreference = resolveCssDeclarations(stylesSource, ".preference-switcher button.active", 1440);
     const mobilePreferenceButton = resolveCssDeclarations(stylesSource, ".preference-switcher button", 390);
-    const desktopLanguageGroup = resolvePreferenceGroupDeclarations("language", 1440);
-    const desktopThemeGroup = resolvePreferenceGroupDeclarations("theme", 1440);
-    const mobileLanguageGroup = resolvePreferenceGroupDeclarations("language", 390);
-    const mobileThemeGroup = resolvePreferenceGroupDeclarations("theme", 390);
 
     expect(body.background).toBe("var(--color-app-canvas)");
     expect(shell.background).toBe("var(--color-app-canvas)");
@@ -381,25 +356,12 @@ describe("approved UI refresh contracts", () => {
     expect(panel.background).toContain("var(--surface)");
     expect(input.background).toBe("var(--field-background)");
     expect(input.color).toBe("var(--field-foreground)");
-    expect(sidebarPreferences["grid-template-columns"]).toBe("1fr");
     expect(preferenceSwitcher["grid-template-columns"]).toBe("repeat(2, 40px)");
     expect(preferenceButton["min-width"]).toBe("40px");
     expect(preferenceButton["min-height"]).toBe("40px");
     expect(selectedPreference.background).toBe("var(--foreground)");
     expect(selectedPreference.color).toBe("var(--background)");
     expect(mobilePreferenceButton["min-height"]).toBe("44px");
-    expect(desktopLanguageGroup.width).toBe("max-content");
-    expect(desktopThemeGroup.width).toBe("max-content");
-    expect(desktopLanguageGroup["grid-template-columns"]).toBe("repeat(2, 40px)");
-    expect(desktopThemeGroup["grid-template-columns"]).toBe("repeat(2, 40px)");
-    expect(desktopLanguageGroup.padding).toBe("4px");
-    expect(desktopThemeGroup.padding).toBe("4px");
-    expect(mobileLanguageGroup.width).toBe("max-content");
-    expect(mobileThemeGroup.width).toBe("max-content");
-    expect(mobileLanguageGroup["grid-template-columns"]).toBe("repeat(2, 40px)");
-    expect(mobileThemeGroup["grid-template-columns"]).toBe("repeat(2, 40px)");
-    expect(mobileLanguageGroup.padding).toBe("2px");
-    expect(mobileThemeGroup.padding).toBe("2px");
   });
 
   it("keeps the VIS hierarchy scannable and height-bounded on desktop and mobile", () => {

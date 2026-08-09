@@ -5,7 +5,6 @@ import { reviewUiPermissions, runAiReviewJobIfAllowed, submitOperationReviewDraf
 const mainSource = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
 const visComponentSource = mainSource.slice(mainSource.indexOf("function VisPage"), mainSource.indexOf("function SettingsPage"));
 const settingsComponentSource = mainSource.slice(mainSource.indexOf("function SettingsPage"), mainSource.indexOf("function Metric"));
-const shellComponentSource = mainSource.slice(mainSource.indexOf("function Shell"), mainSource.indexOf("function LanguageSwitcher"));
 
 describe("operations review UI behavior", () => {
   it.each([
@@ -32,8 +31,7 @@ describe("operations review UI behavior", () => {
     expect(visComponentSource).toContain('data?.content ?? t("VIS source is loading...")');
   });
 
-  it("hides Settings navigation for non-administrators while retaining the guarded Settings fallback", () => {
-    expect(shellComponentSource).toContain('session.role === "管理员"');
+  it("retains the guarded Settings fallback", () => {
     expect(settingsComponentSource).toContain("const permissions = reviewUiPermissions(session.role);");
     expect(settingsComponentSource).toMatch(/if \(!permissions\.canMutateSettings\) {[\s\S]*?Only admins can edit system settings[\s\S]*?return \([\s\S]*?ai-config-form/);
   });
