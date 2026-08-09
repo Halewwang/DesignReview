@@ -1,16 +1,95 @@
 import { describe, expect, it } from "vitest";
-import { filterVisSections } from "../src/shared/visDisplay";
+import {
+  buildVisOutline,
+  countVisOutlineNodes,
+  filterVisOutline,
+  filterVisSections,
+  findVisOutlineNode,
+  type VisDisplaySection
+} from "../src/shared/visDisplay";
 
-const sections = [
-  { id: "logo", title: "Logo 使用", ruleType: "品牌", content: "保持安全间距" },
-  { id: "type", title: "字体规范", ruleType: "排版", content: "正文行高" }
+const sections: VisDisplaySection[] = [
+  { id: "document", title: "EMKE Style Reference", headingLevel: 1, ruleType: "brand", content: "Document overview" },
+  { id: "preface", title: "Preface", headingLevel: 3, ruleType: "general", content: "How to use this source" },
+  { id: "style", title: "1. Style Essence", headingLevel: 2, ruleType: "brand", content: "Warm minimal" },
+  { id: "detail", title: "Theme", headingLevel: 3, ruleType: "brand", content: "Build daily trust" },
+  { id: "detail", title: "Evidence", headingLevel: 5, ruleType: "general", content: "Show functional proof" },
+  { id: "position", title: "2. Brand Positioning", headingLevel: 2, ruleType: "brand", content: "Rational value" },
+  { id: "mission", title: "Mission", headingLevel: 3, ruleType: "general", content: "Accessible quality" }
 ];
 
 describe("VIS display", () => {
   it("searches title, type, and content case-insensitively", () => {
-    expect(filterVisSections(sections, "排版").map((section) => section.id)).toEqual(["type"]);
-    expect(filterVisSections(sections, "安全间距").map((section) => section.id)).toEqual(["logo"]);
-    expect(filterVisSections(sections, "logo").map((section) => section.id)).toEqual(["logo"]);
+    expect(filterVisSections(sections, "BRAND POSITIONING").map((section) => section.id)).toEqual(["position"]);
+    expect(filterVisSections(sections, "functional proof").map((section) => section.title)).toEqual(["Evidence"]);
+    expect(filterVisSections(sections, "GENERAL").map((section) => section.title)).toEqual(["Preface", "Evidence", "Mission"]);
     expect(filterVisSections(sections, "")).toEqual(sections);
+  });
+
+  it("builds document and level-two chapter groups while preserving deeper relative levels", () => {
+    const outline = buildVisOutline(sections);
+
+    expect(outline.chapters.map((chapter) => chapter.root?.section.title)).toEqual([
+      "EMKE Style Reference",
+      "1. Style Essence",
+      "2. Brand Positioning"
+    ]);
+    expect(outline.chapters[0].children.map((node) => [node.section.title, node.depth])).toEqual([["Preface", 1]]);
+    expect(outline.chapters[1].children.map((node) => [node.section.title, node.depth])).toEqual([
+      ["Theme", 1],
+      ["Evidence", 3]
+    ]);
+    expect(outline.chapters[2].children.map((node) => [node.section.title, node.depth])).toEqual([["Mission", 1]]);
+    expect(countVisOutlineNodes(outline)).toBe(sections.length);
+  });
+
+  it("keeps client display keys unique when source identifiers repeat", () => {
+    const outline = buildVisOutline(sections);
+    const keys = outline.chapters.flatMap((chapter) => [chapter.root, ...chapter.children]
+      .filter((node): node is NonNullable<typeof node> => Boolean(node))
+      .map((node) => node.key));
+
+    expect(new Set(keys).size).toBe(sections.length);
+    expect(keys.filter((key) => key.startsWith("detail:"))).toHaveLength(2);
+  });
+
+  it("keeps pre-chapter sections inside an introduction group", () => {
+    const outline = buildVisOutline([
+      { id: "preface", title: "Preface", headingLevel: 3, content: "Read first" },
+      { id: "color", title: "1. Color", headingLevel: 2, content: "Use teal" }
+    ]);
+
+    expect(outline.chapters).toHaveLength(2);
+    expect(outline.chapters[0].root).toBeUndefined();
+    expect(outline.chapters[0].children.map((node) => node.section.title)).toEqual(["Preface"]);
+    expect(outline.chapters[1].root?.section.title).toBe("1. Color");
+  });
+
+  it("filters matching sections without losing their chapter context", () => {
+    const outline = buildVisOutline(sections);
+    const filtered = filterVisOutline(outline, "functional proof");
+
+    expect(filtered.chapters).toHaveLength(1);
+    expect(filtered.chapters[0].root?.section.title).toBe("1. Style Essence");
+    expect(filtered.chapters[0].children.map((node) => node.section.title)).toEqual(["Evidence"]);
+    expect(countVisOutlineNodes(filtered)).toBe(1);
+
+    const match = findVisOutlineNode(filtered, filtered.chapters[0].children[0].key);
+    expect(match?.chapter.root?.section.title).toBe("1. Style Essence");
+    expect(match?.node.section.title).toBe("Evidence");
+  });
+
+  it("counts a matching chapter root without treating context as another result", () => {
+    const filtered = filterVisOutline(buildVisOutline(sections), "brand positioning");
+
+    expect(filtered.chapters.map((chapter) => chapter.root?.section.title)).toEqual(["2. Brand Positioning"]);
+    expect(filtered.chapters[0].children).toEqual([]);
+    expect(countVisOutlineNodes(filtered)).toBe(1);
+  });
+
+  it("restores the complete outline when search is cleared", () => {
+    const outline = buildVisOutline(sections);
+
+    expect(filterVisOutline(outline, "  ")).toBe(outline);
   });
 });
