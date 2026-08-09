@@ -18,6 +18,7 @@ import Sparkles from "lucide-react/dist/esm/icons/sparkles.mjs";
 import Trash2 from "lucide-react/dist/esm/icons/trash-2.mjs";
 import Undo2 from "lucide-react/dist/esm/icons/undo-2.mjs";
 import UploadCloud from "lucide-react/dist/esm/icons/upload-cloud.mjs";
+import { ThemeSwitcher } from "./ThemeSwitcher";
 import "./styles.css";
 import { formatDeductionItem } from "./shared/aiDisplay";
 import { encodeHeaderValue } from "./shared/headerEncoding";
@@ -27,6 +28,7 @@ import { scoreTone } from "./shared/scoreDisplay";
 import { detectPreferredLanguage, hasHanText, languageLabel, localizeDynamicText, type Language } from "./shared/i18n";
 import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
 import { accessCodeForRoleSelection, normalizeStoredSession, type StoredSession } from "./shared/session";
+import { applyTheme, persistTheme, readStoredTheme, type Theme } from "./shared/theme";
 import { partitionImageFiles, validateImageFiles } from "./shared/uploads";
 import { filterVisSections, type VisDisplaySection } from "./shared/visDisplay";
 import { clearUploadDraftState, validateFigmaReviewUrl } from "./shared/newTaskForm";
@@ -162,6 +164,9 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Dashboard": "工作台",
     "VIS source": "VIS 标准源",
     "Settings": "设置",
+    "Appearance": "界面主题",
+    "Light theme": "浅色主题",
+    "Dark theme": "深色主题",
     "Switch role": "切换身份",
     "Log out": "退出登录",
     "Track review queues, AI pre-review results, revision risks, and VIS sources.": "跟踪审核队列、AI 初审结果、修改风险和 VIS 标准源。",
@@ -448,19 +453,16 @@ function readStoredNavigation(role?: Role) {
 }
 
 function App() {
+  const [theme, setTheme] = useState<Theme>(() => readStoredTheme(localStorage));
   const [language, setLanguageState] = useState<Language>(() => {
     const savedLanguage = localStorage.getItem(languageStorageKey);
     return detectPreferredLanguage(savedLanguage, navigator.languages?.length ? navigator.languages : [navigator.language].filter(Boolean));
   });
 
   useEffect(() => {
-    document.documentElement.classList.add("dark");
-    document.documentElement.setAttribute("data-theme", "dark");
-    return () => {
-      document.documentElement.classList.remove("dark");
-      document.documentElement.removeAttribute("data-theme");
-    };
-  }, []);
+    applyTheme(document.documentElement, theme);
+    persistTheme(localStorage, theme);
+  }, [theme]);
   useEffect(() => {
     document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
     localStorage.setItem(languageStorageKey, language);
@@ -531,14 +533,14 @@ function App() {
   if (!session) {
     return (
       <I18nContext.Provider value={i18n}>
-        <AccessScreen onEnter={setSession} />
+        <AccessScreen theme={theme} onThemeChange={setTheme} onEnter={setSession} />
       </I18nContext.Provider>
     );
   }
   return (
     <I18nContext.Provider value={i18n}>
       <AppErrorBoundary resetKey={`${view}:${activeTaskId ?? ""}`} onDashboard={() => navigate("dashboard")}>
-        <Shell session={session} view={view} onView={navigate} onLogout={leaveSession} onSwitchRole={leaveSession}>
+        <Shell theme={theme} onThemeChange={setTheme} session={session} view={view} onView={navigate} onLogout={leaveSession} onSwitchRole={leaveSession}>
           {view === "dashboard" && <Dashboard session={session} onNew={() => navigate("new")} onOpen={(id) => navigate("detail", id)} />}
           {view === "new" && <NewTask session={session} onBack={() => navigate("dashboard")} onFrames={(id) => navigate("frames", id)} onDetail={(id) => navigate("detail", id)} />}
           {view === "frames" && activeTaskId && <FrameSelection session={session} taskId={activeTaskId} onBack={() => navigate("dashboard")} onDetail={() => navigate("detail", activeTaskId)} />}
@@ -581,7 +583,7 @@ class AppErrorBoundary extends React.Component<{ children: React.ReactNode; rese
   }
 }
 
-function AccessScreen({ onEnter }: { onEnter: (session: Session) => void }) {
+function AccessScreen({ theme, onThemeChange, onEnter }: { theme: Theme; onThemeChange: (theme: Theme) => void; onEnter: (session: Session) => void }) {
   const { t, label } = useI18n();
   const [accessCode, setAccessCode] = useState(defaultAccessCode);
   const [role, setRole] = useState<Role>("设计师");
@@ -610,7 +612,10 @@ function AccessScreen({ onEnter }: { onEnter: (session: Session) => void }) {
   return (
     <main className="access-page">
       <form className="access-card" onSubmit={submit}>
-        <div className="access-language"><LanguageSwitcher /></div>
+        <div className="access-language">
+          <LanguageSwitcher />
+          <ThemeSwitcher theme={theme} labels={{ group: t("Appearance"), light: t("Light theme"), dark: t("Dark theme") }} onThemeChange={onThemeChange} />
+        </div>
         <h1>EMKE DESIGN REVIEW</h1>
         <p>{t("Internal design review command center. Use the access code to create tasks, select Frames, and view AI pre-review results.")}</p>
         <label>
@@ -627,7 +632,7 @@ function AccessScreen({ onEnter }: { onEnter: (session: Session) => void }) {
   );
 }
 
-function Shell({ session, view, onView, onLogout, onSwitchRole, children }: { session: Session; view: ReviewAppView; onView: (view: ReviewAppView) => void; onLogout: () => void; onSwitchRole: () => void; children: React.ReactNode }) {
+function Shell({ theme, onThemeChange, session, view, onView, onLogout, onSwitchRole, children }: { theme: Theme; onThemeChange: (theme: Theme) => void; session: Session; view: ReviewAppView; onView: (view: ReviewAppView) => void; onLogout: () => void; onSwitchRole: () => void; children: React.ReactNode }) {
   const { t, label } = useI18n();
   const mobileBackView = mobileBackTarget(view);
   return (
@@ -646,6 +651,7 @@ function Shell({ session, view, onView, onLogout, onSwitchRole, children }: { se
         </div>
         <div className="mobile-account" aria-label={t("Account and language")}>
           <LanguageSwitcher />
+          <ThemeSwitcher theme={theme} labels={{ group: t("Appearance"), light: t("Light theme"), dark: t("Dark theme") }} onThemeChange={onThemeChange} />
           <button type="button" onClick={onSwitchRole} aria-label={t("Switch role")}>
             <span className="avatar">{avatarText(session.name)}</span>
           </button>
@@ -662,7 +668,10 @@ function Shell({ session, view, onView, onLogout, onSwitchRole, children }: { se
           <button className={view === "vis" ? "active" : ""} type="button" onClick={() => onView("vis")}><FileText size={15} /> {t("VIS source")}</button>
         </nav>
         <div className="sidebar-footer">
-          <LanguageSwitcher />
+          <div className="sidebar-preferences">
+            <LanguageSwitcher />
+            <ThemeSwitcher theme={theme} labels={{ group: t("Appearance"), light: t("Light theme"), dark: t("Dark theme") }} onThemeChange={onThemeChange} />
+          </div>
           {session.role === "管理员" ? (
             <button className={`sidebar-link ${view === "settings" ? "active" : ""}`} type="button" onClick={() => onView("settings")}>
               <Settings size={16} /> {t("Settings")}
