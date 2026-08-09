@@ -33,7 +33,7 @@ describe("approved UI refresh contracts", () => {
     expect(stylesSource).toMatch(/\.mobile-app-bar\s*\{/);
   });
 
-  it("keeps the mobile app bar solid and gives account controls full tap targets", () => {
+  it("keeps the mobile app bar solid and gives every visible preference control a 44px tap target", () => {
     const mobileBar = stylesSource.slice(stylesSource.lastIndexOf(".mobile-app-bar {"), stylesSource.lastIndexOf(".mobile-brand,"));
     const mobileLanguageButton = resolveCssDeclarations(stylesSource, ".mobile-account .language-switcher button", 390);
     const mobileAccountButton = resolveCssDeclarations(stylesSource, ".mobile-account > button", 390);
@@ -41,7 +41,7 @@ describe("approved UI refresh contracts", () => {
 
     expect(mobileBar).toContain("background: var(--surface)");
     expect(mobileBar).not.toContain("backdrop-filter");
-    expect(mobileLanguageButton["min-height"]).toBe("40px");
+    expect(mobileLanguageButton["min-height"]).toBe("44px");
     expect(mobileAccountButton.width).toBe("40px");
     expect(mobileAccountButton.height).toBe("40px");
     expect(mobileAvatar.width).toBe("40px");
