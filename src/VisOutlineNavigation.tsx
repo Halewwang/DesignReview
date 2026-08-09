@@ -50,8 +50,9 @@ export function VisOutlineNavigation({
       )}
       {outline.chapters.map((chapter, chapterIndex) => {
         const hasDescendants = chapter.children.length > 0;
+        const selectedRoot = chapter.root?.key === selectedKey;
         const selectedChild = chapter.children.some((node) => node.key === selectedKey);
-        const chapterExpanded = forceExpanded || expandedChapterKeys.has(chapter.key) || selectedChild;
+        const chapterExpanded = forceExpanded || expandedChapterKeys.has(chapter.key) || selectedRoot || selectedChild;
         const regionId = `vis-chapter-${chapter.key}`;
         const chapterTitle = chapter.root?.section.title || labels.introduction;
 

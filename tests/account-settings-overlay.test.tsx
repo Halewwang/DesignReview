@@ -55,7 +55,73 @@ function Harness() {
   );
 }
 
+const responsiveGeometry = {
+  desktop: { left: 40, right: 100, bottom: 700, width: 60, height: 44 },
+  mobile: { left: 330, right: 374, bottom: 56, width: 44, height: 44 },
+  panel: { left: 0, right: 200, bottom: 160, width: 200, height: 160 }
+} satisfies Record<"desktop" | "mobile" | "panel", RectFixture>;
+
+function installResponsiveTriggerStyles() {
+  const style = document.createElement("style");
+  style.textContent = `
+    .desktop-trigger-shell { display: block; }
+    .mobile-trigger-shell { display: none; }
+    @media (max-width: 760px) {
+      .desktop-trigger-shell { display: none; }
+      .mobile-trigger-shell { display: block; }
+    }
+  `;
+  document.head.append(style);
+}
+
+function ResponsiveHarness() {
+  const [open, setOpen] = useState(false);
+  const overlay = useAccountSettingsOverlay(open, setOpen);
+  return (
+    <div>
+      <div className="desktop-trigger-shell">
+        <button
+          ref={(element) => {
+            overlay.desktopTriggerRef(element);
+            if (element) element.getBoundingClientRect = () => responsiveGeometry.desktop as DOMRect;
+          }}
+          type="button"
+          aria-label="Desktop account"
+          onClick={(event) => overlay.toggleFrom(event.currentTarget)}
+        >
+          Desktop account
+        </button>
+      </div>
+      <div className="mobile-trigger-shell">
+        <button
+          ref={(element) => {
+            overlay.mobileTriggerRef(element);
+            if (element) element.getBoundingClientRect = () => responsiveGeometry.mobile as DOMRect;
+          }}
+          type="button"
+          aria-label="Mobile account"
+          onClick={(event) => overlay.toggleFrom(event.currentTarget)}
+        >
+          Mobile account
+        </button>
+      </div>
+      {open ? (
+        <section
+          ref={(element) => {
+            overlay.panelRef.current = element;
+            if (element) element.getBoundingClientRect = () => responsiveGeometry.panel as DOMRect;
+          }}
+          role="dialog"
+        >
+          <button type="button">Language</button>
+        </section>
+      ) : null}
+    </div>
+  );
+}
+
 afterEach(() => {
+  document.head.replaceChildren();
   document.body.replaceChildren();
   geometry = null;
   if (initialInnerWidth) Object.defineProperty(window, "innerWidth", initialInnerWidth);
@@ -155,6 +221,37 @@ describe("useAccountSettingsOverlay", () => {
     await act(async () => scroller.dispatchEvent(new Event("scroll")));
     expect(panel.style.getPropertyValue("--account-settings-left")).toBe("372px");
     expect(panel.style.getPropertyValue("--account-settings-top")).toBe("620px");
+    await act(async () => root.unmount());
+  });
+
+  it("switches positioning, trigger containment, and focus restoration to the visible trigger across the mobile breakpoint", async () => {
+    (window as Window & { happyDOM: { setInnerWidth: (width: number) => void } }).happyDOM.setInnerWidth(1000);
+    setViewport(1000, 800);
+    installResponsiveTriggerStyles();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => root.render(<ResponsiveHarness />));
+
+    const desktopTrigger = host.querySelector<HTMLButtonElement>('[aria-label="Desktop account"]')!;
+    const mobileTrigger = host.querySelector<HTMLButtonElement>('[aria-label="Mobile account"]')!;
+    await act(async () => desktopTrigger.click());
+    const panel = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(panel.style.getPropertyValue("--account-settings-left")).toBe("112px");
+
+    (window as Window & { happyDOM: { setInnerWidth: (width: number) => void } }).happyDOM.setInnerWidth(390);
+    setViewport(390, 800);
+    document.head.replaceChildren();
+    installResponsiveTriggerStyles();
+    await act(async () => window.dispatchEvent(new Event("resize")));
+    expect(panel.style.getPropertyValue("--account-settings-left")).toBe("118px");
+
+    await act(async () => mobileTrigger.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+    expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(mobileTrigger);
     await act(async () => root.unmount());
   });
 });

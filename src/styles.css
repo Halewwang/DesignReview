@@ -639,7 +639,7 @@ input:focus, select:focus, textarea:focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  color: #fff;
+  color: var(--foreground);
   font-size: 13px;
   font-weight: 700;
 }
@@ -679,8 +679,8 @@ input:focus, select:focus, textarea:focus {
   display: grid;
   gap: 8px;
   padding: 8px;
-  background: var(--color-surface);
-  border: 1px solid rgba(255,255,255,.08);
+  background: var(--surface-secondary);
+  border: 1px solid var(--border);
   border-radius: 8px;
 }
 .upload-preview-card .thumb {
@@ -696,11 +696,11 @@ input:focus, select:focus, textarea:focus {
   white-space: nowrap;
 }
 .upload-preview-card strong {
-  color: #fff;
+  color: var(--foreground);
   font-size: 12px;
 }
 .upload-preview-card span {
-  color: #888;
+  color: var(--muted);
   font-size: 11px;
 }
 .upload-preview-card .danger {
@@ -1016,19 +1016,19 @@ input:focus, select:focus, textarea:focus {
   margin-top: 10px;
 }
 .score-issue-list > strong {
-  color: #fff;
+  color: var(--foreground);
   font-size: 12px;
 }
 .score-issue-list article {
   display: grid;
   gap: 4px;
   padding: 8px 10px;
-  background: rgba(255,255,255,.045);
-  border: 1px solid rgba(255,255,255,.08);
+  background: var(--surface-secondary);
+  border: 1px solid var(--border);
   border-radius: 8px;
 }
 .score-issue-list article span {
-  color: #fff;
+  color: var(--foreground);
   font-size: 12px;
   font-weight: 760;
 }

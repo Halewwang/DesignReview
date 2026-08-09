@@ -72,6 +72,7 @@ export function AppShell({
         </div>
         <div className="mobile-account">
           <button
+            ref={accountSettings.mobileTriggerRef}
             className="mobile-account-trigger"
             type="button"
             aria-label={t("Account settings")}
@@ -100,6 +101,7 @@ export function AppShell({
             </button>
           ) : null}
           <button
+            ref={accountSettings.desktopTriggerRef}
             className="sidebar-account-trigger"
             type="button"
             aria-label={t("Account settings")}

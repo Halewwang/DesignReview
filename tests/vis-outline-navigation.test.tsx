@@ -138,4 +138,27 @@ describe("VisOutlineNavigation", () => {
     expect(html).not.toContain("aria-expanded");
     expect(html).not.toContain("aria-controls");
   });
+
+  it("expands an H2 chapter when its root is initially selected in a document without H1", () => {
+    const rootSelectedOutline = buildVisOutline([
+      { id: "style", title: "1. Style Essence", headingLevel: 2, ruleType: "brand", content: "Warm minimal" },
+      { id: "theme", title: "Theme", headingLevel: 3, ruleType: "general", content: "Build trust" }
+    ]);
+    const chapter = rootSelectedOutline.chapters[0];
+    const html = renderToStaticMarkup(
+      <VisOutlineNavigation
+        outline={rootSelectedOutline}
+        selectedKey={chapter.root!.key}
+        expandedChapterKeys={new Set()}
+        forceExpanded={false}
+        labels={labels}
+        onSelect={() => undefined}
+        onToggle={() => undefined}
+      />
+    );
+
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toMatch(/class="vis-chapter-sections" id="[^"]+"><button/);
+    expect(html).toContain("<strong>Theme</strong>");
+  });
 });

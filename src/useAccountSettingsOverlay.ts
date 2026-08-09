@@ -5,8 +5,30 @@ type CloseOptions = { restoreFocus?: boolean };
 export function useAccountSettingsOverlay(open: boolean, onOpenChange: (open: boolean) => void) {
   const panelRef = useRef<HTMLElement>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const registeredTriggersRef = useRef<{
+    desktop: HTMLButtonElement | null;
+    mobile: HTMLButtonElement | null;
+  }>({ desktop: null, mobile: null });
   const restoreFocusRef = useRef(true);
   const wasOpenRef = useRef(false);
+
+  const desktopTriggerRef = useCallback((trigger: HTMLButtonElement | null) => {
+    registeredTriggersRef.current.desktop = trigger;
+  }, []);
+
+  const mobileTriggerRef = useCallback((trigger: HTMLButtonElement | null) => {
+    registeredTriggersRef.current.mobile = trigger;
+  }, []);
+
+  const currentVisibleTrigger = useCallback(() => {
+    const activeTrigger = triggerRef.current;
+    if (activeTrigger && isEffectivelyVisible(activeTrigger)) return activeTrigger;
+    const registeredTriggers = Object.values(registeredTriggersRef.current);
+    return registeredTriggers.find((trigger) => trigger && isEffectivelyVisible(trigger))
+      ?? activeTrigger
+      ?? registeredTriggers.find((trigger) => trigger)
+      ?? null;
+  }, []);
 
   const close = useCallback((options: CloseOptions = {}) => {
     restoreFocusRef.current = options.restoreFocus ?? true;
@@ -28,10 +50,11 @@ export function useAccountSettingsOverlay(open: boolean, onOpenChange: (open: bo
   useEffect(() => {
     if (!open) return;
     const panel = panelRef.current;
-    const trigger = triggerRef.current;
-    if (!panel || !trigger) return;
+    if (!panel || !currentVisibleTrigger()) return;
 
     const updatePosition = () => {
+      const trigger = currentVisibleTrigger();
+      if (!trigger) return;
       const triggerRect = trigger.getBoundingClientRect();
       const panelRect = panel.getBoundingClientRect();
       const gap = 12;
@@ -60,7 +83,8 @@ export function useAccountSettingsOverlay(open: boolean, onOpenChange: (open: bo
     const onPointerDown = (event: Event) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (panel.contains(target) || trigger.contains(target)) return;
+      const registeredTriggers = [triggerRef.current, ...Object.values(registeredTriggersRef.current)];
+      if (panel.contains(target) || registeredTriggers.some((trigger) => trigger?.contains(target))) return;
       close();
     };
 
@@ -74,12 +98,20 @@ export function useAccountSettingsOverlay(open: boolean, onOpenChange: (open: bo
       window.removeEventListener("resize", updatePosition);
       window.removeEventListener("scroll", updatePosition, true);
     };
-  }, [close, open]);
+  }, [close, currentVisibleTrigger, open]);
 
   useEffect(() => {
-    if (wasOpenRef.current && !open && restoreFocusRef.current) triggerRef.current?.focus();
+    if (wasOpenRef.current && !open && restoreFocusRef.current) currentVisibleTrigger()?.focus();
     wasOpenRef.current = open;
-  }, [open]);
+  }, [currentVisibleTrigger, open]);
 
-  return { panelRef, toggleFrom, close };
+  return { panelRef, desktopTriggerRef, mobileTriggerRef, toggleFrom, close };
+}
+
+function isEffectivelyVisible(element: HTMLElement) {
+  for (let current: HTMLElement | null = element; current; current = current.parentElement) {
+    const style = window.getComputedStyle(current);
+    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return false;
+  }
+  return true;
 }
