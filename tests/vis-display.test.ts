@@ -5,6 +5,7 @@ import {
   filterVisOutline,
   filterVisSections,
   findVisOutlineNode,
+  hasVisOutlineNodes,
   type VisDisplaySection
 } from "../src/shared/visDisplay";
 
@@ -26,28 +27,33 @@ describe("VIS display", () => {
     expect(filterVisSections(sections, "")).toEqual(sections);
   });
 
-  it("builds document and level-two chapter groups while preserving deeper relative levels", () => {
+  it("keeps H1 and pre-H2 sections as document context before numbered H2 chapters", () => {
     const outline = buildVisOutline(sections);
 
+    expect(outline.documentContext.map((node) => [node.section.title, node.depth])).toEqual([
+      ["EMKE Style Reference", 0],
+      ["Preface", 1]
+    ]);
     expect(outline.chapters.map((chapter) => chapter.root?.section.title)).toEqual([
-      "EMKE Style Reference",
       "1. Style Essence",
       "2. Brand Positioning"
     ]);
-    expect(outline.chapters[0].children.map((node) => [node.section.title, node.depth])).toEqual([["Preface", 1]]);
-    expect(outline.chapters[1].children.map((node) => [node.section.title, node.depth])).toEqual([
+    expect(outline.chapters[0].children.map((node) => [node.section.title, node.depth])).toEqual([
       ["Theme", 1],
       ["Evidence", 3]
     ]);
-    expect(outline.chapters[2].children.map((node) => [node.section.title, node.depth])).toEqual([["Mission", 1]]);
+    expect(outline.chapters[1].children.map((node) => [node.section.title, node.depth])).toEqual([["Mission", 1]]);
     expect(countVisOutlineNodes(outline)).toBe(sections.length);
   });
 
   it("keeps client display keys unique when source identifiers repeat", () => {
     const outline = buildVisOutline(sections);
-    const keys = outline.chapters.flatMap((chapter) => [chapter.root, ...chapter.children]
+    const keys = [
+      ...outline.documentContext,
+      ...outline.chapters.flatMap((chapter) => [chapter.root, ...chapter.children]
       .filter((node): node is NonNullable<typeof node> => Boolean(node))
-      .map((node) => node.key));
+      )
+    ].map((node) => node.key);
 
     expect(new Set(keys).size).toBe(sections.length);
     expect(keys.filter((key) => key.startsWith("detail:"))).toHaveLength(2);
@@ -59,10 +65,24 @@ describe("VIS display", () => {
       { id: "color", title: "1. Color", headingLevel: 2, content: "Use teal" }
     ]);
 
-    expect(outline.chapters).toHaveLength(2);
-    expect(outline.chapters[0].root).toBeUndefined();
-    expect(outline.chapters[0].children.map((node) => node.section.title)).toEqual(["Preface"]);
-    expect(outline.chapters[1].root?.section.title).toBe("1. Color");
+    expect(outline.documentContext.map((node) => node.section.title)).toEqual(["Preface"]);
+    expect(outline.chapters).toHaveLength(1);
+    expect(outline.chapters[0].root?.section.title).toBe("1. Color");
+  });
+
+  it("keeps H1 document context searchable and selectable without creating a chapter", () => {
+    const outline = buildVisOutline(sections);
+    const filtered = filterVisOutline(outline, "style reference");
+
+    expect(filtered.documentContext.map((node) => node.section.title)).toEqual(["EMKE Style Reference"]);
+    expect(filtered.chapters).toEqual([]);
+    expect(countVisOutlineNodes(filtered)).toBe(1);
+    expect(findVisOutlineNode(filtered, filtered.documentContext[0].key)).toEqual({
+      node: filtered.documentContext[0],
+      chapter: undefined
+    });
+    expect(hasVisOutlineNodes(filtered)).toBe(true);
+    expect(hasVisOutlineNodes(filterVisOutline(outline, "not present"))).toBe(false);
   });
 
   it("filters matching sections without losing their chapter context", () => {

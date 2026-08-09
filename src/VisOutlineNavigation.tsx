@@ -24,12 +24,31 @@ export function VisOutlineNavigation({
   expandedChapterKeys: ReadonlySet<string>;
   forceExpanded: boolean;
   labels: VisOutlineLabels;
-  onSelect: (nodeKey: string, chapterKey: string) => void;
+  onSelect: (nodeKey: string, chapterKey?: string) => void;
   onToggle: (chapterKey: string) => void;
 }) {
   return (
     <nav className="vis-outline" aria-label={labels.navigation}>
+      {outline.documentContext.length > 0 && (
+        <section className="vis-outline-context">
+          <header className="vis-context-heading">{labels.introduction}</header>
+          {outline.documentContext.map((node) => (
+            <button
+              type="button"
+              className="vis-context-select"
+              style={{ "--vis-depth": node.depth } as CSSProperties}
+              aria-current={selectedKey === node.key ? "true" : undefined}
+              onClick={() => onSelect(node.key)}
+              key={node.key}
+            >
+              <span>{node.section.ruleType || "general"}</span>
+              <strong>{node.section.title || labels.untitled}</strong>
+            </button>
+          ))}
+        </section>
+      )}
       {outline.chapters.map((chapter, chapterIndex) => {
+        const hasDescendants = chapter.children.length > 0;
         const selectedChild = chapter.children.some((node) => node.key === selectedKey);
         const chapterExpanded = forceExpanded || expandedChapterKeys.has(chapter.key) || selectedChild;
         const regionId = `vis-chapter-${chapter.key}`;
@@ -56,32 +75,36 @@ export function VisOutlineNavigation({
                   <span className="vis-chapter-count">{chapter.children.length}</span>
                 </div>
               )}
-              <button
-                type="button"
-                className="vis-chapter-toggle"
-                aria-label={chapterExpanded ? labels.collapse : labels.expand}
-                aria-expanded={chapterExpanded}
-                aria-controls={regionId}
-                onClick={() => onToggle(chapter.key)}
-              >
-                <ChevronDown aria-hidden="true" size={16} />
-              </button>
-            </header>
-            <div className="vis-chapter-sections" id={regionId} hidden={!chapterExpanded}>
-              {chapter.children.map((node) => (
+              {hasDescendants ? (
                 <button
                   type="button"
-                  className="vis-outline-section"
-                  style={{ "--vis-depth": node.depth } as CSSProperties}
-                  aria-current={selectedKey === node.key ? "true" : undefined}
-                  onClick={() => onSelect(node.key, chapter.key)}
-                  key={node.key}
+                  className="vis-chapter-toggle"
+                  aria-label={chapterExpanded ? labels.collapse : labels.expand}
+                  aria-expanded={chapterExpanded}
+                  aria-controls={regionId}
+                  onClick={() => onToggle(chapter.key)}
                 >
-                  <span>{node.section.ruleType || "general"}</span>
-                  <strong>{node.section.title || labels.untitled}</strong>
+                  <ChevronDown aria-hidden="true" size={16} />
                 </button>
-              ))}
-            </div>
+              ) : <span className="vis-chapter-toggle-spacer" aria-hidden="true" />}
+            </header>
+            {hasDescendants && (
+              <div className="vis-chapter-sections" id={regionId} hidden={!chapterExpanded}>
+                {chapter.children.map((node) => (
+                  <button
+                    type="button"
+                    className="vis-outline-section"
+                    style={{ "--vis-depth": node.depth } as CSSProperties}
+                    aria-current={selectedKey === node.key ? "true" : undefined}
+                    onClick={() => onSelect(node.key, chapter.key)}
+                    key={node.key}
+                  >
+                    <span>{node.section.ruleType || "general"}</span>
+                    <strong>{node.section.title || labels.untitled}</strong>
+                  </button>
+                ))}
+              </div>
+            )}
           </section>
         );
       })}

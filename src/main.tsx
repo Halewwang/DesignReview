@@ -32,7 +32,7 @@ import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
 import { accessCodeForRoleSelection, normalizeStoredSession, type StoredSession } from "./shared/session";
 import { applyTheme, persistTheme, readStoredTheme, type Theme } from "./shared/theme";
 import { partitionImageFiles, validateImageFiles } from "./shared/uploads";
-import { buildVisOutline, countVisOutlineNodes, filterVisOutline, findVisOutlineNode, type VisDisplaySection } from "./shared/visDisplay";
+import { buildVisOutline, countVisOutlineNodes, filterVisOutline, findVisOutlineNode, hasVisOutlineNodes, type VisDisplaySection } from "./shared/visDisplay";
 import { clearUploadDraftState, validateFigmaReviewUrl } from "./shared/newTaskForm";
 
 type Role = "设计师" | "运营" | "管理员";
@@ -1943,7 +1943,7 @@ function VisPage({ session }: { session: Session }) {
   const sections = useMemo(() => (data?.sections ?? []) as VisDisplaySection[], [data?.sections]);
   const outline = useMemo(() => buildVisOutline(sections), [sections]);
   const filteredOutline = useMemo(() => filterVisOutline(outline, query), [outline, query]);
-  const fallbackSelection = outline.chapters.flatMap((chapter) => [chapter.root, ...chapter.children]
+  const fallbackSelection = outline.documentContext[0] ?? outline.chapters.flatMap((chapter) => [chapter.root, ...chapter.children]
     .filter((node): node is NonNullable<typeof node> => Boolean(node)))[0];
   const selectedOutlineEntry = findVisOutlineNode(outline, selectedSectionKey)
     ?? (fallbackSelection ? findVisOutlineNode(outline, fallbackSelection.key) : undefined);
@@ -1979,8 +1979,9 @@ function VisPage({ session }: { session: Session }) {
     }
   }
 
-  function selectOutlineNode(nodeKey: string, chapterKey: string) {
+  function selectOutlineNode(nodeKey: string, chapterKey?: string) {
     setSelectedSectionKey(nodeKey);
+    if (!chapterKey) return;
     setExpandedChapterKeys((current) => {
       if (current.has(chapterKey)) return current;
       const next = new Set(current);
@@ -2037,7 +2038,7 @@ function VisPage({ session }: { session: Session }) {
             <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("Search title, rule type, or content")} />
           </label>
           <div className="vis-outline-scroll">
-            {filteredOutline.chapters.length ? (
+            {hasVisOutlineNodes(filteredOutline) ? (
               <VisOutlineNavigation
                 outline={filteredOutline}
                 selectedKey={selectedNode?.key ?? ""}

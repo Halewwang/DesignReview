@@ -5,6 +5,21 @@ import { resolveCssDeclarations, resolveCssValue } from "./css-cascade";
 const mainSource = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
 const stylesSource = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
 
+function resolvePreferenceGroupDeclarations(kind: "language" | "theme", viewportWidth: number) {
+  const shared = resolveCssDeclarations(stylesSource, ".preference-switcher", viewportWidth);
+  if (viewportWidth > 760) {
+    return {
+      ...shared,
+      ...resolveCssDeclarations(stylesSource, `.sidebar-footer .${kind}-switcher`, viewportWidth)
+    };
+  }
+  return {
+    ...shared,
+    ...resolveCssDeclarations(stylesSource, `.mobile-account .${kind}-switcher`, viewportWidth),
+    ...resolveCssDeclarations(stylesSource, ".mobile-account .preference-switcher", viewportWidth)
+  };
+}
+
 describe("approved UI refresh contracts", () => {
   it("hides system settings from ordinary roles and renders a mobile app bar", () => {
     const shell = mainSource.slice(mainSource.indexOf("function Shell"), mainSource.indexOf("function LanguageSwitcher"));
@@ -33,7 +48,7 @@ describe("approved UI refresh contracts", () => {
     expect(stylesSource).toMatch(/\.mobile-app-bar\s*\{/);
   });
 
-  it("keeps the mobile app bar solid and gives every visible preference control a 44px tap target", () => {
+  it("keeps the mobile app bar solid and guards the language-button tap target cascade", () => {
     const mobileBar = stylesSource.slice(stylesSource.lastIndexOf(".mobile-app-bar {"), stylesSource.lastIndexOf(".mobile-brand,"));
     const mobileLanguageButton = resolveCssDeclarations(stylesSource, ".mobile-account .language-switcher button", 390);
     const mobileAccountButton = resolveCssDeclarations(stylesSource, ".mobile-account > button", 390);
@@ -352,6 +367,10 @@ describe("approved UI refresh contracts", () => {
     const preferenceButton = resolveCssDeclarations(stylesSource, ".preference-switcher button", 1440);
     const selectedPreference = resolveCssDeclarations(stylesSource, ".preference-switcher button.active", 1440);
     const mobilePreferenceButton = resolveCssDeclarations(stylesSource, ".preference-switcher button", 390);
+    const desktopLanguageGroup = resolvePreferenceGroupDeclarations("language", 1440);
+    const desktopThemeGroup = resolvePreferenceGroupDeclarations("theme", 1440);
+    const mobileLanguageGroup = resolvePreferenceGroupDeclarations("language", 390);
+    const mobileThemeGroup = resolvePreferenceGroupDeclarations("theme", 390);
 
     expect(body.background).toBe("var(--color-app-canvas)");
     expect(shell.background).toBe("var(--color-app-canvas)");
@@ -369,6 +388,18 @@ describe("approved UI refresh contracts", () => {
     expect(selectedPreference.background).toBe("var(--foreground)");
     expect(selectedPreference.color).toBe("var(--background)");
     expect(mobilePreferenceButton["min-height"]).toBe("44px");
+    expect(desktopLanguageGroup.width).toBe("max-content");
+    expect(desktopThemeGroup.width).toBe("max-content");
+    expect(desktopLanguageGroup["grid-template-columns"]).toBe("repeat(2, 40px)");
+    expect(desktopThemeGroup["grid-template-columns"]).toBe("repeat(2, 40px)");
+    expect(desktopLanguageGroup.padding).toBe("4px");
+    expect(desktopThemeGroup.padding).toBe("4px");
+    expect(mobileLanguageGroup.width).toBe("max-content");
+    expect(mobileThemeGroup.width).toBe("max-content");
+    expect(mobileLanguageGroup["grid-template-columns"]).toBe("repeat(2, 40px)");
+    expect(mobileThemeGroup["grid-template-columns"]).toBe("repeat(2, 40px)");
+    expect(mobileLanguageGroup.padding).toBe("2px");
+    expect(mobileThemeGroup.padding).toBe("2px");
   });
 
   it("keeps the VIS hierarchy scannable and height-bounded on desktop and mobile", () => {

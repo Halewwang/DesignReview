@@ -19,6 +19,7 @@ export type VisOutlineChapter<T extends VisDisplaySection = VisDisplaySection> =
 };
 
 export type VisOutline<T extends VisDisplaySection = VisDisplaySection> = {
+  documentContext: VisOutlineNode<T>[];
   chapters: VisOutlineChapter<T>[];
   matchedNodeKeys: ReadonlySet<string>;
 };
@@ -53,6 +54,7 @@ export function filterVisSections<T extends VisDisplaySection>(sections: T[], qu
 }
 
 export function buildVisOutline<T extends VisDisplaySection>(sections: T[]): VisOutline<T> {
+  const documentContext: VisOutlineNode<T>[] = [];
   const chapters: VisOutlineChapter<T>[] = [];
   const matchedNodeKeys = new Set<string>();
   let currentChapter: VisOutlineChapter<T> | undefined;
@@ -66,20 +68,25 @@ export function buildVisOutline<T extends VisDisplaySection>(sections: T[]): Vis
     };
     matchedNodeKeys.add(node.key);
 
-    if (headingLevel <= 2) {
+    if (headingLevel === 1) {
+      documentContext.push(node);
+      return;
+    }
+
+    if (headingLevel === 2) {
       currentChapter = createChapter(node, index);
       chapters.push(currentChapter);
       return;
     }
 
     if (!currentChapter) {
-      currentChapter = createChapter<T>(undefined, index);
-      chapters.push(currentChapter);
+      documentContext.push(node);
+      return;
     }
     currentChapter.children.push(node);
   });
 
-  return { chapters, matchedNodeKeys };
+  return { documentContext, chapters, matchedNodeKeys };
 }
 
 export function filterVisOutline<T extends VisDisplaySection>(outline: VisOutline<T>, query: string): VisOutline<T> {
@@ -87,6 +94,8 @@ export function filterVisOutline<T extends VisDisplaySection>(outline: VisOutlin
   if (!needle) return outline;
 
   const matchedNodeKeys = new Set<string>();
+  const documentContext = outline.documentContext.filter((node) => sectionMatches(node.section, needle));
+  documentContext.forEach((node) => matchedNodeKeys.add(node.key));
   const chapters = outline.chapters.flatMap((chapter) => {
     const rootMatches = Boolean(chapter.root && sectionMatches(chapter.root.section, needle));
     const children = chapter.children.filter((node) => sectionMatches(node.section, needle));
@@ -97,17 +106,23 @@ export function filterVisOutline<T extends VisDisplaySection>(outline: VisOutlin
     return [{ ...chapter, children }];
   });
 
-  return { chapters, matchedNodeKeys };
+  return { documentContext, chapters, matchedNodeKeys };
 }
 
 export function countVisOutlineNodes<T extends VisDisplaySection>(outline: VisOutline<T>): number {
   return outline.matchedNodeKeys.size;
 }
 
+export function hasVisOutlineNodes<T extends VisDisplaySection>(outline: VisOutline<T>): boolean {
+  return outline.matchedNodeKeys.size > 0;
+}
+
 export function findVisOutlineNode<T extends VisDisplaySection>(
   outline: VisOutline<T>,
   key: string
-): { node: VisOutlineNode<T>; chapter: VisOutlineChapter<T> } | undefined {
+): { node: VisOutlineNode<T>; chapter: VisOutlineChapter<T> | undefined } | undefined {
+  const contextNode = outline.documentContext.find((node) => node.key === key);
+  if (contextNode) return { node: contextNode, chapter: undefined };
   for (const chapter of outline.chapters) {
     if (chapter.root?.key === key) return { node: chapter.root, chapter };
     const child = chapter.children.find((node) => node.key === key);

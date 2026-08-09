@@ -21,12 +21,12 @@ const labels = {
 
 describe("VisOutlineNavigation", () => {
   it("renders chapter disclosures, descendant counts, indentation, and the current section", () => {
-    const selectedKey = outline.chapters[1].children[0].key;
+    const selectedKey = outline.chapters[0].children[0].key;
     const html = renderToStaticMarkup(
       <VisOutlineNavigation
         outline={outline}
         selectedKey={selectedKey}
-        expandedChapterKeys={new Set([outline.chapters[1].key])}
+        expandedChapterKeys={new Set([outline.chapters[0].key])}
         forceExpanded={false}
         labels={labels}
         onSelect={() => undefined}
@@ -37,10 +37,30 @@ describe("VisOutlineNavigation", () => {
     expect(html).toContain('aria-label="VIS chapters"');
     expect(html).toContain('class="vis-outline-chapter"');
     expect(html).toContain('aria-expanded="true"');
-    expect(html).toContain('aria-expanded="false"');
     expect(html).toContain('aria-current="true"');
     expect(html).toContain('style="--vis-depth:1"');
     expect(html).toContain('class="vis-chapter-count">1</span>');
+  });
+
+  it("renders H1 as selectable unnumbered document context before H2 chapters", () => {
+    const documentKey = outline.documentContext[0].key;
+    const html = renderToStaticMarkup(
+      <VisOutlineNavigation
+        outline={outline}
+        selectedKey={documentKey}
+        expandedChapterKeys={new Set()}
+        forceExpanded={false}
+        labels={labels}
+        onSelect={() => undefined}
+        onToggle={() => undefined}
+      />
+    );
+
+    expect(html).toContain('class="vis-outline-context"');
+    expect(html).toMatch(/class="vis-context-select"[^>]*aria-current="true"/);
+    expect(html).toContain('<strong>EMKE Style Reference</strong>');
+    expect(html.match(/class="vis-chapter-index"/g)).toHaveLength(2);
+    expect(html).not.toMatch(/vis-chapter-index[^<]*<\/span><strong>EMKE Style Reference<\/strong>/);
   });
 
   it("forces every matching chapter open during search", () => {
@@ -56,7 +76,30 @@ describe("VisOutlineNavigation", () => {
       />
     );
 
-    expect(html.match(/aria-expanded="true"/g)).toHaveLength(outline.chapters.length);
+    expect(html.match(/aria-expanded="true"/g)).toHaveLength(
+      outline.chapters.filter((chapter) => chapter.children.length > 0).length
+    );
     expect(html).not.toContain('aria-expanded="false"');
+  });
+
+  it("does not expose a disclosure button for a chapter with zero descendants", () => {
+    const emptyOutline = buildVisOutline([
+      { id: "color", title: "1. Color", headingLevel: 2, ruleType: "color", content: "Use teal" }
+    ]);
+    const html = renderToStaticMarkup(
+      <VisOutlineNavigation
+        outline={emptyOutline}
+        selectedKey={emptyOutline.chapters[0].root!.key}
+        expandedChapterKeys={new Set()}
+        forceExpanded={false}
+        labels={labels}
+        onSelect={() => undefined}
+        onToggle={() => undefined}
+      />
+    );
+
+    expect(html).not.toContain('class="vis-chapter-toggle"');
+    expect(html).not.toContain("aria-expanded");
+    expect(html).not.toContain("aria-controls");
   });
 });
