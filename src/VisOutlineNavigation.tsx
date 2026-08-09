@@ -1,5 +1,6 @@
 import React, { type CSSProperties } from "react";
 import ChevronDown from "lucide-react/dist/esm/icons/chevron-down.mjs";
+import { VisDepthGuides } from "./VisDepthGuides";
 import type { VisDisplaySection, VisOutline } from "./shared/visDisplay";
 
 type VisOutlineLabels = {
@@ -90,19 +91,25 @@ export function VisOutlineNavigation({
             </header>
             {hasDescendants && (
               <div className="vis-chapter-sections" id={regionId} hidden={!chapterExpanded}>
-                {chapter.children.map((node) => (
-                  <button
-                    type="button"
-                    className="vis-outline-section"
-                    style={{ "--vis-depth": node.depth } as CSSProperties}
-                    aria-current={selectedKey === node.key ? "true" : undefined}
-                    onClick={() => onSelect(node.key, chapter.key)}
-                    key={node.key}
-                  >
-                    <span>{node.section.ruleType || "general"}</span>
-                    <strong>{node.section.title || labels.untitled}</strong>
-                  </button>
-                ))}
+                {chapter.children.map((node, nodeIndex) => {
+                  const nextDepth = chapter.children[nodeIndex + 1]?.depth ?? 0;
+
+                  return (
+                    <button
+                      type="button"
+                      className="vis-outline-section"
+                      aria-current={selectedKey === node.key ? "true" : undefined}
+                      onClick={() => onSelect(node.key, chapter.key)}
+                      key={node.key}
+                    >
+                      <VisDepthGuides depth={node.depth} nextDepth={nextDepth} />
+                      <span className="vis-outline-copy">
+                        <span>{node.section.ruleType || "general"}</span>
+                        <strong>{node.section.title || labels.untitled}</strong>
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </section>

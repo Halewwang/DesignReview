@@ -8,6 +8,9 @@ const outline = buildVisOutline([
   { id: "document", title: "EMKE Style Reference", headingLevel: 1, ruleType: "brand", content: "Overview" },
   { id: "style", title: "1. Style Essence", headingLevel: 2, ruleType: "brand", content: "Warm minimal" },
   { id: "theme", title: "Theme", headingLevel: 3, ruleType: "general", content: "Build trust" },
+  { id: "palette", title: "Palette", headingLevel: 4, ruleType: "color", content: "Warm neutral" },
+  { id: "token", title: "Token", headingLevel: 6, ruleType: "token", content: "Sand 50" },
+  { id: "voice", title: "Voice", headingLevel: 3, ruleType: "brand", content: "Plain language" },
   { id: "color", title: "2. Color", headingLevel: 2, ruleType: "color", content: "Use teal" }
 ]);
 
@@ -38,8 +41,41 @@ describe("VisOutlineNavigation", () => {
     expect(html).toContain('class="vis-outline-chapter"');
     expect(html).toContain('aria-expanded="true"');
     expect(html).toContain('aria-current="true"');
-    expect(html).toContain('style="--vis-depth:1"');
-    expect(html).toContain('class="vis-chapter-count">1</span>');
+    expect(html).toContain('class="vis-chapter-count">4</span>');
+  });
+
+  it("renders hidden guide lanes that follow each H3-H6 row depth", () => {
+    const html = renderToStaticMarkup(
+      <VisOutlineNavigation
+        outline={outline}
+        selectedKey=""
+        expandedChapterKeys={new Set([outline.chapters[0].key])}
+        forceExpanded={false}
+        labels={labels}
+        onSelect={() => undefined}
+        onToggle={() => undefined}
+      />
+    );
+    const guideGroups = [...html.matchAll(/<span class="vis-depth-guides" aria-hidden="true">([\s\S]*?)<\/span>/g)]
+      .map((match) => match[1]);
+    const laneCounts = guideGroups.map((group) => group.match(/class="vis-depth-guide(?: |")/g)?.length ?? 0);
+
+    expect(guideGroups).toHaveLength(4);
+    expect(laneCounts).toEqual([1, 2, 4, 1]);
+    expect(guideGroups[0]).toBe('<i class="vis-depth-guide is-terminal continues"></i>');
+    expect(guideGroups[1]).toBe(
+      '<i class="vis-depth-guide continues"></i><i class="vis-depth-guide is-terminal continues"></i>'
+    );
+    expect(guideGroups[2]).toBe(
+      '<i class="vis-depth-guide continues"></i><i class="vis-depth-guide"></i><i class="vis-depth-guide"></i><i class="vis-depth-guide is-terminal"></i>'
+    );
+    expect(guideGroups[3]).toBe('<i class="vis-depth-guide is-terminal"></i>');
+    expect(html.match(/class="vis-outline-copy"/g)).toHaveLength(4);
+    expect(html).toContain('<span class="vis-outline-copy"><span>general</span><strong>Theme</strong></span>');
+    expect(html).toContain('<span class="vis-outline-copy"><span>color</span><strong>Palette</strong></span>');
+    expect(html).toContain('<span class="vis-outline-copy"><span>token</span><strong>Token</strong></span>');
+    expect(html).toContain('<span class="vis-outline-copy"><span>brand</span><strong>Voice</strong></span>');
+    expect(html).not.toMatch(/class="vis-outline-section"[^>]*style=/);
   });
 
   it("renders H1 as selectable unnumbered document context before H2 chapters", () => {
