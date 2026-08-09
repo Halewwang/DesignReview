@@ -45,7 +45,7 @@
 ## 组件与样式边界
 
 - `VisOutlineNavigation.tsx` 继续负责章节、子级深度和状态语义，不改变目录数据模型。
-- `main.tsx` 中的 `LanguageSwitcher` 仅替换可见标签和无障碍标签，不改变语言状态与持久化逻辑。
+- 新建纯展示组件 `LanguageSwitcherControl.tsx`，接收当前语言、可访问标签和切换回调；`main.tsx` 中的 `LanguageSwitcher` 继续连接现有 i18n 状态与持久化逻辑。
 - `ThemeSwitcher.tsx` 保留现有明确的浅色/深色选择行为。
 - `styles.css` 新增统一的偏好选择器基础规则，并重写 VIS 子级导轨、连接线、缩进和选中状态。
 - 不修改 API、标准源解析、搜索过滤、章节展开状态或主题存储键。
