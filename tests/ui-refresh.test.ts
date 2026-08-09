@@ -381,14 +381,16 @@ describe("approved UI refresh contracts", () => {
     const chapterSelect = resolveCssDeclarations(stylesSource, ".vis-chapter-select", 1440);
     const chapterSections = resolveCssDeclarations(stylesSource, ".vis-chapter-sections", 1440);
     const chapterRail = resolveCssDeclarations(stylesSource, ".vis-chapter-sections::before", 1440);
-    const section = resolveCssDeclarations(stylesSource, ".vis-outline-section", 1440);
+    const section = resolveCssDeclarations(stylesSource, ".vis-section-nav .vis-outline-section", 1440);
     const oldSectionConnector = resolveCssDeclarations(stylesSource, ".vis-outline-section::before", 1440);
     const guideGroup = resolveCssDeclarations(stylesSource, ".vis-depth-guides", 1440);
     const guide = resolveCssDeclarations(stylesSource, ".vis-depth-guide::before", 1440);
     const continuedGuide = resolveCssDeclarations(stylesSource, ".vis-depth-guide.continues::before", 1440);
     const terminalElbow = resolveCssDeclarations(stylesSource, ".vis-depth-guide.is-terminal::after", 1440);
-    const copy = resolveCssDeclarations(stylesSource, ".vis-outline-copy", 1440);
-    const selectedSection = resolveCssDeclarations(stylesSource, '.vis-outline-section[aria-current="true"]', 1440);
+    const copy = resolveCssDeclarations(stylesSource, ".vis-section-nav .vis-outline-copy", 1440);
+    const copyTitle = resolveCssDeclarations(stylesSource, ".vis-section-nav .vis-outline-copy strong", 1440);
+    const hoverSection = resolveCssDeclarations(stylesSource, ".vis-section-nav .vis-outline-section:hover", 1440);
+    const selectedSection = resolveCssDeclarations(stylesSource, '.vis-section-nav .vis-outline-section[aria-current="true"]', 1440);
     const detailBody = resolveCssDeclarations(stylesSource, ".vis-section-detail p:not(.meta)", 1440);
 
     expect(desktopOutline["max-height"]).toBe("540px");
@@ -407,6 +409,8 @@ describe("approved UI refresh contracts", () => {
     expect(continuedGuide.bottom).toBe("-2px");
     expect(terminalElbow.content).toBe('\"\"');
     expect(copy["min-width"]).toBe("0");
+    expect(copyTitle["white-space"]).toBe("normal");
+    expect(hoverSection.background).toBe("var(--interactive-hover)");
     expect(section["white-space"]).toBe("normal");
     expect(selectedSection.background).toBe("var(--interactive-selected)");
     expect(selectedSection["border-color"]).toBe("var(--border)");

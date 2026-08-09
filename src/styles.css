@@ -6171,7 +6171,7 @@ textarea {
   display: none;
 }
 
-.vis-outline-section {
+.vis-section-nav .vis-outline-section {
   position: relative;
   width: 100%;
   min-height: 44px;
@@ -6225,7 +6225,7 @@ textarea {
   background: var(--separator);
 }
 
-.vis-outline-copy {
+.vis-section-nav .vis-outline-copy {
   min-width: 0;
   display: grid;
   align-content: center;
@@ -6233,31 +6233,32 @@ textarea {
   padding: var(--space-2) 0;
 }
 
-.vis-outline-section:hover {
+.vis-section-nav .vis-outline-section:hover {
   background: var(--interactive-hover);
   border-color: color-mix(in oklch, var(--border) 72%, transparent);
 }
 
-.vis-outline-section[aria-current="true"] {
+.vis-section-nav .vis-outline-section[aria-current="true"] {
   background: var(--interactive-selected);
   border-color: var(--border);
   box-shadow: none;
 }
 
-.vis-outline-section[aria-current="true"] strong {
+.vis-section-nav .vis-outline-section[aria-current="true"] strong {
   font-weight: 760;
 }
 
-.vis-outline-copy > span {
+.vis-section-nav .vis-outline-copy > span {
   color: var(--muted);
   font-size: var(--type-meta);
   line-height: 1.25;
   text-transform: uppercase;
 }
 
-.vis-outline-copy strong {
+.vis-section-nav .vis-outline-copy strong {
   display: -webkit-box;
   overflow: hidden;
+  white-space: normal;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   font-size: var(--type-label);
