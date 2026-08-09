@@ -1,4 +1,6 @@
 /** @vitest-environment happy-dom */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import React, { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,6 +9,8 @@ import type { Language } from "../src/shared/i18n";
 import type { Theme } from "../src/shared/theme";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const stylesSource = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
 
 let root: Root | null = null;
 
@@ -53,6 +57,7 @@ function buttonByText(host: HTMLElement, text: string) {
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());
   root = null;
+  document.head.replaceChildren();
   document.body.replaceChildren();
 });
 
@@ -95,5 +100,31 @@ describe("AppShell account settings integration", () => {
     expect(host.querySelector('[role="dialog"]')).toBeNull();
     expect(host.querySelector("output")?.textContent).toBe("logout");
     expect(document.activeElement).not.toBe(mobileTrigger);
+  });
+
+  it("keeps the real mobile account trigger 44 by 44 pixels and centers its avatar", async () => {
+    (window as Window & { happyDOM: { setInnerWidth: (width: number) => void } }).happyDOM.setInnerWidth(390);
+    const style = document.createElement("style");
+    style.textContent = stylesSource;
+    document.head.append(style);
+    const host = await renderHarness();
+    const trigger = host.querySelector<HTMLButtonElement>(".mobile-account-trigger")!;
+    const triggerStyle = getComputedStyle(trigger);
+
+    expect({
+      width: triggerStyle.width,
+      height: triggerStyle.height,
+      minWidth: triggerStyle.minWidth,
+      minHeight: triggerStyle.minHeight,
+      display: triggerStyle.display,
+      placeItems: triggerStyle.placeItems
+    }).toEqual({
+      width: "44px",
+      height: "44px",
+      minWidth: "44px",
+      minHeight: "44px",
+      display: "inline-grid",
+      placeItems: "center"
+    });
   });
 });

@@ -367,11 +367,12 @@ describe("approved UI refresh contracts", () => {
     expect(panel.background).toContain("var(--surface)");
     expect(input.background).toBe("var(--field-background)");
     expect(input.color).toBe("var(--field-foreground)");
-    expect(preferenceSwitcher["grid-template-columns"]).toBe("repeat(2, 40px)");
-    expect(preferenceButton["min-width"]).toBe("40px");
-    expect(preferenceButton["min-height"]).toBe("40px");
+    expect(preferenceSwitcher["grid-template-columns"]).toBe("repeat(2, 44px)");
+    expect(preferenceButton["min-width"]).toBe("44px");
+    expect(preferenceButton["min-height"]).toBe("44px");
     expect(selectedPreference.background).toBe("var(--foreground)");
     expect(selectedPreference.color).toBe("var(--background)");
+    expect(mobilePreferenceButton["min-width"]).toBe("44px");
     expect(mobilePreferenceButton["min-height"]).toBe("44px");
   });
 

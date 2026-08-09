@@ -5319,8 +5319,7 @@ nav button,
   .mobile-brand,
   .mobile-navigation,
   .mobile-back,
-  .mobile-account,
-  .mobile-account > button {
+  .mobile-account {
     display: inline-flex;
     align-items: center;
   }
@@ -5375,14 +5374,6 @@ nav button,
 
   .mobile-account .language-switcher button {
     min-height: 44px;
-  }
-
-  .mobile-account > button {
-    width: 40px;
-    height: 40px;
-    padding: 0;
-    background: transparent;
-    border: 0;
   }
 
   .mobile-account .avatar {
@@ -5864,10 +5855,16 @@ textarea {
 
 .account-settings-header { justify-content: space-between; gap: var(--space-3); }
 .account-settings-user { min-width: 0; gap: var(--space-2); }
+.account-settings-user > span:last-child { min-width: 0; }
 .account-settings-user strong,
-.account-settings-user small { display: block; }
+.account-settings-user small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .account-settings-user small { color: var(--muted); }
-.account-settings-close { width: 40px; min-height: 40px; padding: 0; border: 0; border-radius: 999px; background: transparent; }
+.account-settings-close { width: 44px; height: 44px; min-width: 44px; min-height: 44px; display: inline-grid; place-items: center; padding: 0; border: 0; border-radius: 999px; background: transparent; }
 .account-settings-close:hover { background: var(--interactive-hover); }
 .account-settings-preference { justify-content: space-between; gap: var(--space-3); }
 .account-settings-preference > span { color: var(--muted); font-size: var(--type-label); }
@@ -5883,7 +5880,7 @@ textarea {
 
 .preference-switcher {
   display: grid;
-  grid-template-columns: repeat(2, 40px);
+  grid-template-columns: repeat(2, 44px);
   gap: 4px;
   width: max-content;
   padding: 4px;
@@ -5893,8 +5890,8 @@ textarea {
 }
 
 .preference-switcher button {
-  min-width: 40px;
-  min-height: 40px;
+  min-width: 44px;
+  min-height: 44px;
   display: inline-grid;
   place-items: center;
   padding: 0;
