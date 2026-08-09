@@ -368,6 +368,24 @@ describe("approved UI refresh contracts", () => {
     expect(mobileThemeButton["min-height"]).toBe("44px");
   });
 
+  it("keeps the VIS hierarchy scannable and height-bounded on desktop and mobile", () => {
+    const desktopOutline = resolveCssDeclarations(stylesSource, ".vis-outline-scroll", 1440);
+    const mobileOutline = resolveCssDeclarations(stylesSource, ".vis-outline-scroll", 390);
+    const chapterSelect = resolveCssDeclarations(stylesSource, ".vis-chapter-select", 1440);
+    const section = resolveCssDeclarations(stylesSource, ".vis-outline-section", 1440);
+    const selectedSection = resolveCssDeclarations(stylesSource, '.vis-outline-section[aria-current="true"]', 1440);
+    const detailBody = resolveCssDeclarations(stylesSource, ".vis-section-detail p:not(.meta)", 1440);
+
+    expect(desktopOutline["max-height"]).toBe("540px");
+    expect(desktopOutline["overflow-y"]).toBe("auto");
+    expect(mobileOutline["max-height"]).toBe("360px");
+    expect(chapterSelect["min-height"]).toBe("48px");
+    expect(section["min-height"]).toBe("44px");
+    expect(section["white-space"]).toBe("normal");
+    expect(selectedSection.background).toBe("var(--interactive-selected)");
+    expect(detailBody["max-width"]).toBe("80ch");
+  });
+
   it("uses live feedback for asynchronous task creation and review errors", () => {
     expect(mainSource).toContain('role="alert"');
     expect(mainSource).toContain('aria-live="polite"');

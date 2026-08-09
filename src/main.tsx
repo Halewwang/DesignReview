@@ -19,6 +19,7 @@ import Trash2 from "lucide-react/dist/esm/icons/trash-2.mjs";
 import Undo2 from "lucide-react/dist/esm/icons/undo-2.mjs";
 import UploadCloud from "lucide-react/dist/esm/icons/upload-cloud.mjs";
 import { ThemeSwitcher } from "./ThemeSwitcher";
+import { VisOutlineNavigation } from "./VisOutlineNavigation";
 import "./styles.css";
 import { formatDeductionItem } from "./shared/aiDisplay";
 import { encodeHeaderValue } from "./shared/headerEncoding";
@@ -30,7 +31,7 @@ import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
 import { accessCodeForRoleSelection, normalizeStoredSession, type StoredSession } from "./shared/session";
 import { applyTheme, persistTheme, readStoredTheme, type Theme } from "./shared/theme";
 import { partitionImageFiles, validateImageFiles } from "./shared/uploads";
-import { filterVisSections, type VisDisplaySection } from "./shared/visDisplay";
+import { buildVisOutline, countVisOutlineNodes, filterVisOutline, findVisOutlineNode, type VisDisplaySection } from "./shared/visDisplay";
 import { clearUploadDraftState, validateFigmaReviewUrl } from "./shared/newTaskForm";
 
 type Role = "设计师" | "运营" | "管理员";
@@ -353,6 +354,12 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Manage standard source": "管理标准源",
     "Search sections": "搜索章节",
     "Search title, rule type, or content": "搜索标题、规则类型或内容",
+    "VIS chapter navigation": "VIS 章节目录",
+    "Introduction": "导言",
+    "Expand chapter": "展开章节",
+    "Collapse chapter": "收起章节",
+    "{count} sections": "{count} 个章节",
+    "{count} matches": "{count} 个匹配结果",
     "No matching sections": "没有匹配的章节",
     "Select a section to preview its rule": "选择一个章节以预览规则",
     "View complete source": "查看完整源文件",
@@ -1926,10 +1933,34 @@ function VisPage({ session }: { session: Session }) {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [query, setQuery] = useState("");
-  const [selectedSectionId, setSelectedSectionId] = useState("");
+  const [selectedSectionKey, setSelectedSectionKey] = useState("");
+  const [expandedChapterKeys, setExpandedChapterKeys] = useState<Set<string>>(() => new Set());
   const sections = (data?.sections ?? []) as VisDisplaySection[];
-  const filteredSections = filterVisSections(sections, query);
-  const selectedSection = filteredSections.find((section) => section.id === selectedSectionId) ?? filteredSections[0];
+  const outline = useMemo(() => buildVisOutline(sections), [sections]);
+  const filteredOutline = useMemo(() => filterVisOutline(outline, query), [outline, query]);
+  const fallbackSelection = outline.chapters.flatMap((chapter) => [chapter.root, ...chapter.children]
+    .filter((node): node is NonNullable<typeof node> => Boolean(node)))[0];
+  const selectedOutlineEntry = findVisOutlineNode(outline, selectedSectionKey)
+    ?? (fallbackSelection ? findVisOutlineNode(outline, fallbackSelection.key) : undefined);
+  const selectedNode = selectedOutlineEntry?.node;
+  const selectedSection = selectedNode?.section;
+  const selectedChapter = selectedOutlineEntry?.chapter;
+  const searchActive = Boolean(query.trim());
+  const visibleSectionCount = countVisOutlineNodes(filteredOutline);
+
+  useEffect(() => {
+    if (!selectedOutlineEntry) {
+      if (selectedSectionKey) setSelectedSectionKey("");
+      return;
+    }
+    if (selectedSectionKey !== selectedOutlineEntry.node.key) setSelectedSectionKey(selectedOutlineEntry.node.key);
+    setExpandedChapterKeys((current) => {
+      if (current.has(selectedOutlineEntry.chapter.key)) return current;
+      const next = new Set(current);
+      next.add(selectedOutlineEntry.chapter.key);
+      return next;
+    });
+  }, [selectedOutlineEntry?.chapter.key, selectedOutlineEntry?.node.key, selectedSectionKey]);
 
   useEffect(() => {
     if (data?.content) {
@@ -1957,6 +1988,31 @@ function VisPage({ session }: { session: Session }) {
     }
   }
 
+  function selectOutlineNode(nodeKey: string, chapterKey: string) {
+    setSelectedSectionKey(nodeKey);
+    setExpandedChapterKeys((current) => {
+      if (current.has(chapterKey)) return current;
+      const next = new Set(current);
+      next.add(chapterKey);
+      return next;
+    });
+  }
+
+  function toggleOutlineChapter(chapterKey: string) {
+    setExpandedChapterKeys((current) => {
+      const next = new Set(current);
+      if (next.has(chapterKey)) next.delete(chapterKey);
+      else next.add(chapterKey);
+      return next;
+    });
+  }
+
+  const breadcrumbItems = [
+    data?.fileName ?? fileName,
+    selectedChapter?.root?.section.title,
+    selectedSection?.title
+  ].filter((item, index, items): item is string => Boolean(item) && items.indexOf(item) === index);
+
   return (
     <main className="workspace">
       <section className="panel vis-source-panel">
@@ -1964,7 +2020,7 @@ function VisPage({ session }: { session: Session }) {
           <div className="eyebrow">{t("STANDARD SOURCE")}</div>
           <h2>{data?.fileName ?? "品牌设计规范.md"}</h2>
           <p>{t("The AI pre-review sends these Markdown sections as the only VIS standard source and requires the vision model to understand, cite, and apply them one by one.")}</p>
-          <div className="source-meta"><span>{data?.path ?? t("Path not loaded")}</span><span>{data?.sections?.length ?? 0} sections</span></div>
+          <div className="source-meta"><span>{data?.path ?? t("Path not loaded")}</span><span>{t("{count} sections", { count: data?.sections?.length ?? 0 })}</span></div>
         </div>
       </section>
       {permissions.canMutateVis && (
@@ -1986,21 +2042,35 @@ function VisPage({ session }: { session: Session }) {
       <section className="panel vis-reader" aria-label={t("Read-only VIS source")}>
         <aside className="vis-section-nav">
           <label className="vis-search">
-            <span>{t("Search sections")}</span>
+            <span className="vis-search-label"><span>{t("Search sections")}</span><strong className="vis-search-count">{searchActive ? t("{count} matches", { count: visibleSectionCount }) : t("{count} sections", { count: sections.length })}</strong></span>
             <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("Search title, rule type, or content")} />
           </label>
-          <nav aria-label={t("Search sections")}>
-            {filteredSections.length ? filteredSections.map((section) => (
-              <button className={selectedSection?.id === section.id ? "active" : ""} type="button" aria-pressed={selectedSection?.id === section.id} key={section.id} onClick={() => setSelectedSectionId(section.id)}>
-                <span>{section.ruleType}</span>
-                <strong>{section.title || t("Title-only section")}</strong>
-              </button>
-            )) : <p className="meta">{t("No matching sections")}</p>}
-          </nav>
+          <div className="vis-outline-scroll">
+            {filteredOutline.chapters.length ? (
+              <VisOutlineNavigation
+                outline={filteredOutline}
+                selectedKey={selectedNode?.key ?? ""}
+                expandedChapterKeys={expandedChapterKeys}
+                forceExpanded={searchActive}
+                labels={{
+                  navigation: t("VIS chapter navigation"),
+                  introduction: t("Introduction"),
+                  untitled: t("Title-only section"),
+                  expand: t("Expand chapter"),
+                  collapse: t("Collapse chapter")
+                }}
+                onSelect={selectOutlineNode}
+                onToggle={toggleOutlineChapter}
+              />
+            ) : <p className="meta vis-no-results">{t("No matching sections")}</p>}
+          </div>
         </aside>
         <article className="vis-section-detail">
           {error ? <div className="error">{error}</div> : selectedSection ? (
             <>
+              <nav className="vis-breadcrumb" aria-label={t("VIS chapter navigation")}>
+                {breadcrumbItems.map((item) => <span key={item}>{item}</span>)}
+              </nav>
               <div className="eyebrow">{selectedSection.ruleType}</div>
               <h2>{selectedSection.title || t("Title-only section")}</h2>
               {selectedSection.content ? <p>{selectedSection.content}</p> : <p className="meta">{t("Title-only section")}</p>}
