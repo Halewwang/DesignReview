@@ -60,7 +60,7 @@ export function useAccountSettingsOverlay(open: boolean, onOpenChange: (open: bo
     const onPointerDown = (event: Event) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (panel.contains(target) || target.closest("[data-account-settings-trigger]")) return;
+      if (panel.contains(target) || trigger.contains(target)) return;
       close();
     };
 
