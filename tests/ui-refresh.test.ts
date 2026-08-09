@@ -43,6 +43,17 @@ describe("approved UI refresh contracts", () => {
     expect(actions["border-top"]).toBe("1px solid var(--separator)");
   });
 
+  it("uses the default-light danger text token for the transparent logout action", () => {
+    const actionButton = resolveCssDeclarations(stylesSource, ".account-settings-actions button", 1440);
+    const logout = resolveCssDeclarations(stylesSource, ".account-settings-actions .account-settings-logout", 1440);
+    const lightTokens = resolveCssDeclarations(stylesSource, ":root", 1440);
+    const resolvedLogoutColor = resolveCssValue(stylesSource, logout.color, 1440);
+
+    expect(actionButton.background).toBe("transparent");
+    expect(resolvedLogoutColor).toBe(lightTokens["--danger"]);
+    expect(resolvedLogoutColor).not.toBe(lightTokens["--danger-foreground"]);
+  });
+
   it("uses the approved page and section scale for dashboard headings", () => {
     expect(stylesSource).toMatch(/\.dashboard-hero h1\s*\{[\s\S]*?font-size:\s*var\(--type-page\) !important;[\s\S]*?line-height:\s*var\(--line-page\) !important;/);
     expect(stylesSource).toMatch(/\.command-topline h2\s*\{[\s\S]*?font-size:\s*var\(--type-section\);[\s\S]*?line-height:\s*var\(--line-section\);/);
