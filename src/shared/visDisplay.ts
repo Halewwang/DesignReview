@@ -24,6 +24,20 @@ export type VisOutline<T extends VisDisplaySection = VisDisplaySection> = {
   matchedNodeKeys: ReadonlySet<string>;
 };
 
+export type VisChapterDisclosureState = {
+  documentIdentity: string;
+  expandedChapterKeys: ReadonlySet<string>;
+};
+
+export function resolveVisExpandedChapterKeys(
+  state: VisChapterDisclosureState,
+  documentIdentity: string,
+  initialChapterKey?: string
+): ReadonlySet<string> {
+  if (state.documentIdentity === documentIdentity) return state.expandedChapterKeys;
+  return initialChapterKey ? new Set([initialChapterKey]) : new Set();
+}
+
 function normalizedHeadingLevel(section: VisDisplaySection): number {
   const level = Number(section.headingLevel);
   if (!Number.isFinite(level)) return 2;

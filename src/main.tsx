@@ -31,7 +31,7 @@ import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
 import { accessCodeForRoleSelection, normalizeStoredSession, type StoredSession } from "./shared/session";
 import { applyTheme, persistTheme, readStoredTheme, type Theme } from "./shared/theme";
 import { partitionImageFiles, validateImageFiles } from "./shared/uploads";
-import { buildVisOutline, countVisOutlineNodes, filterVisOutline, findVisOutlineNode, hasVisOutlineNodes, type VisDisplaySection } from "./shared/visDisplay";
+import { buildVisOutline, countVisOutlineNodes, filterVisOutline, findVisOutlineNode, hasVisOutlineNodes, resolveVisExpandedChapterKeys, type VisDisplaySection } from "./shared/visDisplay";
 import { clearUploadDraftState, validateFigmaReviewUrl } from "./shared/newTaskForm";
 
 type Role = "设计师" | "运营" | "管理员";
@@ -1914,17 +1914,17 @@ function VisPage({ session }: { session: Session }) {
   const requestedOutlineEntry = findVisOutlineNode(outline, selectedSectionKey);
   const selectedOutlineEntry = requestedOutlineEntry
     ?? (fallbackSelection ? findVisOutlineNode(outline, fallbackSelection.key) : undefined);
-  const fallbackChapterKey = !requestedOutlineEntry
-    && selectedOutlineEntry?.node.key === fallbackSelection?.key
-    && selectedOutlineEntry.chapter?.root?.key === fallbackSelection?.key
+  const initialChapterKey = selectedOutlineEntry?.chapter?.root
     ? selectedOutlineEntry.chapter.key
     : undefined;
   const visDocumentIdentity = useMemo(() => data
     ? [data.path ?? "", data.fileName ?? "", data.content ?? ""].join("\u0000")
     : "", [data?.content, data?.fileName, data?.path]);
-  const expandedChapterKeys = chapterDisclosureState.documentIdentity === visDocumentIdentity
-    ? chapterDisclosureState.expandedChapterKeys
-    : fallbackChapterKey ? new Set([fallbackChapterKey]) : new Set<string>();
+  const expandedChapterKeys = resolveVisExpandedChapterKeys(
+    chapterDisclosureState,
+    visDocumentIdentity,
+    initialChapterKey
+  );
   const selectedNode = selectedOutlineEntry?.node;
   const selectedSection = selectedNode?.section;
   const selectedChapter = selectedOutlineEntry?.chapter;

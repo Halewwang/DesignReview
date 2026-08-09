@@ -6,6 +6,7 @@ import {
   filterVisSections,
   findVisOutlineNode,
   hasVisOutlineNodes,
+  resolveVisExpandedChapterKeys,
   type VisDisplaySection
 } from "../src/shared/visDisplay";
 
@@ -111,5 +112,22 @@ describe("VIS display", () => {
     const outline = buildVisOutline(sections);
 
     expect(filterVisOutline(outline, "  ")).toBe(outline);
+  });
+
+  it("seeds the same chapter key for a new document identity without reopening it after that document is collapsed", () => {
+    const chapterKey = "chapter:style:0";
+    const collapsedDocumentA = {
+      documentIdentity: "document-a",
+      expandedChapterKeys: new Set<string>()
+    };
+
+    expect([...resolveVisExpandedChapterKeys(collapsedDocumentA, "document-a", chapterKey)]).toEqual([]);
+    expect([...resolveVisExpandedChapterKeys(collapsedDocumentA, "document-b", chapterKey)]).toEqual([chapterKey]);
+
+    const collapsedDocumentB = {
+      documentIdentity: "document-b",
+      expandedChapterKeys: new Set<string>()
+    };
+    expect([...resolveVisExpandedChapterKeys(collapsedDocumentB, "document-b", chapterKey)]).toEqual([]);
   });
 });
