@@ -375,7 +375,10 @@ describe("approved UI refresh contracts", () => {
     const desktopOutline = resolveCssDeclarations(stylesSource, ".vis-outline-scroll", 1440);
     const mobileOutline = resolveCssDeclarations(stylesSource, ".vis-outline-scroll", 390);
     const chapterSelect = resolveCssDeclarations(stylesSource, ".vis-chapter-select", 1440);
+    const chapterSections = resolveCssDeclarations(stylesSource, ".vis-chapter-sections", 1440);
+    const chapterRail = resolveCssDeclarations(stylesSource, ".vis-chapter-sections::before", 1440);
     const section = resolveCssDeclarations(stylesSource, ".vis-outline-section", 1440);
+    const sectionConnector = resolveCssDeclarations(stylesSource, ".vis-outline-section::before", 1440);
     const selectedSection = resolveCssDeclarations(stylesSource, '.vis-outline-section[aria-current="true"]', 1440);
     const detailBody = resolveCssDeclarations(stylesSource, ".vis-section-detail p:not(.meta)", 1440);
 
@@ -383,9 +386,17 @@ describe("approved UI refresh contracts", () => {
     expect(desktopOutline["overflow-y"]).toBe("auto");
     expect(mobileOutline["max-height"]).toBe("360px");
     expect(chapterSelect["min-height"]).toBe("48px");
+    expect(chapterSections.position).toBe("relative");
+    expect(chapterRail.content).toBe('\"\"');
+    expect(chapterRail.width).toBe("1px");
+    expect(section.position).toBe("relative");
     expect(section["min-height"]).toBe("44px");
+    expect(section["padding-left"]).toContain("(var(--vis-depth) - 1) * 10px");
+    expect(sectionConnector.content).toBe('\"\"');
     expect(section["white-space"]).toBe("normal");
     expect(selectedSection.background).toBe("var(--interactive-selected)");
+    expect(selectedSection["border-color"]).toBe("var(--border)");
+    expect(selectedSection["box-shadow"]).toBe("none");
     expect(detailBody["max-width"]).toBe("80ch");
   });
 
