@@ -18,6 +18,7 @@ import Sparkles from "lucide-react/dist/esm/icons/sparkles.mjs";
 import Trash2 from "lucide-react/dist/esm/icons/trash-2.mjs";
 import Undo2 from "lucide-react/dist/esm/icons/undo-2.mjs";
 import UploadCloud from "lucide-react/dist/esm/icons/upload-cloud.mjs";
+import { LanguageSwitcherControl } from "./LanguageSwitcherControl";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { VisOutlineNavigation } from "./VisOutlineNavigation";
 import "./styles.css";
@@ -165,6 +166,9 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Dashboard": "工作台",
     "VIS source": "VIS 标准源",
     "Settings": "设置",
+    "Language": "界面语言",
+    "Chinese language": "中文界面",
+    "English language": "英文界面",
     "Appearance": "界面主题",
     "Light theme": "浅色主题",
     "Dark theme": "深色主题",
@@ -699,12 +703,13 @@ function Shell({ theme, onThemeChange, session, view, onView, onLogout, onSwitch
 }
 
 function LanguageSwitcher() {
-  const { language, setLanguage } = useI18n();
+  const { language, setLanguage, t } = useI18n();
   return (
-    <div className="language-switcher" aria-label="Language">
-      <button className={language === "zh" ? "active" : ""} type="button" aria-pressed={language === "zh"} onClick={() => setLanguage("zh")}>中文</button>
-      <button className={language === "en" ? "active" : ""} type="button" aria-pressed={language === "en"} onClick={() => setLanguage("en")}>EN</button>
-    </div>
+    <LanguageSwitcherControl
+      language={language}
+      labels={{ group: t("Language"), zh: t("Chinese language"), en: t("English language") }}
+      onLanguageChange={setLanguage}
+    />
   );
 }
 

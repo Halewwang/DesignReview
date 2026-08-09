@@ -19,7 +19,7 @@ export function ThemeSwitcher({
   onThemeChange: (theme: Theme) => void;
 }) {
   return (
-    <div className="theme-switcher" aria-label={labels.group}>
+    <div className="preference-switcher theme-switcher" aria-label={labels.group}>
       <button
         type="button"
         className={theme === "light" ? "active" : ""}

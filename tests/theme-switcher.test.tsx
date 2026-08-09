@@ -15,6 +15,7 @@ describe("ThemeSwitcher", () => {
       <ThemeSwitcher theme="light" labels={labels} onThemeChange={() => undefined} />
     );
 
+    expect(html).toContain('class="preference-switcher theme-switcher"');
     expect(html).toContain('aria-label="Appearance"');
     expect(html).toContain('aria-label="Light theme" aria-pressed="true"');
     expect(html).toContain('aria-label="Dark theme" aria-pressed="false"');

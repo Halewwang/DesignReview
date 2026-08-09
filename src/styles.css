@@ -5802,13 +5802,14 @@ textarea {
 }
 
 .sidebar-footer,
-.language-switcher {
+.preference-switcher {
   border-color: var(--separator);
 }
 
 .sidebar-preferences {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: 1fr;
+  justify-items: start;
   gap: var(--space-2);
 }
 
@@ -5817,17 +5818,18 @@ textarea {
   gap: var(--space-2);
 }
 
-.theme-switcher {
+.preference-switcher {
   display: grid;
   grid-template-columns: repeat(2, 40px);
   gap: 4px;
+  width: max-content;
   padding: 4px;
   background: var(--surface-secondary);
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) + .5rem);
 }
 
-.theme-switcher button {
+.preference-switcher button {
   min-width: 40px;
   min-height: 40px;
   display: inline-grid;
@@ -5839,12 +5841,12 @@ textarea {
   border-radius: calc(var(--field-radius) - 5px);
 }
 
-.theme-switcher button:hover {
+.preference-switcher button:hover {
   color: var(--foreground);
   background: var(--interactive-hover);
 }
 
-.theme-switcher button.active {
+.preference-switcher button.active {
   color: var(--background);
   background: var(--foreground);
 }
@@ -5854,22 +5856,24 @@ textarea {
     gap: var(--space-1);
   }
 
-  .mobile-account .language-switcher {
-    width: 92px;
-  }
-
-  .mobile-account .theme-switcher {
+  .mobile-account .preference-switcher {
     grid-template-columns: repeat(2, 40px);
     padding: 2px;
   }
 
-  .theme-switcher button {
+  .preference-switcher button {
     min-height: 44px;
   }
 
   .mobile-brand strong {
     display: none;
   }
+}
+
+.language-switcher button span {
+  font-size: 15px;
+  font-weight: 760;
+  line-height: 1;
 }
 
 /* VIS source hierarchy */

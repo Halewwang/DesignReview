@@ -347,10 +347,11 @@ describe("approved UI refresh contracts", () => {
     const accessCard = resolveCssDeclarations(stylesSource, ".access-card", 1440);
     const panel = resolveCssDeclarations(stylesSource, ".panel", 1440);
     const input = resolveCssDeclarations(stylesSource, "input", 1440);
-    const themeSwitcher = resolveCssDeclarations(stylesSource, ".theme-switcher", 1440);
-    const themeButton = resolveCssDeclarations(stylesSource, ".theme-switcher button", 1440);
-    const selectedTheme = resolveCssDeclarations(stylesSource, ".theme-switcher button.active", 1440);
-    const mobileThemeButton = resolveCssDeclarations(stylesSource, ".theme-switcher button", 390);
+    const sidebarPreferences = resolveCssDeclarations(stylesSource, ".sidebar-preferences", 1440);
+    const preferenceSwitcher = resolveCssDeclarations(stylesSource, ".preference-switcher", 1440);
+    const preferenceButton = resolveCssDeclarations(stylesSource, ".preference-switcher button", 1440);
+    const selectedPreference = resolveCssDeclarations(stylesSource, ".preference-switcher button.active", 1440);
+    const mobilePreferenceButton = resolveCssDeclarations(stylesSource, ".preference-switcher button", 390);
 
     expect(body.background).toBe("var(--color-app-canvas)");
     expect(shell.background).toBe("var(--color-app-canvas)");
@@ -361,11 +362,13 @@ describe("approved UI refresh contracts", () => {
     expect(panel.background).toContain("var(--surface)");
     expect(input.background).toBe("var(--field-background)");
     expect(input.color).toBe("var(--field-foreground)");
-    expect(themeSwitcher.display).toBe("grid");
-    expect(themeButton["min-height"]).toBe("40px");
-    expect(selectedTheme.background).toBe("var(--foreground)");
-    expect(selectedTheme.color).toBe("var(--background)");
-    expect(mobileThemeButton["min-height"]).toBe("44px");
+    expect(sidebarPreferences["grid-template-columns"]).toBe("1fr");
+    expect(preferenceSwitcher["grid-template-columns"]).toBe("repeat(2, 40px)");
+    expect(preferenceButton["min-width"]).toBe("40px");
+    expect(preferenceButton["min-height"]).toBe("40px");
+    expect(selectedPreference.background).toBe("var(--foreground)");
+    expect(selectedPreference.color).toBe("var(--background)");
+    expect(mobilePreferenceButton["min-height"]).toBe("44px");
   });
 
   it("keeps the VIS hierarchy scannable and height-bounded on desktop and mobile", () => {
