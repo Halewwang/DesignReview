@@ -13,6 +13,28 @@ describe("approved UI refresh contracts", () => {
     expect(resolveCssValue(stylesSource, mobileBack["min-width"], 390)).toBe("44px");
   });
 
+  it("keeps login preferences fixed at the safe lower-left edge with accessible targets", () => {
+    const desktopTrigger = resolveCssDeclarations(stylesSource, ".access-preferences-trigger", 1440);
+    const mobileTrigger = resolveCssDeclarations(stylesSource, ".access-preferences-trigger", 390);
+    const mobilePage = resolveCssDeclarations(stylesSource, ".access-page", 390);
+    const sharedPanel = resolveCssDeclarations(stylesSource, ".account-settings-panel", 1440);
+    const longLabel = resolveCssDeclarations(stylesSource, ".access-preferences-panel .account-settings-preference > span", 1440);
+
+    expect(desktopTrigger.position).toBe("fixed");
+    expect(desktopTrigger.left).toContain("env(safe-area-inset-left");
+    expect(desktopTrigger.bottom).toContain("env(safe-area-inset-bottom");
+    expect(resolveCssValue(stylesSource, desktopTrigger.width, 1440)).toBe("44px");
+    expect(resolveCssValue(stylesSource, desktopTrigger.height, 1440)).toBe("44px");
+    expect(resolveCssValue(stylesSource, desktopTrigger["min-width"], 1440)).toBe("44px");
+    expect(resolveCssValue(stylesSource, desktopTrigger["min-height"], 1440)).toBe("44px");
+    expect(mobileTrigger.left).toContain("env(safe-area-inset-left");
+    expect(mobileTrigger.bottom).toContain("env(safe-area-inset-bottom");
+    expect(mobilePage["padding-bottom"]).toContain("env(safe-area-inset-bottom");
+    expect(sharedPanel.position).toBe("fixed");
+    expect(["0", "0px"]).toContain(longLabel["min-width"]);
+    expect(longLabel["overflow-wrap"]).toBe("anywhere");
+  });
+
   it("defines the approved type and spacing tokens", () => {
     expect(stylesSource).toContain("--type-page: 24px");
     expect(stylesSource).toContain("--type-body: 14px");
