@@ -28,7 +28,8 @@
 - Modify `src/main.tsx`: localized copy, `AccessScreen` integration, and removal of the old in-card controls/helper.
 - Modify `src/styles.css`: fixed trigger, login-panel title, safe-area spacing, and removal of obsolete `.access-language` rules.
 - Create `tests/access-preferences.test.tsx`: component behavior, scope, focus, dismissal, and callback coverage.
-- Modify `tests/ui-refresh.test.ts`: source-level integration and final responsive CSS contracts.
+- Create `tests/access-screen.test.tsx`: real `App` login rendering and preference-placement integration behavior.
+- Modify `tests/ui-refresh.test.ts`: final responsive CSS contracts.
 
 ### Task 1: Build the reusable login preferences surface
 
@@ -312,27 +313,58 @@ git commit -m "Add login preferences popover"
 - Modify: `src/main.tsx:1-40`
 - Modify: `src/main.tsx:80-170` localized UI copy
 - Modify: `src/main.tsx:598-680` login screen and obsolete helper
-- Modify: `tests/ui-refresh.test.ts:1-55`
+- Create: `tests/access-screen.test.tsx`
 
 **Interfaces:**
 - Consumes: `AccessPreferences` from Task 1 and the existing `useI18n()` context.
 - Produces: one `AccessPreferences` instance as a direct child of `.access-page`, outside `.access-card`.
 
-- [ ] **Step 1: Write the failing login integration contract**
+- [ ] **Step 1: Write the failing real-App integration test**
 
-Add this case to `tests/ui-refresh.test.ts`:
+Create `tests/access-screen.test.tsx`. The production change this test catches is moving either switcher back into the card, omitting the fixed trigger, or exposing authenticated actions before login:
 
-```ts
-it("moves login preferences outside the access card and localizes its controls", () => {
-  const accessScreen = mainSource.slice(mainSource.indexOf("function AccessScreen"), mainSource.indexOf("function Shell"));
+```tsx
+/** @vitest-environment happy-dom */
+import { act } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-  expect(accessScreen).toContain("<AccessPreferences");
-  expect(accessScreen.indexOf("<AccessPreferences")).toBeLessThan(accessScreen.indexOf('<form className="access-card"'));
-  expect(accessScreen).not.toContain('className="access-language"');
-  expect(accessScreen).not.toContain("<LanguageSwitcher />");
-  expect(mainSource).toContain('"Preferences": "偏好设置"');
-  expect(mainSource).toContain('"Open preferences": "打开偏好设置"');
-  expect(mainSource).toContain('"Close preferences": "关闭偏好设置"');
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+type RootHandle = { unmount: () => void };
+
+afterEach(async () => {
+  const runtime = globalThis as typeof globalThis & { __emkeReviewRoot?: RootHandle };
+  if (runtime.__emkeReviewRoot) await act(async () => runtime.__emkeReviewRoot!.unmount());
+  delete runtime.__emkeReviewRoot;
+  localStorage.clear();
+  document.documentElement.className = "";
+  document.documentElement.removeAttribute("data-theme");
+  document.body.replaceChildren();
+  vi.resetModules();
+});
+
+describe("login screen preferences integration", () => {
+  it("keeps preferences outside the card and exposes only language and appearance", async () => {
+    localStorage.clear();
+    document.body.innerHTML = '<div id="root"></div>';
+
+    await act(async () => { await import("../src/main"); });
+
+    const card = document.querySelector<HTMLElement>(".access-card")!;
+    const trigger = document.querySelector<HTMLButtonElement>('[aria-label="打开偏好设置"]')!;
+    expect(card.querySelector(".preference-switcher")).toBeNull();
+    expect(card.contains(trigger)).toBe(false);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+    await act(async () => trigger.click());
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.getAttribute("aria-label")).toBe("偏好设置");
+    expect(dialog.textContent).toContain("语言");
+    expect(dialog.textContent).toContain("外观");
+    expect(dialog.textContent).not.toContain("切换身份");
+    expect(dialog.textContent).not.toContain("退出登录");
+  });
 });
 ```
 
@@ -341,10 +373,10 @@ it("moves login preferences outside the access card and localizes its controls",
 Run:
 
 ```bash
-npx vitest run tests/ui-refresh.test.ts --reporter=verbose
+npx vitest run tests/access-screen.test.tsx --reporter=verbose
 ```
 
-Expected: FAIL because `AccessScreen` still renders `.access-language` inside the form.
+Expected: FAIL because the login card still contains the switchers and no lower-left preferences trigger exists.
 
 - [ ] **Step 3: Add the localized labels and component import**
 
@@ -400,7 +432,7 @@ Delete the `.access-language` block from inside `<form className="access-card">`
 Run:
 
 ```bash
-npx vitest run tests/ui-refresh.test.ts tests/access-preferences.test.tsx tests/language-switcher.test.tsx tests/theme-switcher.test.tsx tests/theme.test.ts tests/i18n.test.ts tests/session.test.ts --reporter=verbose
+npx vitest run tests/access-screen.test.tsx tests/access-preferences.test.tsx tests/language-switcher.test.tsx tests/theme-switcher.test.tsx tests/theme.test.ts tests/i18n.test.ts tests/session.test.ts --reporter=verbose
 ```
 
 Expected: all tests PASS; session tests confirm no authentication behavior changed.
@@ -408,7 +440,7 @@ Expected: all tests PASS; session tests confirm no authentication behavior chang
 - [ ] **Step 6: Commit the login integration**
 
 ```bash
-git add src/main.tsx tests/ui-refresh.test.ts
+git add src/main.tsx tests/access-screen.test.tsx
 git commit -m "Move login preferences outside access card"
 ```
 
@@ -448,7 +480,6 @@ it("keeps login preferences fixed at the safe lower-left edge with accessible ta
   expect(sharedPanel.position).toBe("fixed");
   expect(["0", "0px"]).toContain(longLabel["min-width"]);
   expect(longLabel["overflow-wrap"]).toBe("anywhere");
-  expect(stylesSource).not.toContain(".access-language");
 });
 ```
 
@@ -460,7 +491,7 @@ Run:
 npx vitest run tests/ui-refresh.test.ts --reporter=verbose
 ```
 
-Expected: FAIL because `.access-preferences-trigger` has no declarations and obsolete `.access-language` rules still exist.
+Expected: FAIL because `.access-preferences-trigger` has no declarations.
 
 - [ ] **Step 3: Remove obsolete login-switcher styles**
 
@@ -548,6 +579,7 @@ git commit -m "Style lower-left login preferences trigger"
 - Verify: `src/main.tsx`
 - Verify: `src/styles.css`
 - Verify: `tests/access-preferences.test.tsx`
+- Verify: `tests/access-screen.test.tsx`
 - Verify: `tests/ui-refresh.test.ts`
 
 **Interfaces:**
@@ -558,7 +590,7 @@ git commit -m "Style lower-left login preferences trigger"
 
 ```bash
 git diff --check
-npx vitest run tests/access-preferences.test.tsx tests/account-settings-overlay.test.tsx tests/account-settings-panel.test.tsx tests/app-shell.test.tsx tests/language-switcher.test.tsx tests/theme-switcher.test.tsx tests/theme.test.ts tests/i18n.test.ts tests/ui-refresh.test.ts tests/session.test.ts --reporter=verbose
+npx vitest run tests/access-screen.test.tsx tests/access-preferences.test.tsx tests/account-settings-overlay.test.tsx tests/account-settings-panel.test.tsx tests/app-shell.test.tsx tests/language-switcher.test.tsx tests/theme-switcher.test.tsx tests/theme.test.ts tests/i18n.test.ts tests/ui-refresh.test.ts tests/session.test.ts --reporter=verbose
 ```
 
 Expected: no whitespace errors and all focused tests PASS.
