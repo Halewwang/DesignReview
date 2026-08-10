@@ -390,13 +390,6 @@ input:focus, select:focus, textarea:focus {
   color: var(--accent-foreground);
   background: var(--color-electric-blue);
 }
-.access-language {
-  display: flex;
-  justify-content: flex-end;
-}
-.access-language .language-switcher {
-  width: 132px;
-}
 .sidebar-user {
   display: grid;
   grid-template-columns: 34px 1fr;
@@ -5864,7 +5857,7 @@ textarea {
   white-space: nowrap;
 }
 .account-settings-user small { color: var(--muted); }
-.account-settings-close { width: 44px; height: 44px; min-width: 44px; min-height: 44px; display: inline-grid; place-items: center; padding: 0; border: 0; border-radius: 999px; background: transparent; }
+.account-settings-close { width: 44px; height: 44px; min-width: 44px; min-height: 44px; display: inline-grid; place-items: center; padding: 0; color: var(--foreground); border: 0; border-radius: 999px; background: transparent; }
 .account-settings-close:hover { background: var(--interactive-hover); }
 .account-settings-preference { justify-content: space-between; gap: var(--space-3); }
 .account-settings-preference > span { color: var(--muted); font-size: var(--type-label); }
@@ -5873,9 +5866,40 @@ textarea {
 .account-settings-actions button:hover { background: var(--interactive-hover); }
 .account-settings-actions .account-settings-logout { color: var(--danger); }
 
-.access-language {
-  align-items: center;
-  gap: var(--space-2);
+.access-preferences-trigger {
+  position: fixed;
+  left: calc(var(--space-4) + env(safe-area-inset-left, 0px));
+  bottom: calc(var(--space-4) + env(safe-area-inset-bottom, 0px));
+  z-index: 40;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  box-shadow: 0 10px 30px var(--shadow-color);
+}
+
+.access-preferences-trigger:hover,
+.access-preferences-trigger[aria-expanded="true"] {
+  color: var(--foreground);
+  background: var(--interactive-hover);
+}
+
+.access-preferences-title {
+  color: var(--foreground);
+  font-size: var(--type-section);
+  line-height: var(--line-section);
+}
+
+.access-preferences-panel .account-settings-preference > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .preference-switcher {
@@ -5912,6 +5936,15 @@ textarea {
 }
 
 @media (max-width: 760px) {
+  .access-page {
+    padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .access-preferences-trigger {
+    left: calc(var(--space-3) + env(safe-area-inset-left, 0px));
+    bottom: calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
+  }
+
   .mobile-account {
     gap: var(--space-1);
   }
