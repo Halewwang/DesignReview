@@ -16,8 +16,8 @@ import Sparkles from "lucide-react/dist/esm/icons/sparkles.mjs";
 import Trash2 from "lucide-react/dist/esm/icons/trash-2.mjs";
 import Undo2 from "lucide-react/dist/esm/icons/undo-2.mjs";
 import UploadCloud from "lucide-react/dist/esm/icons/upload-cloud.mjs";
+import { AccessPreferences } from "./AccessPreferences";
 import { AppShell } from "./AppShell";
-import { LanguageSwitcherControl } from "./LanguageSwitcherControl";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { VisOutlineNavigation } from "./VisOutlineNavigation";
 import "./styles.css";
@@ -167,6 +167,9 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Settings": "设置",
     "Account settings": "账户设置",
     "Close account settings": "关闭账户设置",
+    "Preferences": "偏好设置",
+    "Open preferences": "打开偏好设置",
+    "Close preferences": "关闭偏好设置",
     "Language": "界面语言",
     "Chinese language": "中文界面",
     "English language": "英文界面",
@@ -596,7 +599,7 @@ class AppErrorBoundary extends React.Component<{ children: React.ReactNode; rese
 }
 
 function AccessScreen({ theme, onThemeChange, onEnter }: { theme: Theme; onThemeChange: (theme: Theme) => void; onEnter: (session: Session) => void }) {
-  const { t, label } = useI18n();
+  const { t, label, language, setLanguage } = useI18n();
   const [accessCode, setAccessCode] = useState(defaultAccessCode);
   const [role, setRole] = useState<Role>("设计师");
   const [name, setName] = useState("");
@@ -623,11 +626,24 @@ function AccessScreen({ theme, onThemeChange, onEnter }: { theme: Theme; onTheme
 
   return (
     <main className="access-page">
+      <AccessPreferences
+        language={language}
+        theme={theme}
+        labels={{
+          dialog: t("Preferences"),
+          open: t("Open preferences"),
+          close: t("Close preferences"),
+          language: t("Language"),
+          zh: t("Chinese language"),
+          en: t("English language"),
+          appearance: t("Appearance"),
+          light: t("Light theme"),
+          dark: t("Dark theme")
+        }}
+        onLanguageChange={setLanguage}
+        onThemeChange={onThemeChange}
+      />
       <form className="access-card" onSubmit={submit}>
-        <div className="access-language">
-          <LanguageSwitcher />
-          <ThemeSwitcher theme={theme} labels={{ group: t("Appearance"), light: t("Light theme"), dark: t("Dark theme") }} onThemeChange={onThemeChange} />
-        </div>
         <h1>EMKE DESIGN REVIEW</h1>
         <p>{t("Internal design review command center. Use the access code to create tasks, select Frames, and view AI pre-review results.")}</p>
         <label>
@@ -662,17 +678,6 @@ function Shell({ theme, onThemeChange, session, view, onView, onLogout, onSwitch
     >
       {children}
     </AppShell>
-  );
-}
-
-function LanguageSwitcher() {
-  const { language, setLanguage, t } = useI18n();
-  return (
-    <LanguageSwitcherControl
-      language={language}
-      labels={{ group: t("Language"), zh: t("Chinese language"), en: t("English language") }}
-      onLanguageChange={setLanguage}
-    />
   );
 }
 
