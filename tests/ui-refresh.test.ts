@@ -35,6 +35,12 @@ describe("approved UI refresh contracts", () => {
     expect(longLabel["overflow-wrap"]).toBe("anywhere");
   });
 
+  it("keeps shared settings close controls legible in both themes", () => {
+    const closeControl = resolveCssDeclarations(stylesSource, ".account-settings-close", 1440);
+
+    expect(closeControl.color).toBe("var(--foreground)");
+  });
+
   it("defines the approved type and spacing tokens", () => {
     expect(stylesSource).toContain("--type-page: 24px");
     expect(stylesSource).toContain("--type-body: 14px");
