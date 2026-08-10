@@ -37,6 +37,8 @@ describe("login screen preferences integration", () => {
     expect(dialog.getAttribute("aria-label")).toBe("偏好设置");
     expect(dialog.textContent).toContain("语言");
     expect(dialog.textContent).toContain("界面主题");
+    expect(dialog.querySelector(".account-settings-user")).toBeNull();
+    expect(dialog.querySelector(".avatar")).toBeNull();
     expect(dialog.textContent).not.toContain("切换身份");
     expect(dialog.textContent).not.toContain("退出登录");
   });
