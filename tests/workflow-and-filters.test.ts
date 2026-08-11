@@ -40,8 +40,10 @@ describe("workflow guards", () => {
     expect(() => assertTransition("draft", ["needs_revision"], "重新提交")).toThrow("当前状态不允许重新提交");
   });
 
-  it("keeps designer-owned flow with admin override", () => {
-    expect(() => assertRole("管理员", ["设计师"], "开始 AI 初审")).not.toThrow();
+  it("keeps designer-owned flow strict without an administrator override", () => {
+    expect(() => assertRole("设计师", ["设计师"], "开始 AI 初审")).not.toThrow();
+    expect(() => assertRole("管理员", ["设计师"], "开始 AI 初审")).toThrow("当前身份无权开始 AI 初审");
+    expect(() => assertRole("部门负责人", ["设计师"], "开始 AI 初审")).toThrow("当前身份无权开始 AI 初审");
     expect(() => assertRole("运营", ["设计师"], "开始 AI 初审")).toThrow("当前身份无权开始 AI 初审");
   });
 
@@ -68,23 +70,23 @@ describe("workflow guards", () => {
     expect(canDeleteTaskStatus("ai_reviewing")).toBe(true);
   });
 
-  it("maps legacy human-review statuses into the AI-only result model", () => {
-    expect(normalizeAiOnlyStatus("operation_review", 90)).toBe("approved");
-    expect(normalizeAiOnlyStatus("director_review", 76)).toBe("needs_revision");
-    expect(normalizeAiOnlyStatus("approved", 72)).toBe("needs_revision");
+  it("maps only the retired director status into the staged review model", () => {
+    expect(normalizeAiOnlyStatus("operation_review", 90)).toBe("operation_review");
+    expect(normalizeAiOnlyStatus("director_review", 76)).toBe("department_review");
+    expect(normalizeAiOnlyStatus("approved", 72)).toBe("approved");
   });
 
-  it("allows designers to delete their own tasks and admins to delete any task", () => {
+  it("allows designers to delete their own tasks without an administrator bypass", () => {
     expect(() => assertCanDeleteTask("设计师", { submitterId: "EMKE-Hale", submitterName: "Hale" }, "EMKE-Hale")).not.toThrow();
     expect(() => assertCanDeleteTask("设计师", { submitterId: "Other", submitterName: "Other" }, "EMKE-Hale")).toThrow("当前身份无权删除他人任务");
-    expect(() => assertCanDeleteTask("管理员", { submitterId: "Other", submitterName: "Other" }, "Admin")).not.toThrow();
+    expect(() => assertCanDeleteTask("管理员", { submitterId: "Other", submitterName: "Other" }, "Admin")).toThrow("当前身份无权删除任务");
   });
 
   it("uses the same ownership rule for every task mutation", () => {
     const task = { submitterId: "EMKE-Hale", submitterName: "Hale" };
     expect(() => assertTaskPermission("设计师", task, "EMKE-Hale", "编辑")).not.toThrow();
     expect(() => assertTaskPermission("设计师", task, "Other", "编辑")).toThrow("当前身份无权编辑他人任务");
-    expect(() => assertTaskPermission("管理员", task, "Admin", "编辑")).not.toThrow();
+    expect(() => assertTaskPermission("管理员", task, "Admin", "编辑")).toThrow("当前身份无权编辑任务");
   });
 
   it("limits designers to their own tasks while privileged readers see all", () => {
@@ -488,13 +490,13 @@ describe("front-end filters", () => {
 
     const commandCenter = dashboardCommandCenter(tasks, { currentUserId: "EMKE-Hale", currentUserName: "Hale" });
 
-    expect(commandCenter.primaryAction.map((task) => task.id)).toEqual(["task_frame", "task_failed", "task_mine_revision"]);
+    expect(commandCenter.primaryAction.map((task) => task.id)).toEqual(["task_frame", "task_mine_revision"]);
     expect(commandCenter.liveReview.map((task) => task.id)).toEqual(["task_reviewing"]);
     expect(commandCenter.revisionRisk.map((task) => task.id)).toEqual(["task_other_revision"]);
     expect(commandCenter.reference.map((task) => task.id)).toEqual(["task_approved", "task_archived"]);
     expect(commandCenter.metrics).toMatchObject({
       total: 7,
-      primaryAction: 3,
+      primaryAction: 2,
       liveReview: 1,
       revisionRisk: 1,
       approved: 1,
@@ -503,39 +505,42 @@ describe("front-end filters", () => {
     });
   });
 
-  it("puts every revision task into the operations primary queue without duplicate revision-watch rows", () => {
+  it("puts only operation-review tasks into the operations primary queue", () => {
     const tasks = [
-      { ...baseTask, id: "mine", submitterId: "EMKE-Hale" },
-      { ...baseTask, id: "other", submitterId: "Other" }
+      { ...baseTask, id: "mine", status: "needs_revision", submitterId: "EMKE-Hale" },
+      { ...baseTask, id: "other", status: "operation_review", submitterId: "Other" }
     ] as any[];
     const result = dashboardCommandCenter(tasks, { currentUserId: "Ops", currentUserName: "Ops" }, "运营");
-    expect(result.primaryAction.map((task) => task.id)).toEqual(["mine", "other"]);
+    expect(result.primaryAction.map((task) => task.id)).toEqual(["other"]);
     expect(result.revisionRisk).toEqual([]);
   });
 
   it("builds a review timeline that highlights the active workflow state", () => {
     expect(reviewTimeline("frame_selection").map((stage) => [stage.key, stage.state])).toEqual([
-      ["intake", "active"],
+      ["design_submission", "active"],
       ["ai_review", "idle"],
-      ["ai_decision", "idle"],
-      ["revision", "idle"],
-      ["approved", "idle"]
+      ["department_review", "idle"],
+      ["operation_review", "idle"],
+      ["final_review", "idle"],
+      ["archived", "idle"]
     ]);
 
     expect(reviewTimeline("ai_reviewing").map((stage) => [stage.key, stage.state])).toEqual([
-      ["intake", "complete"],
+      ["design_submission", "complete"],
       ["ai_review", "active"],
-      ["ai_decision", "idle"],
-      ["revision", "idle"],
-      ["approved", "idle"]
+      ["department_review", "idle"],
+      ["operation_review", "idle"],
+      ["final_review", "idle"],
+      ["archived", "idle"]
     ]);
 
     expect(reviewTimeline("needs_revision").map((stage) => [stage.key, stage.state])).toEqual([
-      ["intake", "complete"],
-      ["ai_review", "complete"],
-      ["ai_decision", "complete"],
-      ["revision", "active"],
-      ["approved", "idle"]
+      ["design_submission", "active"],
+      ["ai_review", "idle"],
+      ["department_review", "idle"],
+      ["operation_review", "idle"],
+      ["final_review", "idle"],
+      ["archived", "idle"]
     ]);
   });
 
@@ -558,26 +563,26 @@ describe("front-end filters", () => {
     });
   });
 
-  it("resolves operations navigation away from task creation and Frame selection before render", () => {
-    expect(normalizeStoredReviewNavigation({ view: "new", activeTaskId: null }, "运营")).toEqual({
+  it.each(["部门负责人", "运营", "管理员"] as const)("resolves %s navigation away from task creation and Frame selection before render", (role) => {
+    expect(normalizeStoredReviewNavigation({ view: "new", activeTaskId: null }, role)).toEqual({
       view: "dashboard",
       activeTaskId: null
     });
-    expect(normalizeStoredReviewNavigation({ view: "frames", activeTaskId: "task_123" }, "运营")).toEqual({
+    expect(normalizeStoredReviewNavigation({ view: "frames", activeTaskId: "task_123" }, role)).toEqual({
       view: "dashboard",
       activeTaskId: null
     });
-    expect(normalizeStoredReviewNavigation({ view: "detail", activeTaskId: "task_123" }, "运营")).toEqual({
+    expect(normalizeStoredReviewNavigation({ view: "detail", activeTaskId: "task_123" }, role)).toEqual({
       view: "detail",
       activeTaskId: "task_123"
     });
-    expect(normalizeStoredReviewNavigation({ view: "vis" }, "运营")).toEqual({ view: "vis", activeTaskId: null });
-    expect(normalizeStoredReviewNavigation({ view: "settings" }, "运营")).toEqual({ view: "settings", activeTaskId: null });
+    expect(normalizeStoredReviewNavigation({ view: "vis" }, role)).toEqual({ view: "vis", activeTaskId: null });
+    expect(normalizeStoredReviewNavigation({ view: "settings" }, role)).toEqual({ view: "settings", activeTaskId: null });
   });
 
-  it.each(["设计师", "管理员"] as const)("preserves task creation and Frame navigation for %s", (role) => {
-    expect(normalizeStoredReviewNavigation({ view: "new" }, role)).toEqual({ view: "new", activeTaskId: null });
-    expect(normalizeStoredReviewNavigation({ view: "frames", activeTaskId: "task_123" }, role)).toEqual({
+  it("preserves task creation and Frame navigation for designers", () => {
+    expect(normalizeStoredReviewNavigation({ view: "new" }, "设计师")).toEqual({ view: "new", activeTaskId: null });
+    expect(normalizeStoredReviewNavigation({ view: "frames", activeTaskId: "task_123" }, "设计师")).toEqual({
       view: "frames",
       activeTaskId: "task_123"
     });
@@ -692,16 +697,16 @@ describe("front-end filters", () => {
 });
 
 describe("operations UI contracts", () => {
-  it("offers operations between designer and administrator at login", () => {
-    expect(mainSource).toMatch(/<option value="设计师">[\s\S]*<option value="运营">[\s\S]*<option value="管理员">/);
+  it("offers all four roles in workflow order at login", () => {
+    expect(mainSource).toMatch(/<option value="设计师">[\s\S]*<option value="部门负责人">[\s\S]*<option value="运营">[\s\S]*<option value="管理员">/);
   });
 
-  it("hides task creation from operations", () => {
-    expect(mainSource).toMatch(/session\.role !== "运营" && \([\s\S]*?New review task[\s\S]*?\)}/);
+  it("shows task creation only to designers", () => {
+    expect(mainSource).toMatch(/session\.role === "设计师" && \([\s\S]*?New review task[\s\S]*?\)}/);
   });
 
-  it("never grants task management to operations through an owner name match", () => {
-    expect(mainSource).toContain('const canManageTask = session.role === "管理员" || (session.role === "设计师" && ownsTask);');
+  it("never grants task management to non-designers through an owner name match", () => {
+    expect(mainSource).toContain('const canManageTask = session.role === "设计师" && ownsTask;');
     expect(mainSource).toMatch(/const canDelete = canManageTask && \[/);
   });
 

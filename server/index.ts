@@ -8,6 +8,7 @@ import { loadBrandStandardAsync, parseMarkdownSections, saveUploadedBrandStandar
 import { getAiProviderConfig, getAiProviderConfigAsync, getDefaultAiModel, getDefaultAiModelAsync, runAiReview, saveAiProviderConfigAsync, toReviewIssue } from "./services/aiReview.js";
 import { ContentType, ReviewFrame, ReviewIssue, ReviewJob, ReviewTask, Role } from "./types.js";
 import { decodeHeaderValue } from "../src/shared/headerEncoding.js";
+import { isClientRole } from "../src/shared/reviewContracts.js";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getAiDecisionStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
 
 dotenv.config();
@@ -58,13 +59,6 @@ function expectedAccessCode(role: Role) {
   return process.env.VERCEL === "1" ? undefined : accessCode;
 }
 
-type LoginRole = "设计师" | "运营" | "管理员";
-const loginRoles: LoginRole[] = ["设计师", "运营", "管理员"];
-
-function isLoginRole(value: unknown): value is LoginRole {
-  return loginRoles.some((role) => role === value);
-}
-
 async function requireAccess(req: express.Request, res: express.Response, next: express.NextFunction) {
   if (req.path === "/api/access" || req.path === "/api/health") return next();
   const token = bearerToken(req);
@@ -90,7 +84,7 @@ app.use(requireAccess);
 
 app.post("/api/access", async (req, res) => {
   const requestedRole = req.body?.role;
-  const role = isLoginRole(requestedRole) ? requestedRole : undefined;
+  const role = isClientRole(requestedRole) ? requestedRole : undefined;
   const name = String(req.body?.name ?? "").trim();
   const expectedCode = role ? expectedAccessCode(role) : undefined;
   if (!role || !name || !expectedCode || req.body?.accessCode !== expectedCode) {
@@ -543,27 +537,12 @@ app.post("/api/reviews/:id/operation-review", async (req, res) => {
 });
 
 app.post("/api/reviews/:id/director-decision", (req, res) => {
-  res.status(410).json({ error: "设计总监终审流程已取消，任务现在由 AI 审核直接给出结论" });
+  res.status(410).json({ error: "设计总监角色已由部门负责人替代，请使用分阶段审核流程" });
 });
 
 app.post("/api/reviews/:id/admin-approve", async (req, res) => {
-  const currentActor = actor(req);
   try {
-    assertRole(currentActor.actorRole, [], "通过归档任务");
-    const reason = String(req.body?.reason ?? "").trim();
-    if (!reason) throw new Error("请输入管理员通过原因");
-    const saved = await mutateDb((db) => {
-      const task = db.tasks.find((item) => item.id === req.params.id);
-      if (!task) throw new Error("任务不存在");
-      assertTransition(normalizeAiOnlyStatus(task.status, task.aiTotalScore), ["needs_revision", "ai_review_failed"], "管理员通过归档");
-      task.status = "approved";
-      task.finalDecision = "通过";
-      task.finalReason = reason;
-      task.updatedAt = now();
-      db.logs.unshift({ id: uid("log"), taskId: task.id, ...currentActor, action: `管理员通过归档：${reason}`, createdAt: now() });
-      return task;
-    });
-    res.json(saved);
+    assertRole(actor(req).actorRole, [], "通过归档任务");
   } catch (error) {
     res.status(errorStatus(error)).json({ error: errorMessage(error) });
   }
@@ -636,6 +615,7 @@ app.post("/api/reviews/:id/resubmit", async (req, res) => {
 app.post("/api/reviews/:id/run-ai-review", async (req, res) => {
   const requestActor = actor(req);
   try {
+    assertRole(requestActor.actorRole, ["设计师"], "运行 AI 初审");
     const task = await getTask(req.params.id);
     assertTaskActorPermission(req, task, "审核");
     const claim = await claimAiReviewJob(task.id);

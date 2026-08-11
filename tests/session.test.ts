@@ -41,8 +41,17 @@ describe("stored session", () => {
     })).toMatchObject({ role: "运营", name: "Ops", userId: "Ops" });
   });
 
+  it("accepts a department session", () => {
+    expect(normalizeStoredSession({
+      token: "department-token",
+      role: "部门负责人",
+      name: "Department Lead",
+      userId: "Department Lead"
+    })).toMatchObject({ role: "部门负责人", name: "Department Lead", userId: "Department Lead" });
+  });
+
   it("rejects malformed stored sessions instead of crashing app startup", () => {
-    expect(normalizeStoredSession({ role: "设计总监", name: "Legacy" })).toBeNull();
+    expect(normalizeStoredSession({ token: "legacy-token", role: "设计总监", name: "Legacy" })).toBeNull();
     expect(normalizeStoredSession("broken")).toBeNull();
   });
 
@@ -53,5 +62,9 @@ describe("stored session", () => {
 
   it("uses the standard access code when operations is selected", () => {
     expect(accessCodeForRoleSelection("运营", "emke.de")).toBe("emke.de");
+  });
+
+  it("uses the standard access code when department is selected", () => {
+    expect(accessCodeForRoleSelection("部门负责人", "emke.de")).toBe("emke.de");
   });
 });

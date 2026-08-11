@@ -1,3 +1,4 @@
+import type { LegacyReviewStatus } from "../../src/shared/reviewContracts.js";
 import { ReviewStatus, Role } from "../types.js";
 
 export function assertTransition(current: ReviewStatus, allowed: ReviewStatus[], action: string) {
@@ -7,7 +8,6 @@ export function assertTransition(current: ReviewStatus, allowed: ReviewStatus[],
 }
 
 export function assertRole(current: Role, allowed: Role[], action: string) {
-  if (current === "管理员") return;
   if (!allowed.includes(current)) {
     throw new Error(`当前身份无权${action}`);
   }
@@ -23,14 +23,8 @@ export function getAiDecisionStatus(totalScore: number, vetoIssues: unknown[]) {
   return totalScore >= 85 && vetoIssues.length === 0 ? "approved" : "needs_revision";
 }
 
-export function normalizeAiOnlyStatus(status: ReviewStatus, score?: number): ReviewStatus {
-  if (status === "operation_review" || status === "director_review") {
-    return typeof score === "number" && score >= 85 ? "approved" : "needs_revision";
-  }
-  if (status === "approved" && typeof score === "number" && score < 85) {
-    return "needs_revision";
-  }
-  return status;
+export function normalizeAiOnlyStatus(status: ReviewStatus | LegacyReviewStatus, _score?: number): ReviewStatus {
+  return status === "director_review" ? "department_review" : status;
 }
 
 export function canWithdrawTaskStatus(status: ReviewStatus) {
@@ -50,7 +44,7 @@ export function canViewTask(
   task: { submitterId?: string; submitterName?: string },
   actorIdentity: string
 ) {
-  if (currentRole === "运营" || currentRole === "管理员") return true;
+  if (currentRole === "部门负责人" || currentRole === "运营" || currentRole === "管理员") return true;
   if (currentRole !== "设计师") return false;
   const actor = normalizeActor(actorIdentity);
   const submitterId = normalizeActor(task.submitterId);
@@ -69,7 +63,6 @@ export function assertTaskViewPermission(
 }
 
 export function assertTaskPermission(currentRole: Role, task: { submitterId?: string; submitterName?: string }, actorIdentity: string, action: string) {
-  if (currentRole === "管理员") return;
   if (currentRole !== "设计师") throw new Error(`当前身份无权${action}任务`);
   const actor = normalizeActor(actorIdentity);
   const ownerIds = [task.submitterId, task.submitterName].map(normalizeActor).filter(Boolean);

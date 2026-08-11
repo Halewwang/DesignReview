@@ -17,7 +17,7 @@ const adminHeaders = {
   "x-actor-role": encodeURIComponent("管理员")
 };
 
-async function issueSession(role: "设计师" | "运营" | "管理员", name: string) {
+async function issueSession(role: "设计师" | "部门负责人" | "运营" | "管理员", name: string) {
   const response = await request(app)
     .post("/api/access")
     .send({ accessCode: "emke.de", role, name });
@@ -157,6 +157,19 @@ describe("API validation and health", () => {
     expect(response.status).toBe(200);
     expect(response.body.session).toMatchObject({ role: "运营", name: "Ops", userId: "Ops" });
     expect(response.body.session.token).toEqual(expect.any(String));
+  });
+
+  it("issues a department session with the standard access code and rejects unknown roles", async () => {
+    const department = await request(app)
+      .post("/api/access")
+      .send({ accessCode: "emke.de", role: "部门负责人", name: "Department Lead" });
+    const unknown = await request(app)
+      .post("/api/access")
+      .send({ accessCode: "emke.de", role: "设计总监", name: "Legacy Director" });
+
+    expect(department.status).toBe(200);
+    expect(department.body.session).toMatchObject({ role: "部门负责人", name: "Department Lead", userId: "Department Lead" });
+    expect(unknown.status).toBe(401);
   });
 
   it("limits task reads by the authenticated session role and identity", async () => {
@@ -806,10 +819,10 @@ describe("API validation and health", () => {
       .send({});
 
     expect(directorResponse.status).toBe(410);
-    expect(directorResponse.body.error).toContain("AI 审核直接给出结论");
+    expect(directorResponse.body.error).toContain("部门负责人");
   });
 
-  it("lets admins approve only reviewable failures with a recorded reason", async () => {
+  it("rejects administrator business approval without changing the task", async () => {
     await mutateDb((db) => {
       db.tasks.push({
         id: "task_admin_approve",
@@ -833,10 +846,6 @@ describe("API validation and health", () => {
       .post("/api/reviews/task_admin_approve/admin-approve")
       .set(designerHeaders)
       .send({ reason: "人工复核确认可发布" });
-    const missingReasonResponse = await request(app)
-      .post("/api/reviews/task_admin_approve/admin-approve")
-      .set(adminHeaders)
-      .send({});
     const adminResponse = await request(app)
       .post("/api/reviews/task_admin_approve/admin-approve")
       .set(adminHeaders)
@@ -844,18 +853,14 @@ describe("API validation and health", () => {
 
     expect(designerResponse.status).toBe(403);
     expect(designerResponse.body.error).toContain("无权通过归档");
-    expect(missingReasonResponse.status).toBe(400);
-    expect(adminResponse.status).toBe(200);
-    expect(adminResponse.body).toMatchObject({ id: "task_admin_approve", status: "approved", finalReason: "人工复核确认可发布" });
+    expect(adminResponse.status).toBe(403);
+    expect(adminResponse.body.error).toContain("无权通过归档");
 
     const db = await readDb();
-    expect(db.tasks.find((task) => task.id === "task_admin_approve")?.status).toBe("approved");
-    expect(db.logs[0]).toMatchObject({
-      taskId: "task_admin_approve",
-      actorName: "Admin",
-      actorRole: "管理员",
-      action: "管理员通过归档：人工复核确认可发布"
-    });
+    const task = db.tasks.find((item) => item.id === "task_admin_approve");
+    expect(task).toMatchObject({ status: "needs_revision" });
+    expect(task).not.toHaveProperty("finalReason");
+    expect(db.logs).toEqual([]);
   });
 
   it("soft-deletes owned tasks while preserving their audit history", async () => {
@@ -902,10 +907,10 @@ describe("API validation and health", () => {
     expect(ownResponse.status).toBe(200);
     expect(otherResponse.status).toBe(403);
     expect(otherResponse.body.error).toContain("无权删除他人任务");
-    expect(adminResponse.status).toBe(200);
+    expect(adminResponse.status).toBe(403);
     const db = await readDb();
     expect(db.tasks.find((task) => task.id === "task_own_delete")?.status).toBe("voided");
-    expect(db.tasks.find((task) => task.id === "task_other_delete")?.status).toBe("voided");
+    expect(db.tasks.find((task) => task.id === "task_other_delete")?.status).toBe("needs_revision");
     expect(db.logs.some((item) => item.id === "log_own_delete")).toBe(true);
   });
 

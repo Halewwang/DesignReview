@@ -9,6 +9,7 @@ const settingsComponentSource = mainSource.slice(mainSource.indexOf("function Se
 describe("operations review UI behavior", () => {
   it.each([
     ["运营", { canMutateVis: false, canMutateSettings: false }],
+    ["部门负责人", { canMutateVis: false, canMutateSettings: false }],
     ["设计师", { canMutateVis: false, canMutateSettings: false }],
     ["管理员", { canMutateVis: true, canMutateSettings: true }]
   ] as const)("defines executable VIS and Settings mutation permissions for %s", (role, expected) => {
@@ -36,11 +37,11 @@ describe("operations review UI behavior", () => {
     expect(settingsComponentSource).toMatch(/if \(!permissions\.canMutateSettings\) {[\s\S]*?Only admins can edit system settings[\s\S]*?return \([\s\S]*?ai-config-form/);
   });
 
-  it("does not run an active AI review job when operations opens the task", async () => {
+  it.each(["部门负责人", "运营", "管理员"] as const)("does not run an active AI review job when %s opens the task", async (role) => {
     const requests: string[] = [];
 
     const started = await runAiReviewJobIfAllowed({
-      role: "运营",
+      role,
       aiReviewing: true,
       job: { status: "queued" },
       run: async () => { requests.push("/run-ai-review"); }
@@ -50,11 +51,11 @@ describe("operations review UI behavior", () => {
     expect(requests).toEqual([]);
   });
 
-  it.each(["设计师", "管理员"] as const)("preserves automatic AI job execution for %s", async (role) => {
+  it("preserves automatic AI job execution for designers", async () => {
     const requests: string[] = [];
 
     const started = await runAiReviewJobIfAllowed({
-      role,
+      role: "设计师",
       aiReviewing: true,
       job: { status: "queued" },
       run: async () => { requests.push("/run-ai-review"); }

@@ -282,13 +282,14 @@ describe("approved UI refresh contracts", () => {
     expect(resolveCssValue(stylesSource, summaryPill["min-height"], 1440)).toBe("32px");
   });
 
-  it("gives an administrator in needs revision exactly one primary decision", () => {
+  it("keeps administrator detail access read-only without a business decision", () => {
     const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function ReviewFlowRail"));
     const primaryAction = detail.slice(detail.indexOf("const primaryAction"), detail.indexOf("const secondaryAction"));
 
-    expect(primaryAction).toMatch(/const primaryAction = canAdminApprove \? <button className="primary admin-approve-action"/);
-    expect(primaryAction).toContain(": recoveryAction;");
-    expect((primaryAction.match(/className="primary/g) ?? [])).toHaveLength(1);
+    expect(detail).toContain('const canManageTask = session.role === "设计师" && ownsTask;');
+    expect(detail).not.toContain("canAdminApprove");
+    expect(detail).not.toContain("admin-approve-action");
+    expect(primaryAction).toContain("const primaryAction = recoveryAction;");
     expect(detail).toContain('secondaryAction={secondaryAction}');
   });
 

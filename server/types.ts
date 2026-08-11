@@ -1,20 +1,8 @@
-export type Role = "设计师" | "运营" | "设计总监" | "管理员";
+import type { ClientRole, ReviewStatus as SharedReviewStatus } from "../src/shared/reviewContracts.js";
+
+export type Role = ClientRole;
+export type ReviewStatus = SharedReviewStatus;
 export type ContentType = "电商页面" | "Amazon A+ 页面" | "官网 Banner";
-export type ReviewStatus =
-  | "draft"
-  | "figma_reading"
-  | "frame_selection"
-  | "ai_reviewing"
-  | "operation_review"
-  | "director_review"
-  | "needs_revision"
-  | "resubmitted"
-  | "approved"
-  | "archived"
-  | "withdrawn"
-  | "voided"
-  | "figma_read_failed"
-  | "ai_review_failed";
 
 export type ReviewTask = {
   id: string;
@@ -151,7 +139,7 @@ export type AuditLog = {
 export type ReviewSession = {
   id: string;
   tokenHash: string;
-  role: "设计师" | "运营" | "管理员";
+  role: Role;
   name: string;
   userId: string;
   createdAt: string;

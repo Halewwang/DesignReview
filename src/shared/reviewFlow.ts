@@ -1,18 +1,6 @@
-import type { ClientRole } from "./session";
+import type { ClientRole, ReviewStatus } from "./reviewContracts.js";
 
-export type ReviewFlowStatus =
-  | "draft"
-  | "figma_reading"
-  | "frame_selection"
-  | "ai_reviewing"
-  | "needs_revision"
-  | "resubmitted"
-  | "approved"
-  | "archived"
-  | "withdrawn"
-  | "voided"
-  | "figma_read_failed"
-  | "ai_review_failed";
+export type ReviewFlowStatus = ReviewStatus;
 
 export type ReviewFlowTask = {
   status?: string;
@@ -26,7 +14,7 @@ export type ReviewFlowUser = {
   currentUserName?: string;
 };
 
-export type ReviewTimelineStageKey = "intake" | "ai_review" | "ai_decision" | "revision" | "approved";
+export type ReviewTimelineStageKey = "design_submission" | "ai_review" | "department_review" | "operation_review" | "final_review" | "archived";
 export type ReviewTimelineStageState = "complete" | "active" | "idle" | "blocked";
 
 export type ReviewTimelineStage = {
@@ -58,7 +46,7 @@ export type OperationReviewDraft = {
 const issueSeverityRank: Record<string, number> = { 严重: 0, 中等: 1, 轻微: 2, 建议: 3 };
 
 const actionStatuses = new Set(["draft", "frame_selection", "figma_read_failed", "ai_review_failed"]);
-const liveReviewStatuses = new Set(["figma_reading", "ai_reviewing", "resubmitted"]);
+const liveReviewStatuses = new Set(["figma_reading", "ai_reviewing", "resubmitted", "department_review", "operation_review", "final_review"]);
 const referenceStatuses = new Set(["approved", "archived", "withdrawn", "voided"]);
 const reviewViews = new Set<ReviewAppView>(["dashboard", "new", "frames", "detail", "vis", "settings"]);
 
@@ -71,15 +59,17 @@ export function dashboardCommandCenter<T extends ReviewFlowTask>(
   currentUser: ReviewFlowUser,
   role: ClientRole = "设计师"
 ) {
-  const needsRevision = tasks.filter((task) => task.status === "needs_revision");
-  const privileged = role === "运营" || role === "管理员";
   const primaryAction = tasks.filter((task) => {
-    if (task.status === "needs_revision") return privileged || isCurrentUserTask(task, currentUser);
-    if (role === "运营") return false;
-    return actionStatuses.has(task.status ?? "");
+    if (role === "部门负责人") return task.status === "department_review";
+    if (role === "运营") return task.status === "operation_review";
+    if (role === "管理员") return false;
+    if (!isCurrentUserTask(task, currentUser)) return false;
+    return task.status === "needs_revision" || actionStatuses.has(task.status ?? "");
   });
   const liveReview = tasks.filter((task) => liveReviewStatuses.has(task.status ?? ""));
-  const revisionRisk = privileged ? [] : needsRevision.filter((task) => !isCurrentUserTask(task, currentUser));
+  const revisionRisk = role === "设计师"
+    ? tasks.filter((task) => task.status === "needs_revision" && !isCurrentUserTask(task, currentUser))
+    : [];
   const reference = tasks.filter((task) => referenceStatuses.has(task.status ?? ""));
   const scoredTasks = tasks.filter((task) => typeof task.aiTotalScore === "number");
   const averageScore = Math.round(scoredTasks.reduce((sum, task) => sum + Number(task.aiTotalScore), 0) / Math.max(1, scoredTasks.length));
@@ -122,7 +112,7 @@ export function normalizeStoredReviewNavigation(value: unknown, role?: ClientRol
   const input = value && typeof value === "object" ? value as Partial<ReviewNavigationState> : {};
   const view = reviewViews.has(input.view as ReviewAppView) ? input.view as ReviewAppView : "dashboard";
   const activeTaskId = typeof input.activeTaskId === "string" && input.activeTaskId.trim() ? input.activeTaskId.trim() : null;
-  if (role === "运营" && (view === "new" || view === "frames")) return { view: "dashboard", activeTaskId: null };
+  if (role && role !== "设计师" && (view === "new" || view === "frames")) return { view: "dashboard", activeTaskId: null };
   if ((view === "detail" || view === "frames") && !activeTaskId) return { view: "dashboard", activeTaskId: null };
   return {
     view,
@@ -222,7 +212,7 @@ export async function runAiReviewJobIfAllowed({
   run: () => Promise<void>;
   now?: number;
 }) {
-  if (role === "运营" || !aiReviewing || !job) return false;
+  if (role !== "设计师" || !aiReviewing || !job) return false;
   const leaseExpired = job.status === "running" && (!job.leaseExpiresAt || Date.parse(job.leaseExpiresAt) <= now);
   if (job.status !== "queued" && !leaseExpired) return false;
   await run();
@@ -267,20 +257,21 @@ export async function submitOperationReviewDraft({
   }
 }
 
-const timelineKeys: ReviewTimelineStageKey[] = ["intake", "ai_review", "ai_decision", "revision", "approved"];
+const timelineKeys: ReviewTimelineStageKey[] = ["design_submission", "ai_review", "department_review", "operation_review", "final_review", "archived"];
 
 function timelineActiveIndex(status: string) {
-  if (["draft", "frame_selection", "figma_reading", "figma_read_failed"].includes(status)) return 0;
-  if (["ai_reviewing", "resubmitted"].includes(status)) return 1;
-  if (status === "ai_review_failed") return 2;
-  if (status === "needs_revision") return 3;
-  if (["approved", "archived", "withdrawn", "voided"].includes(status)) return 4;
+  if (["draft", "frame_selection", "figma_reading", "figma_read_failed", "needs_revision"].includes(status)) return 0;
+  if (["ai_reviewing", "resubmitted", "ai_review_failed"].includes(status)) return 1;
+  if (status === "department_review") return 2;
+  if (status === "operation_review") return 3;
+  if (status === "final_review") return 4;
+  if (["approved", "archived", "withdrawn", "voided"].includes(status)) return 5;
   return 0;
 }
 
 function timelineStageState(status: string, activeIndex: number, index: number): ReviewTimelineStageState {
   if (status === "figma_read_failed" && index === 0) return "blocked";
-  if (status === "ai_review_failed" && index === 2) return "blocked";
+  if (status === "ai_review_failed" && index === 1) return "blocked";
   if (index < activeIndex) return "complete";
   if (index === activeIndex) return "active";
   return "idle";

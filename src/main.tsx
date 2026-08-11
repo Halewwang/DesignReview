@@ -1,7 +1,6 @@
 import React, { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import ArrowLeft from "lucide-react/dist/esm/icons/arrow-left.mjs";
-import CheckCircle2 from "lucide-react/dist/esm/icons/check-circle-2.mjs";
 import ChevronDown from "lucide-react/dist/esm/icons/chevron-down.mjs";
 import ChevronRight from "lucide-react/dist/esm/icons/chevron-right.mjs";
 import ImageIcon from "lucide-react/dist/esm/icons/image.mjs";
@@ -24,7 +23,7 @@ import "./styles.css";
 import { formatDeductionItem } from "./shared/aiDisplay";
 import { encodeHeaderValue } from "./shared/headerEncoding";
 import { defaultTaskFilters, filterIssues, filterTasks, IssueFilters, TaskFilters } from "./shared/filters";
-import { dashboardCommandCenter, locateReviewIssue, normalizeStoredReviewNavigation, reviewTimeline, reviewUiPermissions, runAiReviewJobIfAllowed, selectReviewRoundData, sortIssuesByPriority, submitOperationReviewDraft, type ReviewAppView, type ReviewTimelineStageState } from "./shared/reviewFlow";
+import { dashboardCommandCenter, locateReviewIssue, normalizeStoredReviewNavigation, reviewTimeline, reviewUiPermissions, runAiReviewJobIfAllowed, selectReviewRoundData, sortIssuesByPriority, submitOperationReviewDraft, type ReviewAppView, type ReviewTimelineStageKey, type ReviewTimelineStageState } from "./shared/reviewFlow";
 import { scoreTone } from "./shared/scoreDisplay";
 import { detectPreferredLanguage, hasHanText, languageLabel, localizeDynamicText, type Language } from "./shared/i18n";
 import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
@@ -33,22 +32,9 @@ import { applyTheme, persistTheme, readStoredTheme, type Theme } from "./shared/
 import { partitionImageFiles, validateImageFiles } from "./shared/uploads";
 import { buildVisOutline, countVisOutlineNodes, filterVisOutline, findVisOutlineNode, hasVisOutlineNodes, resolveVisExpandedChapterKeys, type VisDisplaySection } from "./shared/visDisplay";
 import { clearUploadDraftState, validateFigmaReviewUrl } from "./shared/newTaskForm";
+import type { ClientRole as Role, ReviewStatus } from "./shared/reviewContracts";
 
-type Role = "设计师" | "运营" | "管理员";
 type ContentType = "电商页面" | "Amazon A+ 页面" | "官网 Banner";
-type ReviewStatus =
-  | "draft"
-  | "figma_reading"
-  | "frame_selection"
-  | "ai_reviewing"
-  | "needs_revision"
-  | "resubmitted"
-  | "approved"
-  | "archived"
-  | "withdrawn"
-  | "voided"
-  | "figma_read_failed"
-  | "ai_review_failed";
 
 type Session = StoredSession;
 type Task = {
@@ -147,6 +133,20 @@ const aiRubric = [
 const defaultAccessCode = "emke.de";
 const languageStorageKey = "emke-language";
 const navigationStorageKey = "emke-navigation:v1";
+const reviewFlowStageLabels: Record<ReviewTimelineStageKey, string> = {
+  design_submission: "Design submission",
+  ai_review: "AI analysis",
+  department_review: "Department review",
+  operation_review: "Operations review",
+  final_review: "Final review",
+  archived: "Archived"
+};
+const reviewFlowStateLabels: Record<ReviewTimelineStageState, string> = {
+  complete: "Complete",
+  active: "Current",
+  idle: "Pending",
+  blocked: "Blocked"
+};
 
 const uiCopy: Record<Language, Record<string, string>> = {
   zh: {
@@ -288,11 +288,6 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Delete": "删除",
     "Decision summary": "审核结论",
     "Workflow actions": "流程操作",
-    "Admin approve": "通过",
-    "Confirm approving this review task as an admin? It will be marked as approved archive.": "确认以管理员身份通过并归档当前项目？",
-    "Admin approval reason": "管理员通过原因",
-    "Enter the human review reason for overriding the AI result": "请输入人工复核后覆盖 AI 结论的原因",
-    "Admin approve failed": "管理员通过失败",
     "No workflow action needed": "当前无需流程操作",
     "Evidence and issues": "证据与问题",
     "Enter an operations supplemental review": "请输入运营补充评价",
@@ -304,11 +299,12 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Supplemental review": "补充评价",
     "Submit supplemental review": "提交补充评价",
     "Supporting history": "辅助记录",
-    "Intake": "提交/选图",
+    "Design submission": "设计提交",
     "AI analysis": "AI 分析",
-    "AI decision": "AI 结论",
-    "Revision loop": "返修闭环",
-    "Approved archive": "通过归档",
+    "Department review": "部门审核",
+    "Operations review": "运营审核",
+    "Final review": "终审",
+    "Archived": "已归档",
     "Current": "当前",
     "Complete": "完成",
     "Pending": "待定",
@@ -651,7 +647,7 @@ function AccessScreen({ theme, onThemeChange, onEnter }: { theme: Theme; onTheme
           <input type="password" value={accessCode} onChange={(event) => setAccessCode(event.target.value)} placeholder={role === "管理员" ? t("Use the dedicated administrator code configured by the server") : defaultAccessCode} required />
           {role === "管理员" && <small className="meta">{t("Use the dedicated administrator code configured by the server")}</small>}
         </label>
-        <label>{t("Current role")}<select value={role} onChange={(event) => { const nextRole = event.target.value as Role; setRole(nextRole); setAccessCode(accessCodeForRoleSelection(nextRole, defaultAccessCode)); setError(""); }}><option value="设计师">{label("设计师")}</option><option value="运营">{label("运营")}</option><option value="管理员">{label("管理员")}</option></select></label>
+        <label>{t("Current role")}<select value={role} onChange={(event) => { const nextRole = event.target.value as Role; setRole(nextRole); setAccessCode(accessCodeForRoleSelection(nextRole, defaultAccessCode)); setError(""); }}><option value="设计师">{label("设计师")}</option><option value="部门负责人">{label("部门负责人")}</option><option value="运营">{label("运营")}</option><option value="管理员">{label("管理员")}</option></select></label>
         <label>{t("Name")}<input value={name} onChange={(event) => setName(event.target.value)} placeholder={t("Used in activity logs")} required /></label>
         {error && <div className="error">{error}</div>}
         <button className="primary access-submit" type="submit">{t("Enter workspace")} <ChevronRight size={16} /></button>
@@ -714,7 +710,7 @@ function Dashboard({ session, onNew, onOpen }: { session: Session; onNew: () => 
           <h1>Hi,{session.name}</h1>
           <p>{t("Track review queues, AI pre-review results, revision risks, and VIS sources.")}</p>
         </div>
-        {session.role !== "运营" && (
+        {session.role === "设计师" && (
           <button className="hero-button primary" type="button" onClick={onNew}>
             <UploadCloud size={16} />
             {t("New review task")}
@@ -1266,7 +1262,6 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   const [activeIssueId, setActiveIssueId] = useState("");
   const [error, setError] = useState("");
   const [resubmitBusy, setResubmitBusy] = useState(false);
-  const [adminApproveBusy, setAdminApproveBusy] = useState(false);
   const [operationDraft, setOperationDraft] = useState({ focus: "", comment: "" });
   const [operationBusy, setOperationBusy] = useState(false);
   const uploadResubmitInputRef = useRef<HTMLInputElement>(null);
@@ -1423,21 +1418,6 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
     }
   }
 
-  async function adminApproveTask() {
-    const reason = window.prompt(t("Enter the human review reason for overriding the AI result"));
-    if (!reason?.trim()) return;
-    setError("");
-    setAdminApproveBusy(true);
-    try {
-      await api(`/api/reviews/${taskId}/admin-approve`, session, { method: "POST", body: { reason: reason.trim() } });
-      reload();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("Admin approve failed"));
-    } finally {
-      setAdminApproveBusy(false);
-    }
-  }
-
   async function deleteTask() {
     if (!window.confirm(t("Confirm voiding this review task? Its Frames, results, issues, and activity history will be retained."))) return;
     setError("");
@@ -1452,10 +1432,9 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   if (!detailData) return <main className="workspace"><div className="panel">{loadError || t("Loading review details...")}</div></main>;
   const currentUserKeys = [session.userId, session.name].map((value) => String(value ?? "").trim().toLowerCase()).filter(Boolean);
   const ownsTask = [detailData.task.submitterId, detailData.task.submitterName].map((value) => String(value ?? "").trim().toLowerCase()).some((value) => currentUserKeys.includes(value));
-  const canManageTask = session.role === "管理员" || (session.role === "设计师" && ownsTask);
+  const canManageTask = session.role === "设计师" && ownsTask;
   const canWithdraw = canManageTask && ["frame_selection", "needs_revision", "resubmitted", "figma_read_failed", "ai_review_failed"].includes(detailData.task.status);
   const canDelete = canManageTask && ["draft", "figma_reading", "frame_selection", "ai_reviewing", "needs_revision", "resubmitted", "approved", "archived", "withdrawn", "figma_read_failed", "ai_review_failed"].includes(detailData.task.status);
-  const canAdminApprove = session.role === "管理员" && ["needs_revision", "ai_review_failed"].includes(detailData.task.status);
   const renderRecoveryAction = (className: "primary" | "workflow-overflow-action") => {
     if (!canManageTask) return null;
     if (detailData.task.status === "needs_revision" && detailData.task.source === "upload") return (
@@ -1470,11 +1449,11 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
     return null;
   };
   const recoveryAction = renderRecoveryAction("primary");
-  const primaryAction = canAdminApprove ? <button className="primary admin-approve-action" type="button" onClick={adminApproveTask} disabled={adminApproveBusy}><CheckCircle2 size={15} /> {adminApproveBusy ? t("Submitting...") : t("Admin approve")}</button> : recoveryAction;
-  const secondaryAction = canAdminApprove ? renderRecoveryAction("workflow-overflow-action") : null;
+  const primaryAction = recoveryAction;
+  const secondaryAction = null;
 
   return (
-    <main className="workspace detail" aria-busy={aiReviewing || resubmitBusy || adminApproveBusy || operationBusy}>
+    <main className="workspace detail" aria-busy={aiReviewing || resubmitBusy || operationBusy}>
       <section className="detail-head">
         <div className="detail-title-block">
           {editingMeta ? (
@@ -1672,27 +1651,14 @@ function DecisionStrip({
 
 function ReviewFlowRail({ status }: { status: ReviewStatus }) {
   const { t } = useI18n();
-  const stageLabels: Record<string, string> = {
-    intake: "Intake",
-    ai_review: "AI analysis",
-    ai_decision: "AI decision",
-    revision: "Revision loop",
-    approved: "Approved archive"
-  };
-  const stateLabels: Record<ReviewTimelineStageState, string> = {
-    complete: "Complete",
-    active: "Current",
-    idle: "Pending",
-    blocked: "Blocked"
-  };
 
   return (
     <nav className="review-flow-rail" aria-label={t("Primary workflow")}>
       {reviewTimeline(status).map((stage, index) => (
         <div className={`review-flow-step ${stage.state}`} key={stage.key}>
           <span>{index + 1}</span>
-          <strong>{t(stageLabels[stage.key])}</strong>
-          <em>{t(stateLabels[stage.state])}</em>
+          <strong>{t(reviewFlowStageLabels[stage.key])}</strong>
+          <em>{t(reviewFlowStateLabels[stage.state])}</em>
         </div>
       ))}
     </nav>
