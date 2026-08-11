@@ -2,6 +2,39 @@
 
 内部设计审核系统。设计师上传图片或导入 Figma Frame 后，项目依次经过 AI 初审、部门审核、运营审核和终审；终审通过后归档。上传图片是默认主路径，Figma 链接导入作为高级可选路径。AI 结果保留为审核证据，不再直接代替人工终审结论。
 
+## Roles and workflow
+
+内部账号固定为四类角色：
+
+- **设计师**：建立并提交本人项目、处理设计返修、查看历史版本，并在终审阶段复制分享资料给终审人员。
+- **部门负责人**：审核 AI 原始问题，可新增人工问题，也可带原因调整、排除或恢复 AI 问题，然后提交运营审核或退回设计返修。
+- **运营**：追加一条或多条运营评价，提交终审，也可退回部门补充或退回设计返修。
+- **管理员**：只维护系统设置与 VIS 标准，不代替设计师、部门负责人或运营执行审核、返修、归档等业务操作。
+
+新项目使用六阶段流程：
+
+```text
+设计提交 → AI 初审 → 部门负责人审核 → 运营审核 → 终审 → 自动归档
+```
+
+AI 只提供评分、问题和画面证据。即使 AI 分数较低或发现一票否决项，也会进入部门负责人审核，不会直接形成最终通过或返修结论。
+
+流程包含两种退回：
+
+- **设计返修**：可由部门负责人、运营或终审提出。项目进入 `needs_revision`；设计师重新提交后生成 V2、V3 等新版本，保留旧版画面、AI 结果、问题、评价与退回历史，并重新执行 AI 初审。
+- **审核补充**：运营可退回部门补充，终审可退回运营补充。补充完成后恢复原审核阶段，不增加版本，也不重新执行 AI 初审；终审要求运营补充时，同一分享链接暂停，恢复后重新计算 7 天有效期。
+
+终审通知不发送邮件。设计师复制项目说明和分享链接，通过现有协作渠道交给对应审核人员。复制内容固定包含：
+
+```text
+品牌：EMKE
+SKU：<项目名称>
+设计师：<提交人>
+时间：<当前版本提交时间>
+提交版本：V<当前版本>
+链接：<当前有效终审链接>
+```
+
 ## Run
 
 ```bash
@@ -35,7 +68,7 @@ npm run dev
 
 未配置 AI Key 时，系统会返回开发占位审核结果，用于本地验证流程；接入真实审核必须配置视觉模型 API Key。未配置 Figma Token 时，Figma 读取会明确报错。
 
-终审分享链接使用 `/final-review/<publicId>#<signature>`。`signature` 只位于浏览器 fragment，不进入页面或 API 的请求路径与查询参数；公开 API 路径只包含 `publicId`，签名仅通过 `X-Final-Review-Signature` 传递。只有项目设计师本人可复制、重新生成、续期或普通停用 active/expired 链接；部门负责人、运营和管理员只能读取不含签名与链接的状态资料，paused 状态也不再向设计师返回 bearer。paused 运营补充只能由运营取消。schema v1 升级到 v2 时会保守停用全部 active/paused/expired 旧 path 链接，避免 expired 分享通过续期重新启用旧 bearer；若资料另检测到遗留完整凭证或签名，也会停用可能暴露且仍可启用的链接、保留并取消未提交草稿、恢复暂停中的运营补充状态，并写入不含秘密值的任务活动记录。部署人员必须轮换 `FINAL_REVIEW_LINK_SECRET` 并重新生成链接。
+终审分享链接使用 `/final-review/<publicId>#<signature>`。`signature` 只位于浏览器 fragment，不进入页面或 API 的请求路径与查询参数；独立终审页首次打开后会把签名保存到当前标签页的 `sessionStorage`，并立即从地址栏清除 fragment。刷新时只从相同 `publicId` 的标签页储存恢复签名；公开 API 路径只包含 `publicId`，签名仅通过 `X-Final-Review-Signature` 传递。通过、设计退回、停用、过期或版本冲突后会清除该标签页凭证；等待运营补充时保留凭证，以便同一链接恢复。只有项目设计师本人可复制、重新生成、续期或普通停用 active/expired 链接；部门负责人、运营和管理员只能读取不含签名与链接的状态资料，paused 状态也不再向设计师返回 bearer。paused 运营补充只能由运营取消。schema v1 升级到 v2 时会保守停用全部 active/paused/expired 旧 path 链接，避免 expired 分享通过续期重新启用旧 bearer；若资料另检测到遗留完整凭证或签名，也会停用可能暴露且仍可启用的链接、保留并取消未提交草稿、恢复暂停中的运营补充状态，并写入不含秘密值的任务活动记录。部署人员必须轮换 `FINAL_REVIEW_LINK_SECRET` 并重新生成链接。
 
 ## Deploy on Vercel
 
@@ -44,13 +77,21 @@ npm run dev
 1. 在 Supabase 创建项目，复制 **Transaction Pooler** 连接串。Shared Pooler 应使用 pooler 主机和 `6543` 端口；不要把默认依赖 IPv6 的 Direct 连接用于 Vercel Function。
 2. 在 Vercel 的 **Production** 环境只配置一个数据库入口，推荐使用 `DATABASE_URL`。环境变量新增或修改后必须重新部署，旧部署不会自动获得新值。
 3. 在 Vercel 环境变量中配置 `REVIEW_ACCESS_CODE`、`FINAL_REVIEW_LINK_SECRET`、`FINAL_REVIEW_SOURCE_RATE_LIMIT_ID`、`FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID`、`FIGMA_TOKEN`、`AI_PROVIDER_API_KEY`、`AI_PROVIDER_BASE_URL`、`AI_MODEL`、`MAX_UPLOAD_IMAGES_PER_TASK`、`MAX_FRAMES_PER_TASK`。`FINAL_REVIEW_LINK_SECRET` 不能使用 `.env.example` 的本地开发值，且必须是严格 64 位十六进制随机值；缺失、格式错误、明显重复占位或使用示例值时，Production 会拒绝生成和验证终审链接。
-4. 在 Vercel Firewall 建立两条 `@vercel/firewall` Rate Limit 规则：`final-review-source` 按来源每 `60` 秒 `600` 次，`final-review-source-credential` 按来源与链接组合每 `60` 秒 `120` 次。Rate Limit ID 必须与上述两个环境变量完全一致。完成 **Review Changes** 后必须点选 **Publish**，仅设置环境变量或安装 SDK 不会启用规则。Preview 环境也要配置两个 ID，并在 Task 10 实测正常放行、两层超限和规则缺失时的安全暂停。
+4. 在 Vercel Firewall 建立两条 `@vercel/firewall` Rate Limit 规则：`final-review-source` 按来源每 `60` 秒 `600` 次，`final-review-source-credential` 按来源与链接组合每 `60` 秒 `120` 次。Rate Limit ID 必须与上述两个环境变量完全一致。完成 **Review Changes** 后必须点选 **Publish**，仅设置环境变量或安装 SDK 不会启用规则。Preview 环境也要配置两个 ID；发布前必须实测正常放行、两层超限和规则缺失时的安全暂停。
 5. 推送到 GitHub 后通过项目现有 GitHub Actions 部署；如果改用 Vercel Git 集成，应关闭其中一条 Production 自动部署路径，避免同一提交重复部署。
-6. 部署后访问 `/api/health`，确认 HTTP 状态为 `200`、`storageMode` 为 `postgres`、`durableStorage` 为 `true`，再实际登录一次确认会话写入正常。Task 10 必须在 Preview/Production 实测 Firewall 正常放行、超限 `429`、规则缺失时安全暂停，以及 Postgres 多实例并发；本任务不会代为 Publish 或配置 Dashboard。
+6. 部署后访问 `/api/health`，确认 HTTP 状态为 `200`、`storageMode` 为 `postgres`、`durableStorage` 为 `true`，再实际登录一次确认会话写入正常。发布前必须在 Preview 环境实测 Firewall 正常放行、超限 `429`、规则缺失时安全暂停，以及 Postgres 多实例并发。Task 10 只执行本地验收，不代为部署、Publish 或配置 Vercel Dashboard。
+
+## Legacy data compatibility
+
+- 旧 `director_review` 读取时转为 `department_review`。
+- 旧 `approved` 保留为只读历史完成状态；新终审通过直接进入 `archived`。
+- 旧 `needs_revision` 仍可由设计师读取并重新提交，下一版进入新的分阶段流程。
+- 旧运营评价继续保留且不可修改、不可删除。
+- 缺少 `submissionRound` 的旧 Frame 和问题会使用稳定兼容版本；缺少提交记录时按同版本结果时间、任务更新时间或创建时间补出稳定的历史摘要，不删除原资料。
 
 ## MVP Scope
 
-- 访问口令 + 设计师/管理员身份选择 + 姓名输入
+- 访问口令 + 设计师/部门负责人/运营/管理员身份选择 + 姓名输入
 - 工作台、新建任务、Frame 选择、AI 审核详情
 - 上传图片创建审核项目，单个项目最多 9 张图，返修上传复用同一限制
 - Figma URL 解析、文件结构读取、顶层 Frame 缩略图、选中 Frame 导出

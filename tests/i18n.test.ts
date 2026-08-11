@@ -17,6 +17,10 @@ describe("language preference", () => {
     expect(languageLabel("zh", "needs_revision")).toBe("需修改");
     expect(languageLabel("en", "needs_revision")).toBe("Needs revision");
     expect(languageLabel("en", "官网 Banner")).toBe("Website banner");
+    expect(languageLabel("zh", "archived")).toBe("已归档");
+    expect(languageLabel("en", "archived")).toBe("Archived");
+    expect(languageLabel("zh", "withdrawn")).toBe("已撤回");
+    expect(languageLabel("en", "withdrawn")).toBe("Withdrawn");
     expect(languageLabel("zh", "Reference archive")).toBe("参考归档");
     expect(languageLabel("en", "Reference archive")).toBe("Reference archive");
   });
