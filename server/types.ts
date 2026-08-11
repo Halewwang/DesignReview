@@ -200,7 +200,7 @@ export type FinalReviewAnnotation = {
   comment: string;
   suggestion?: string;
   reviewerName: string;
-  status: "active" | "reclassified";
+  status: "active" | "reclassified" | "cancelled";
   draft: boolean;
   originalKind?: "must_fix";
   reclassificationReason?: string;
@@ -208,6 +208,10 @@ export type FinalReviewAnnotation = {
   createdAt: string;
   updatedAt?: string;
   submittedAt?: string;
+  cancelledAt?: string;
+  cancelledReason?: string;
+  cancelledByName?: string;
+  cancelledByRole?: Role;
 };
 
 export type DirectorDecision = {

@@ -6,13 +6,21 @@ import type {
   FinalReviewShare,
   IssueModerationSnapshot,
   ReviewIssue,
-  ReviewTask
+  ReviewTask,
+  Role
 } from "../types.js";
 import { issueSubmissionRound, resolveEffectiveIssues } from "./reviewIssues.js";
 
 export const DEVELOPMENT_FINAL_REVIEW_LINK_SECRET = "development-only-final-review-secret-change-me";
 const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
 const terminalTaskStatuses = new Set(["approved", "archived", "withdrawn", "voided"]);
+const dimensionKeys = [
+  "brand_consistency",
+  "layout_standard",
+  "ecommerce_expression",
+  "delivery_standard",
+  "design_system_discipline"
+] as const;
 
 export class FinalReviewRequestError extends Error {
   constructor(
@@ -53,6 +61,17 @@ export function finalReviewCredential(share: Pick<FinalReviewShare, "publicId" |
 
 export function finalReviewRelativeUrl(share: Pick<FinalReviewShare, "publicId" | "taskId" | "submissionRound">) {
   return `/final-review/${finalReviewCredential(share)}`;
+}
+
+export function assertFinalReviewCredentialFormat(credential: string) {
+  const match = /^([A-Za-z0-9_-]{16,128})\.([A-Za-z0-9_-]{43})$/.exec(credential);
+  if (!match) throw invalidLink();
+  const supplied = Buffer.from(match[2], "base64url");
+  if (supplied.length !== 32 || supplied.toString("base64url") !== match[2]) throw invalidLink();
+}
+
+export function preverifyFinalReviewCredential(db: Database, credential: string) {
+  verifiedCredentialShare(db, credential);
 }
 
 export function internalFinalReviewShare(db: Database, taskId: string, submissionRound: number) {
@@ -98,25 +117,120 @@ export function regenerateFinalReviewShare(db: Database, taskId: string, submiss
   return internalSharePayload(share);
 }
 
-export function revokeFinalReviewShare(db: Database, taskId: string, submissionRound: number) {
+export function renewFinalReviewShare(
+  db: Database,
+  taskId: string,
+  submissionRound: number,
+  reasonValue: unknown
+) {
   const task = currentFinalReviewTask(db, taskId, submissionRound);
+  const reason = requiredText(reasonValue, "续期原因", 1000);
   const expiration = expireActiveSharesForRound(db, task.id, task.submissionRound);
   const liveShares = currentLiveShares(db, task.id, task.submissionRound);
   if (liveShares.length > 1) {
     throw conflict("当前版本存在多个有效终审分享，请联系管理员处理", expiration.changed);
   }
-  if (liveShares.length === 0) {
+  if (liveShares[0]?.status === "paused") throw conflict("等待运营补充的终审分享不能手动续期");
+  const expiredShares = db.finalReviewShares.filter((share) => (
+    share.taskId === task.id && share.submissionRound === task.submissionRound && share.status === "expired"
+  ));
+  const draftShareIds = new Set(db.finalReviewAnnotations
+    .filter((item) => item.taskId === task.id && item.submissionRound === task.submissionRound && item.draft)
+    .map((item) => item.shareId));
+  const expiredDraftShares = expiredShares.filter((share) => draftShareIds.has(share.id));
+  if (expiredDraftShares.length > 1) {
+    throw conflict("当前版本存在多个带草稿的已过期终审分享，请先紧急停用");
+  }
+  const share = liveShares[0] ?? expiredDraftShares[0] ?? (expiredShares.length === 1 ? expiredShares[0] : undefined);
+  if (!share) {
+    if (expiredShares.length > 1) throw conflict("当前版本存在多个已过期终审分享，请联系管理员处理");
+    throw new FinalReviewRequestError("当前版本没有可续期的终审分享", 404);
+  }
+  const changedAt = now();
+  share.status = "active";
+  share.expiresAt = sevenDaysAfter(changedAt);
+  share.lastActionAt = changedAt;
+  delete share.completedAt;
+  delete share.outcome;
+  return { ...internalSharePayload(share), reason };
+}
+
+export function revokeFinalReviewShare(
+  db: Database,
+  taskId: string,
+  submissionRound: number,
+  actor: { actorName: string; actorRole: Role },
+  reasonValue?: unknown
+) {
+  const task = revocableFinalReviewTask(db, taskId, submissionRound);
+  const expiration = expireActiveSharesForRound(db, task.id, task.submissionRound);
+  const drafts = db.finalReviewAnnotations.filter((item) => (
+    item.taskId === task.id && item.submissionRound === task.submissionRound && item.draft
+  ));
+  const draftShareIds = new Set(drafts.map((item) => item.shareId));
+  const draftOwningShares = db.finalReviewShares.filter((share) => (
+    share.taskId === task.id &&
+    share.submissionRound === task.submissionRound &&
+    draftShareIds.has(share.id)
+  ));
+  const currentRevocableShares = db.finalReviewShares.filter((share) => (
+    share.taskId === task.id &&
+    share.submissionRound === task.submissionRound &&
+    (share.status === "active" || share.status === "paused" || share.status === "expired")
+  ));
+  const sharesToRetire = [...new Map(
+    [...currentRevocableShares, ...draftOwningShares].map((share) => [share.id, share])
+  ).values()];
+  if (sharesToRetire.length === 0 && drafts.length === 0) {
     if (expiration.error) throw expiration.error;
     throw new FinalReviewRequestError("当前版本没有有效终审分享", 404);
   }
-  if (db.finalReviewAnnotations.some((item) => (
-    item.taskId === task.id && item.submissionRound === task.submissionRound && item.draft
-  ))) {
-    throw conflict("当前版本仍有终审批注草稿，不能停用分享");
-  }
+  const reasonRequired = drafts.length > 0 || task.status === "operation_review" || sharesToRetire.length > 1;
+  const reason = reasonRequired
+    ? requiredText(reasonValue, "紧急停用原因", 1000)
+    : optionalText(reasonValue, "停用原因", 1000);
   const changedAt = now();
-  retireShare(liveShares[0], "revoked", changedAt);
-  return { share: structuredClone(liveShares[0]) };
+  for (const annotation of drafts) {
+    annotation.status = "cancelled";
+    annotation.draft = false;
+    annotation.updatedAt = changedAt;
+    annotation.cancelledAt = changedAt;
+    annotation.cancelledReason = reason;
+    annotation.cancelledByName = actor.actorName;
+    annotation.cancelledByRole = actor.actorRole;
+  }
+  for (const share of sharesToRetire) retireShare(share, "revoked", changedAt);
+  let resolvedSupplementCount = 0;
+  if (task.status === "operation_review") {
+    const retiredShareIds = new Set(sharesToRetire.map((share) => share.id));
+    const openSupplementReturns = db.reviewReturns.filter((item) => (
+      item.taskId === task.id &&
+      item.submissionRound === task.submissionRound &&
+      item.status === "open" &&
+      item.kind === "review_supplement" &&
+      item.fromStage === "final_review" &&
+      item.targetStage === "operation_review" &&
+      item.resumeStage === "final_review"
+    ));
+    const linkedReturns = openSupplementReturns.filter((item) => (
+      Boolean(item.finalReviewShareId && retiredShareIds.has(item.finalReviewShareId))
+    ));
+    if (linkedReturns.length === 0) throw conflict("暂停的终审分享与运营补充记录不一致");
+    for (const reviewReturn of openSupplementReturns) {
+      reviewReturn.status = "resolved";
+      reviewReturn.resolvedAt = changedAt;
+    }
+    resolvedSupplementCount = openSupplementReturns.length;
+    task.status = "final_review";
+    task.updatedAt = changedAt;
+  }
+  return {
+    share: sharesToRetire[0] ? structuredClone(sharesToRetire[0]) : undefined,
+    cancelledDraftCount: drafts.length,
+    retiredShareCount: sharesToRetire.length,
+    resolvedSupplementCount,
+    reason
+  };
 }
 
 export function openFinalReviewShare(db: Database, credential: string) {
@@ -274,7 +388,16 @@ export function submitFinalReviewFeedback(db: Database, credential: string, inpu
   const drafts = db.finalReviewAnnotations.filter((item) => (
     item.shareId === share.id && item.taskId === task.id && item.submissionRound === share.submissionRound && item.draft
   ));
-  if (drafts.length === 0) throw badRequest("没有待提交的终审反馈");
+  if (drafts.length === 0) {
+    const alreadySubmitted = db.finalReviewAnnotations.some((item) => (
+      item.shareId === share.id &&
+      item.taskId === task.id &&
+      item.submissionRound === share.submissionRound &&
+      isSubmittedFinalReviewAnnotation(item)
+    ));
+    if (alreadySubmitted) throw conflict("当前终审反馈已经提交");
+    throw badRequest("没有待提交的终审反馈");
+  }
   const mustFixDrafts = drafts.filter((item) => item.kind === "must_fix");
   const reason = mustFixDrafts.length > 0
     ? requiredText(body.reason, "设计返修原因", 2000)
@@ -416,7 +539,7 @@ export function approveFinalReview(db: Database, credential: string, inputValue:
   const finalAnnotations = db.finalReviewAnnotations.filter((item) => (
     item.taskId === task.id && item.submissionRound === task.submissionRound
   ));
-  if (finalAnnotations.some((item) => item.kind === "must_fix")) {
+  if (finalAnnotations.some((item) => item.status !== "cancelled" && item.kind === "must_fix")) {
     throw conflict("当前终审仍有必须修改批注，不能批准");
   }
   if (finalAnnotations.some((item) => item.draft && item.shareId !== share.id)) {
@@ -465,10 +588,14 @@ export function approveFinalReview(db: Database, credential: string, inputValue:
 }
 
 export function finalReviewErrorBody(error: FinalReviewRequestError) {
+  const state = stringValue(error.state);
+  const outcome = stringValue(error.details.outcome);
+  const completedAt = stringValue(error.details.completedAt);
   return {
     error: error.message,
-    ...(error.state ? { state: error.state } : {}),
-    ...error.details
+    ...(state ? { state } : {}),
+    ...(outcome ? { outcome } : {}),
+    ...(completedAt ? { completedAt } : {})
   };
 }
 
@@ -506,7 +633,18 @@ function assertShareCreationConfigured() {
 }
 
 function isProductionSecret(value: string) {
-  return value !== DEVELOPMENT_FINAL_REVIEW_LINK_SECRET && Buffer.byteLength(value, "utf8") >= 32;
+  return value !== DEVELOPMENT_FINAL_REVIEW_LINK_SECRET &&
+    /^[a-f0-9]{64}$/i.test(value) &&
+    !isRepeatedSecretPlaceholder(value);
+}
+
+function isRepeatedSecretPlaceholder(value: string) {
+  for (let blockLength = 1; blockLength <= value.length / 2; blockLength += 1) {
+    if (value.length % blockLength !== 0) continue;
+    const block = value.slice(0, blockLength);
+    if (block.repeat(value.length / blockLength) === value) return true;
+  }
+  return false;
 }
 
 function signatureInput(share: Pick<FinalReviewShare, "publicId" | "taskId" | "submissionRound">) {
@@ -515,12 +653,12 @@ function signatureInput(share: Pick<FinalReviewShare, "publicId" | "taskId" | "s
 
 function verifiedCredentialShare(db: Database, credential: string) {
   const secret = finalReviewSecret();
+  assertFinalReviewCredentialFormat(credential);
   const match = /^([A-Za-z0-9_-]{16,128})\.([A-Za-z0-9_-]{43})$/.exec(credential);
   if (!match) throw invalidLink();
   const share = db.finalReviewShares.find((item) => item.publicId === match[1]);
   if (!share) throw invalidLink();
   const supplied = Buffer.from(match[2], "base64url");
-  if (supplied.length !== 32 || supplied.toString("base64url") !== match[2]) throw invalidLink();
   const expected = crypto.createHmac("sha256", secret).update(signatureInput(share)).digest();
   if (!crypto.timingSafeEqual(supplied, expected)) throw invalidLink();
   return share;
@@ -646,6 +784,16 @@ function currentFinalReviewTask(db: Database, taskId: string, submissionRound: n
   return task;
 }
 
+function revocableFinalReviewTask(db: Database, taskId: string, submissionRound: number) {
+  const task = db.tasks.find((item) => item.id === taskId);
+  if (!task) throw new FinalReviewRequestError("任务不存在", 404);
+  if (task.submissionRound !== submissionRound) throw conflict("终审版本已变化，请刷新后重试");
+  if (task.status !== "final_review" && task.status !== "operation_review") {
+    throw conflict("当前任务没有可停用的终审分享");
+  }
+  return task;
+}
+
 function currentLiveShares(db: Database, taskId: string, submissionRound: number) {
   return db.finalReviewShares.filter((share) => (
     share.taskId === taskId &&
@@ -667,6 +815,7 @@ function retireShare(share: FinalReviewShare, status: "revoked", changedAt: stri
   share.status = status;
   share.lastActionAt = changedAt;
   share.completedAt = changedAt;
+  delete share.outcome;
 }
 
 function buildSafePayload(db: Database, task: ReviewTask, share: FinalReviewShare) {
@@ -686,53 +835,53 @@ function buildSafePayload(db: Database, task: ReviewTask, share: FinalReviewShar
     share: safeShareState(share),
     project: {
       brand: "EMKE",
-      sku: task.title,
-      contentType: task.contentType,
-      designer: task.submitterName,
-      submittedAt: submission?.createdAt ?? task.updatedAt,
-      submissionRound: round,
+      sku: stringValue(task.title),
+      contentType: stringValue(task.contentType),
+      designer: stringValue(task.submitterName),
+      submittedAt: stringValue(submission?.createdAt) ?? stringValue(task.updatedAt),
+      submissionRound: finiteNumber(round),
       version: `V${round}`
     },
     frames: db.frames
       .filter((frame) => frame.taskId === task.id && frame.submissionRound === round && frame.selected)
       .sort((left, right) => left.sortOrder - right.sortOrder)
       .map((frame) => ({
-        id: frame.id,
-        frameName: frame.frameName,
-        width: frame.width,
-        height: frame.height,
-        thumbnailUrl: frame.thumbnailUrl,
-        exportedImageUrl: frame.exportedImageUrl,
-        sortOrder: frame.sortOrder
+        id: stringValue(frame.id),
+        frameName: stringValue(frame.frameName),
+        width: finiteNumber(frame.width),
+        height: finiteNumber(frame.height),
+        thumbnailUrl: stringValue(frame.thumbnailUrl),
+        exportedImageUrl: stringValue(frame.exportedImageUrl),
+        sortOrder: finiteNumber(frame.sortOrder)
       })),
     aiEvidence: result ? {
-      totalScore: result.totalScore,
-      conclusion: result.conclusion,
-      dimensionScores: structuredClone(result.dimensionScores),
-      createdAt: result.createdAt
+      totalScore: finiteNumber(result.totalScore),
+      conclusion: stringValue(result.conclusion),
+      dimensionScores: safeDimensionScores(result.dimensionScores),
+      createdAt: stringValue(result.createdAt)
     } : undefined,
     effectiveIssues: effectiveIssues.map(safeIssue),
     issueModerations: moderations.map((moderation) => ({
-      id: moderation.id,
-      issueId: moderation.issueId,
-      submissionRound: moderation.submissionRound,
-      action: moderation.action,
-      reason: moderation.reason,
+      id: stringValue(moderation.id),
+      issueId: stringValue(moderation.issueId),
+      submissionRound: finiteNumber(moderation.submissionRound),
+      action: stringValue(moderation.action),
+      reason: stringValue(moderation.reason),
       before: safeModerationSnapshot(moderation.before),
       after: safeModerationSnapshot(moderation.after),
-      actorName: moderation.actorName,
-      actorRole: moderation.actorRole,
-      createdAt: moderation.createdAt
+      actorName: stringValue(moderation.actorName),
+      actorRole: stringValue(moderation.actorRole),
+      createdAt: stringValue(moderation.createdAt)
     })),
     operationReviews: db.operationReviews
       .filter((review) => review.taskId === task.id && review.submissionRound === round)
       .map((review) => ({
-        id: review.id,
-        submissionRound: review.submissionRound,
-        reviewerName: review.reviewerName,
-        comment: review.comment,
-        focus: review.focus,
-        createdAt: review.createdAt
+        id: stringValue(review.id),
+        submissionRound: finiteNumber(review.submissionRound),
+        reviewerName: stringValue(review.reviewerName),
+        comment: stringValue(review.comment),
+        focus: stringValue(review.focus),
+        createdAt: stringValue(review.createdAt)
       })),
     history: priorSubmissions.map((item) => {
       const priorResult = db.results.find((resultItem) => (
@@ -748,109 +897,200 @@ function buildSafePayload(db: Database, task: ReviewTask, share: FinalReviewShar
         reviewReturn.fromStage === "final_review"
       ));
       return {
-        submissionRound: item.submissionRound,
+        submissionRound: finiteNumber(item.submissionRound),
         version: `V${item.submissionRound}`,
-        submittedAt: item.createdAt,
-        totalScore: priorResult?.totalScore,
-        conclusion: priorResult?.conclusion,
-        outcome: priorDecision?.decision ?? (priorFinalReturn ? "revision_requested" : undefined),
-        outcomeReason: priorDecision?.reason ?? priorFinalReturn?.reason,
-        completedAt: priorDecision?.createdAt ?? priorFinalReturn?.createdAt
+        submittedAt: stringValue(item.createdAt),
+        totalScore: finiteNumber(priorResult?.totalScore),
+        conclusion: stringValue(priorResult?.conclusion),
+        outcome: stringValue(priorDecision?.decision) ?? (priorFinalReturn ? "revision_requested" : undefined),
+        outcomeReason: stringValue(priorDecision?.reason) ?? stringValue(priorFinalReturn?.reason),
+        completedAt: stringValue(priorDecision?.createdAt) ?? stringValue(priorFinalReturn?.createdAt)
       };
     }),
     finalAnnotations: db.finalReviewAnnotations
       .filter((item) => (
         item.taskId === task.id &&
         item.submissionRound === round &&
-        (item.shareId === share.id || !item.draft)
+        ((item.shareId === share.id && item.draft) || isSubmittedFinalReviewAnnotation(item))
       ))
       .map(safeFinalReviewAnnotation),
     finalDecisions: db.directorDecisions
       .filter((item) => item.taskId === task.id && item.submissionRound === round)
       .map((item) => ({
-        id: item.id,
-        submissionRound: item.submissionRound,
-        reviewerName: item.reviewerName,
-        decision: item.decision,
-        reason: item.reason,
-        createdAt: item.createdAt
+        id: stringValue(item.id),
+        submissionRound: finiteNumber(item.submissionRound),
+        reviewerName: stringValue(item.reviewerName),
+        decision: stringValue(item.decision),
+        reason: stringValue(item.reason),
+        createdAt: stringValue(item.createdAt)
       }))
   };
 }
 
 function safeShareState(share: FinalReviewShare) {
   return {
-    status: share.status,
-    expiresAt: share.expiresAt,
-    firstOpenedAt: share.firstOpenedAt,
-    reviewerName: share.reviewerName,
-    claimedAt: share.claimedAt,
-    lastActionAt: share.lastActionAt,
-    completedAt: share.completedAt,
-    outcome: share.outcome
+    status: stringValue(share.status),
+    expiresAt: stringValue(share.expiresAt),
+    firstOpenedAt: stringValue(share.firstOpenedAt),
+    reviewerName: stringValue(share.reviewerName),
+    claimedAt: stringValue(share.claimedAt),
+    lastActionAt: stringValue(share.lastActionAt),
+    completedAt: stringValue(share.completedAt),
+    outcome: stringValue(share.outcome)
   };
 }
 
 function safeIssue(issue: ReviewIssue & { excluded?: boolean }) {
   return {
-    id: issue.id,
-    frameId: issue.frameId,
-    submissionRound: issue.submissionRound,
-    title: issue.title,
-    type: issue.type,
-    severity: issue.severity,
-    frameName: issue.frameName,
-    locationDescription: issue.locationDescription,
-    description: issue.description,
-    suggestion: issue.suggestion,
-    relatedStandardSource: issue.relatedStandardSource,
-    relatedStandardSection: issue.relatedStandardSection,
-    i18n: issue.i18n ? structuredClone(issue.i18n) : undefined,
-    mustFix: issue.mustFix,
-    resolutionStatus: issue.resolutionStatus,
-    annotationSuggestion: issue.annotationSuggestion ? structuredClone(issue.annotationSuggestion) : undefined,
-    origin: issue.origin,
-    authorName: issue.authorName,
-    authorRole: issue.authorRole,
-    createdAt: issue.createdAt,
+    id: stringValue(issue.id),
+    frameId: stringValue(issue.frameId),
+    submissionRound: finiteNumber(issue.submissionRound),
+    title: stringValue(issue.title),
+    type: stringValue(issue.type),
+    severity: stringValue(issue.severity),
+    frameName: stringValue(issue.frameName),
+    locationDescription: stringValue(issue.locationDescription),
+    description: stringValue(issue.description),
+    suggestion: stringValue(issue.suggestion),
+    relatedStandardSource: stringValue(issue.relatedStandardSource),
+    relatedStandardSection: stringValue(issue.relatedStandardSection),
+    i18n: safeIssueI18n(issue.i18n),
+    mustFix: booleanValue(issue.mustFix),
+    resolutionStatus: stringValue(issue.resolutionStatus),
+    annotationSuggestion: safeAnnotation(issue.annotationSuggestion),
+    origin: stringValue(issue.origin),
+    authorName: stringValue(issue.authorName),
+    authorRole: stringValue(issue.authorRole),
+    createdAt: stringValue(issue.createdAt),
     excluded: Boolean(issue.excluded)
   };
 }
 
 function safeModerationSnapshot(snapshot: IssueModerationSnapshot) {
-  const allowed = [
-    "title",
-    "severity",
-    "mustFix",
-    "description",
-    "suggestion",
-    "annotationSuggestion",
-    "excluded"
-  ] as const;
-  return Object.fromEntries(allowed
-    .filter((key) => snapshot[key] !== undefined)
-    .map((key) => [key, structuredClone(snapshot[key])]));
+  return {
+    title: stringValue(snapshot.title),
+    severity: stringValue(snapshot.severity),
+    mustFix: booleanValue(snapshot.mustFix),
+    description: stringValue(snapshot.description),
+    suggestion: stringValue(snapshot.suggestion),
+    annotationSuggestion: safeAnnotation(snapshot.annotationSuggestion),
+    excluded: booleanValue(snapshot.excluded)
+  };
 }
 
 export function safeFinalReviewAnnotation(annotation: FinalReviewAnnotation) {
   return {
-    id: annotation.id,
-    frameId: annotation.frameId,
-    submissionRound: annotation.submissionRound,
-    kind: annotation.kind,
-    annotation: structuredClone(annotation.annotation),
-    comment: annotation.comment,
-    suggestion: annotation.suggestion,
-    reviewerName: annotation.reviewerName,
-    status: annotation.status,
-    draft: annotation.draft,
-    originalKind: annotation.originalKind,
-    reclassificationReason: annotation.reclassificationReason,
-    reclassifiedAt: annotation.reclassifiedAt,
-    createdAt: annotation.createdAt,
-    updatedAt: annotation.updatedAt,
-    submittedAt: annotation.submittedAt
+    id: stringValue(annotation.id),
+    frameId: stringValue(annotation.frameId),
+    submissionRound: finiteNumber(annotation.submissionRound),
+    kind: stringValue(annotation.kind),
+    annotation: safeAnnotation(annotation.annotation),
+    comment: stringValue(annotation.comment),
+    suggestion: stringValue(annotation.suggestion),
+    reviewerName: stringValue(annotation.reviewerName),
+    status: stringValue(annotation.status),
+    draft: booleanValue(annotation.draft),
+    originalKind: stringValue(annotation.originalKind),
+    reclassificationReason: stringValue(annotation.reclassificationReason),
+    reclassifiedAt: stringValue(annotation.reclassifiedAt),
+    createdAt: stringValue(annotation.createdAt),
+    updatedAt: stringValue(annotation.updatedAt),
+    submittedAt: stringValue(annotation.submittedAt),
+    cancelledAt: stringValue(annotation.cancelledAt),
+    cancelledReason: stringValue(annotation.cancelledReason),
+    cancelledByName: stringValue(annotation.cancelledByName),
+    cancelledByRole: stringValue(annotation.cancelledByRole)
   };
+}
+
+export function isSubmittedFinalReviewAnnotation(annotation: FinalReviewAnnotation) {
+  return annotation.draft === false && validTimestampValue(annotation.submittedAt);
+}
+
+function safeDimensionScores(value: unknown) {
+  const scores = recordValue(value);
+  return Object.fromEntries(dimensionKeys.flatMap((key) => {
+    const score = recordValue(scores?.[key]);
+    if (!score) return [];
+    const deductionItems = Array.isArray(score.deduction_items)
+      ? score.deduction_items.filter((item): item is string => typeof item === "string")
+      : undefined;
+    const localizedDeductions = Array.isArray(score.deduction_items_i18n)
+      ? score.deduction_items_i18n
+        .map((item) => typeof item === "string" ? item : safeLocalizedText(item))
+        .filter((item) => item !== undefined)
+      : undefined;
+    return [[key, {
+      score: finiteNumber(score.score),
+      max_score: finiteNumber(score.max_score),
+      comment: stringValue(score.comment),
+      comment_i18n: safeLocalizedText(score.comment_i18n),
+      deduction_items: deductionItems,
+      deduction_items_i18n: localizedDeductions
+    }]];
+  }));
+}
+
+function safeIssueI18n(value: unknown) {
+  const i18n = recordValue(value);
+  if (!i18n) return undefined;
+  return {
+    title: safeLocalizedText(i18n.title),
+    locationDescription: safeLocalizedText(i18n.locationDescription),
+    description: safeLocalizedText(i18n.description),
+    suggestion: safeLocalizedText(i18n.suggestion),
+    relatedStandardSection: safeLocalizedText(i18n.relatedStandardSection)
+  };
+}
+
+function safeLocalizedText(value: unknown) {
+  const localized = recordValue(value);
+  if (!localized) return undefined;
+  const zh = stringValue(localized.zh);
+  const en = stringValue(localized.en);
+  return zh === undefined && en === undefined ? undefined : { zh, en };
+}
+
+function safeAnnotation(value: unknown) {
+  const annotation = recordValue(value);
+  if (!annotation || (annotation.type !== "point" && annotation.type !== "rect")) return undefined;
+  return {
+    id: stringValue(annotation.id),
+    issueId: stringValue(annotation.issueId),
+    frameId: stringValue(annotation.frameId),
+    type: annotation.type,
+    xPercent: finiteNumber(annotation.xPercent),
+    yPercent: finiteNumber(annotation.yPercent),
+    widthPercent: finiteNumber(annotation.widthPercent),
+    heightPercent: finiteNumber(annotation.heightPercent),
+    comment: stringValue(annotation.comment),
+    confidence: finiteNumber(annotation.confidence),
+    source: stringValue(annotation.source)
+  };
+}
+
+function recordValue(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function stringValue(value: unknown) {
+  return typeof value === "string" ? value : undefined;
+}
+
+function finiteNumber(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function booleanValue(value: unknown) {
+  return typeof value === "boolean" ? value : undefined;
+}
+
+function validTimestampValue(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
 }
 
 function claimedReviewer(share: FinalReviewShare, value: unknown) {

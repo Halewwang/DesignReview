@@ -331,6 +331,25 @@ function normalizeDb(input: unknown): Database {
     sessions: normalizeSessions(db.sessions),
     jobs: Array.isArray(db.jobs) ? db.jobs : []
   };
+  const tasksById = new Map(tasks.map((task) => [task.id, task]));
+  for (const share of normalized.finalReviewShares) {
+    const task = tasksById.get(share.taskId);
+    if (!task || (task.status !== "withdrawn" && task.status !== "voided")) continue;
+    if (share.status !== "active" && share.status !== "paused") continue;
+    const retiredAt = validTimestamp(task.updatedAt)
+      ? task.updatedAt
+      : validTimestamp(share.lastActionAt)
+        ? share.lastActionAt
+        : validTimestamp(share.createdAt)
+          ? share.createdAt
+          : undefined;
+    share.status = "revoked";
+    delete share.outcome;
+    if (retiredAt) {
+      share.lastActionAt = retiredAt;
+      share.completedAt = retiredAt;
+    }
+  }
   for (const task of tasks) {
     const taskRound = positiveRound(task.submissionRound);
     const recordedRounds = normalized.submissions
@@ -385,7 +404,11 @@ function normalizeFinalReviewAnnotation(value: FinalReviewAnnotation): FinalRevi
     reclassifiedAt: value.reclassifiedAt,
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
-    submittedAt: value.submittedAt
+    submittedAt: value.submittedAt,
+    cancelledAt: value.cancelledAt,
+    cancelledReason: value.cancelledReason,
+    cancelledByName: value.cancelledByName,
+    cancelledByRole: value.cancelledByRole
   };
 }
 

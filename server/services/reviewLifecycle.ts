@@ -206,6 +206,7 @@ export function revokeFinalReviewShares(
     share.lastActionAt = changedAt;
     share.completedAt = changedAt;
     if (status === "revision_requested") share.outcome = "revision_requested";
+    else delete share.outcome;
   }
 }
 

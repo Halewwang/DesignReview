@@ -12,18 +12,22 @@ import { decodeHeaderValue } from "../src/shared/headerEncoding.js";
 import { isClientRole } from "../src/shared/reviewContracts.js";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
 import { issueSubmissionRound, parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
-import { assertCanAppendOperationReview, executeWorkflowAction, parseOperationReviewInput, parseWorkflowActionInput, resolveOpenDesignReturn, ReviewLifecycleRequestError } from "./services/reviewLifecycle.js";
+import { assertCanAppendOperationReview, executeWorkflowAction, parseOperationReviewInput, parseWorkflowActionInput, resolveOpenDesignReturn, revokeFinalReviewShares, ReviewLifecycleRequestError } from "./services/reviewLifecycle.js";
 import {
   approveFinalReview,
   asFinalReviewError,
+  assertFinalReviewCredentialFormat,
   claimFinalReviewShare,
   createFinalReviewAnnotation,
   finalReviewErrorBody,
   FinalReviewRequestError,
   internalFinalReviewShare,
+  isSubmittedFinalReviewAnnotation,
   openFinalReviewShare,
   parseSubmissionRound,
+  preverifyFinalReviewCredential,
   regenerateFinalReviewShare,
+  renewFinalReviewShare,
   requestFinalReviewOperationsSupplement,
   revokeFinalReviewShare,
   safeFinalReviewAnnotation,
@@ -40,7 +44,6 @@ type RequestActor = { actorName: string; actorRole: Role; actorId?: string };
 const requestActors = new WeakMap<express.Request, RequestActor>();
 
 app.use(cors());
-app.use(express.json({ limit: process.env.API_JSON_LIMIT ?? "240mb" }));
 
 function actor(req: express.Request): RequestActor {
   const sessionActor = requestActors.get(req);
@@ -115,10 +118,104 @@ async function log(taskId: string | undefined, req: express.Request, action: str
 }
 
 const finalReviewPublicRouter = express.Router();
+const finalReviewRateLimits = new Map<string, { count: number; resetAt: number }>();
+const finalReviewIpRateLimits = new Map<string, { count: number; resetAt: number }>();
+const finalReviewPublicJson = express.json({ limit: "32kb" });
+let finalReviewRateLimitConfig = "";
 
-finalReviewPublicRouter.get("/:credential", async (req, res) => {
+function finalReviewCredentialParam(req: express.Request) {
+  return typeof req.params.credential === "string" ? req.params.credential : "";
+}
+
+async function guardFinalReviewPublicRequest(req: express.Request, res: express.Response, next: express.NextFunction) {
+  setFinalReviewPrivacyHeaders(res);
   try {
-    const result = await mutateDb((db) => openFinalReviewShare(db, req.params.credential));
+    assertFinalReviewCredentialFormat(finalReviewCredentialParam(req));
+    const limitError = finalReviewRateLimit(req);
+    if (limitError) return sendFinalReviewError(res, limitError);
+    const db = await readDb();
+    preverifyFinalReviewCredential(db, finalReviewCredentialParam(req));
+    return next();
+  } catch (error) {
+    return sendFinalReviewError(res, asFinalReviewError(error));
+  }
+}
+
+function finalReviewRateLimit(req: express.Request) {
+  const max = positiveIntegerSetting(process.env.FINAL_REVIEW_RATE_LIMIT_MAX, 120);
+  const ipMax = positiveIntegerSetting(process.env.FINAL_REVIEW_IP_RATE_LIMIT_MAX, 600);
+  const windowMs = positiveIntegerSetting(process.env.FINAL_REVIEW_RATE_LIMIT_WINDOW_MS, 60_000);
+  const bucketCap = positiveIntegerSetting(process.env.FINAL_REVIEW_RATE_LIMIT_BUCKET_CAP, 10_000);
+  const config = `${max}:${ipMax}:${windowMs}:${bucketCap}`;
+  if (config !== finalReviewRateLimitConfig) {
+    finalReviewRateLimits.clear();
+    finalReviewIpRateLimits.clear();
+    finalReviewRateLimitConfig = config;
+  }
+  const credentialHash = crypto.createHash("sha256").update(finalReviewCredentialParam(req)).digest("hex");
+  const sourceIp = process.env.VERCEL === "1"
+    ? req.header("x-vercel-forwarded-for") || req.header("x-forwarded-for") || req.ip || req.socket.remoteAddress || "unknown"
+    : req.ip || req.socket.remoteAddress || "unknown";
+  const sourceHash = crypto.createHash("sha256").update(sourceIp).digest("hex");
+  const currentTime = Date.now();
+  if (!consumeFinalReviewRateBucket(finalReviewIpRateLimits, sourceHash, ipMax, windowMs, bucketCap, currentTime)) {
+    return new FinalReviewRequestError("终审请求过于频繁，请稍后重试", 429);
+  }
+  if (!consumeFinalReviewRateBucket(
+    finalReviewRateLimits,
+    `${sourceHash}:${credentialHash}`,
+    max,
+    windowMs,
+    bucketCap,
+    currentTime
+  )) {
+    return new FinalReviewRequestError("终审请求过于频繁，请稍后重试", 429);
+  }
+  return undefined;
+}
+
+function consumeFinalReviewRateBucket(
+  buckets: Map<string, { count: number; resetAt: number }>,
+  key: string,
+  max: number,
+  windowMs: number,
+  bucketCap: number,
+  currentTime: number
+) {
+  const previous = buckets.get(key);
+  const entry = !previous || previous.resetAt <= currentTime
+    ? { count: 0, resetAt: currentTime + windowMs }
+    : previous;
+  if (entry.count >= max) return false;
+  entry.count += 1;
+  if (!previous || previous.resetAt <= currentTime) {
+    if (buckets.size >= bucketCap) {
+      for (const [storedKey, storedEntry] of buckets) {
+        if (storedEntry.resetAt <= currentTime) buckets.delete(storedKey);
+      }
+    }
+    while (buckets.size >= bucketCap) {
+      const oldestKey = buckets.keys().next().value;
+      if (typeof oldestKey !== "string") break;
+      buckets.delete(oldestKey);
+    }
+  }
+  buckets.set(key, entry);
+  return true;
+}
+
+export function finalReviewRateLimitBucketCountsForTest() {
+  return { credential: finalReviewRateLimits.size, ip: finalReviewIpRateLimits.size };
+}
+
+function positiveIntegerSetting(value: string | undefined, fallback: number) {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+finalReviewPublicRouter.get("/:credential", guardFinalReviewPublicRequest, async (req, res) => {
+  try {
+    const result = await mutateDb((db) => openFinalReviewShare(db, finalReviewCredentialParam(req)));
     if (result.error) return sendFinalReviewError(res, result.error);
     return res.json(result.payload);
   } catch (error) {
@@ -126,36 +223,53 @@ finalReviewPublicRouter.get("/:credential", async (req, res) => {
   }
 });
 
-finalReviewPublicRouter.post("/:credential/claim", async (req, res) => {
-  return runFinalReviewMutation(res, (db) => claimFinalReviewShare(db, req.params.credential, req.body));
+finalReviewPublicRouter.post("/:credential/claim", guardFinalReviewPublicRequest, finalReviewPublicJson, async (req, res) => {
+  return runFinalReviewMutation(res, (db) => claimFinalReviewShare(db, finalReviewCredentialParam(req), req.body));
 });
 
-finalReviewPublicRouter.post("/:credential/annotations", async (req, res) => {
-  return runFinalReviewMutation(res, (db) => createFinalReviewAnnotation(db, req.params.credential, req.body), 201);
+finalReviewPublicRouter.post("/:credential/annotations", guardFinalReviewPublicRequest, finalReviewPublicJson, async (req, res) => {
+  return runFinalReviewMutation(res, (db) => createFinalReviewAnnotation(db, finalReviewCredentialParam(req), req.body), 201);
 });
 
-finalReviewPublicRouter.patch("/:credential/annotations/:annotationId", async (req, res) => {
+finalReviewPublicRouter.patch("/:credential/annotations/:annotationId", guardFinalReviewPublicRequest, finalReviewPublicJson, async (req, res) => {
   return runFinalReviewMutation(res, (db) => updateFinalReviewAnnotation(
     db,
-    req.params.credential,
-    req.params.annotationId,
+    finalReviewCredentialParam(req),
+    typeof req.params.annotationId === "string" ? req.params.annotationId : "",
     req.body
   ));
 });
 
-finalReviewPublicRouter.post("/:credential/submit-feedback", async (req, res) => {
-  return runFinalReviewMutation(res, (db) => submitFinalReviewFeedback(db, req.params.credential, req.body));
+finalReviewPublicRouter.post("/:credential/submit-feedback", guardFinalReviewPublicRequest, finalReviewPublicJson, async (req, res) => {
+  return runFinalReviewMutation(res, (db) => submitFinalReviewFeedback(db, finalReviewCredentialParam(req), req.body));
 });
 
-finalReviewPublicRouter.post("/:credential/request-operations-supplement", async (req, res) => {
-  return runFinalReviewMutation(res, (db) => requestFinalReviewOperationsSupplement(db, req.params.credential, req.body));
+finalReviewPublicRouter.post("/:credential/request-operations-supplement", guardFinalReviewPublicRequest, finalReviewPublicJson, async (req, res) => {
+  return runFinalReviewMutation(res, (db) => requestFinalReviewOperationsSupplement(db, finalReviewCredentialParam(req), req.body));
 });
 
-finalReviewPublicRouter.post("/:credential/approve", async (req, res) => {
-  return runFinalReviewMutation(res, (db) => approveFinalReview(db, req.params.credential, req.body));
+finalReviewPublicRouter.post("/:credential/approve", guardFinalReviewPublicRequest, finalReviewPublicJson, async (req, res) => {
+  return runFinalReviewMutation(res, (db) => approveFinalReview(db, finalReviewCredentialParam(req), req.body));
+});
+
+finalReviewPublicRouter.use(requireAccess);
+
+finalReviewPublicRouter.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  const requestError = error as { status?: number; type?: string };
+  if (requestError.status === 413 || requestError.type === "entity.too.large") {
+    return res.status(413).json({ error: "终审请求内容过大" });
+  }
+  if (requestError.status === 400 || requestError.type === "entity.parse.failed") {
+    return res.status(400).json({ error: "终审请求内容格式不合法" });
+  }
+  if (requestError.status === 415) {
+    return res.status(415).json({ error: "终审请求内容类型不支持" });
+  }
+  return res.status(500).json({ error: "终审请求失败" });
 });
 
 app.use("/api/final-review", finalReviewPublicRouter);
+app.use(express.json({ limit: process.env.API_JSON_LIMIT ?? "240mb" }));
 app.use(requireAccess);
 
 app.post("/api/access", async (req, res) => {
@@ -346,7 +460,9 @@ app.get("/api/reviews/:id", async (req, res) => {
     finalReviewShares: db.finalReviewShares.filter((share) => share.taskId === task.id),
     finalReviewAnnotations: db.finalReviewAnnotations
       .filter((annotation) => (
-        annotation.taskId === task.id && annotation.submissionRound === detailRound && !annotation.draft
+        annotation.taskId === task.id &&
+        annotation.submissionRound === detailRound &&
+        (annotation.status === "cancelled" || isSubmittedFinalReviewAnnotation(annotation))
       ))
       .map(safeFinalReviewAnnotation),
     directorDecisions: db.directorDecisions.filter((decision) => decision.taskId === task.id).map((decision) => ({ ...decision, submissionRound: decision.submissionRound ?? task.submissionRound ?? 1 })),
@@ -357,6 +473,7 @@ app.get("/api/reviews/:id", async (req, res) => {
 });
 
 app.get("/api/reviews/:id/final-share", async (req, res) => {
+  setFinalReviewPrivacyHeaders(res);
   try {
     assertOnlyKeys(req.query as Record<string, unknown>, ["submissionRound"], "终审分享查询参数不合法");
     const submissionRound = parseSubmissionRound(req.query.submissionRound, "query");
@@ -377,6 +494,7 @@ app.get("/api/reviews/:id/final-share", async (req, res) => {
 });
 
 app.post("/api/reviews/:id/final-share/regenerate", async (req, res) => {
+  setFinalReviewPrivacyHeaders(res);
   try {
     assertOnlyKeys(req.body, ["submissionRound"], "终审分享参数不合法");
     const submissionRound = parseSubmissionRound(req.body?.submissionRound, "body");
@@ -405,8 +523,9 @@ app.post("/api/reviews/:id/final-share/regenerate", async (req, res) => {
 });
 
 app.post("/api/reviews/:id/final-share/revoke", async (req, res) => {
+  setFinalReviewPrivacyHeaders(res);
   try {
-    assertOnlyKeys(req.body, ["submissionRound"], "终审分享参数不合法");
+    assertOnlyKeys(req.body, ["submissionRound", "reason"], "终审分享参数不合法");
     const submissionRound = parseSubmissionRound(req.body?.submissionRound, "body");
     const currentActor = actor(req);
     assertRole(currentActor.actorRole, ["设计师", "部门负责人", "运营", "管理员"], "停用终审分享");
@@ -414,15 +533,50 @@ app.post("/api/reviews/:id/final-share/revoke", async (req, res) => {
       const task = db.tasks.find((item) => item.id === req.params.id);
       if (!task) throw new FinalReviewRequestError("任务不存在", 404);
       assertTaskViewPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName);
-      const revoked = revokeFinalReviewShare(db, task.id, submissionRound);
+      const revoked = revokeFinalReviewShare(db, task.id, submissionRound, currentActor, req.body?.reason);
+      const auditParts = [
+        `${revoked.retiredShareCount} 条终审分享`,
+        revoked.cancelledDraftCount > 0 ? `取消 ${revoked.cancelledDraftCount} 条草稿` : undefined,
+        revoked.resolvedSupplementCount > 0 ? `结束 ${revoked.resolvedSupplementCount} 条运营补充` : undefined
+      ].filter((item): item is string => Boolean(item));
+      const emergency = revoked.cancelledDraftCount > 0 || revoked.resolvedSupplementCount > 0 || revoked.retiredShareCount > 1;
       db.logs.unshift({
         id: uid("log"),
         taskId: task.id,
         ...currentActor,
-        action: "停用终审分享",
+        action: `${emergency ? "紧急停用" : "停用"} ${auditParts.join("、")}${revoked.reason ? `：${revoked.reason}` : ""}`,
         createdAt: now()
       });
       return revoked;
+    }));
+    if (!outcome.ok) return sendFinalReviewError(res, outcome.error);
+    return res.json(outcome.result);
+  } catch (error) {
+    if (error instanceof FinalReviewRequestError) return sendFinalReviewError(res, error);
+    return res.status(errorStatus(error)).json({ error: errorMessage(error) });
+  }
+});
+
+app.post("/api/reviews/:id/final-share/renew", async (req, res) => {
+  setFinalReviewPrivacyHeaders(res);
+  try {
+    assertOnlyKeys(req.body, ["submissionRound", "reason"], "终审分享参数不合法");
+    const submissionRound = parseSubmissionRound(req.body?.submissionRound, "body");
+    const currentActor = actor(req);
+    assertRole(currentActor.actorRole, ["设计师", "部门负责人", "运营", "管理员"], "续期终审分享");
+    const outcome = await mutateDb((db) => persistFinalReviewStateError(() => {
+      const task = db.tasks.find((item) => item.id === req.params.id);
+      if (!task) throw new FinalReviewRequestError("任务不存在", 404);
+      assertTaskViewPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName);
+      const renewed = renewFinalReviewShare(db, task.id, submissionRound, req.body?.reason);
+      db.logs.unshift({
+        id: uid("log"),
+        taskId: task.id,
+        ...currentActor,
+        action: `续期同一终审分享：${renewed.reason}`,
+        createdAt: now()
+      });
+      return renewed;
     }));
     if (!outcome.ok) return sendFinalReviewError(res, outcome.error);
     return res.json(outcome.result);
@@ -667,10 +821,12 @@ app.post("/api/reviews/:id/withdraw", async (req, res) => {
       if (!task) throw new Error("任务不存在");
       assertTaskActorPermission(req, task, "撤回");
       if (!canWithdrawTaskStatus(normalizeAiOnlyStatus(task.status, task.aiTotalScore))) throw new Error("当前状态不允许撤回任务");
+      const changedAt = now();
       task.status = "withdrawn";
-      task.updatedAt = now();
+      task.updatedAt = changedAt;
       cancelActiveReviewJobs(db, task.id);
-      db.logs.unshift({ id: uid("log"), taskId: task.id, ...actor(req), action: "撤回审核任务", createdAt: now() });
+      revokeFinalReviewShares(db, task.id, changedAt);
+      db.logs.unshift({ id: uid("log"), taskId: task.id, ...actor(req), action: "撤回审核任务", createdAt: changedAt });
       return task;
     });
     res.json(saved);
@@ -688,10 +844,12 @@ app.delete("/api/reviews/:id", async (req, res) => {
       if (!task) throw new Error("任务不存在");
       if (!canDeleteTaskStatus(normalizeAiOnlyStatus(task.status, task.aiTotalScore))) throw new Error("当前状态不允许删除任务");
       assertCanDeleteTask(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName);
+      const changedAt = now();
       task.status = "voided";
-      task.updatedAt = now();
+      task.updatedAt = changedAt;
       cancelActiveReviewJobs(db, task.id);
-      db.logs.unshift({ id: uid("log"), taskId: task.id, ...currentActor, action: "作废审核任务", createdAt: now() });
+      revokeFinalReviewShares(db, task.id, changedAt);
+      db.logs.unshift({ id: uid("log"), taskId: task.id, ...currentActor, action: "作废审核任务", createdAt: changedAt });
     });
     res.json({ ok: true });
   } catch (error) {
@@ -1232,6 +1390,12 @@ function persistFinalReviewStateError<T>(operation: () => T) {
 
 function sendFinalReviewError(res: express.Response, error: FinalReviewRequestError) {
   return res.status(error.status).json(finalReviewErrorBody(error));
+}
+
+function setFinalReviewPrivacyHeaders(res: express.Response) {
+  res.set("Cache-Control", "no-store, no-cache, max-age=0");
+  res.set("Pragma", "no-cache");
+  res.set("Referrer-Policy", "no-referrer");
 }
 
 function assertOnlyKeys(value: unknown, allowedKeys: readonly string[], message: string) {

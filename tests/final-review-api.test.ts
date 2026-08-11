@@ -4,13 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { app } from "../server/index";
+import { app, finalReviewRateLimitBucketCountsForTest } from "../server/index";
 import { createEmptyDb, mutateDb, readDb } from "../server/db";
-import { approveFinalReview } from "../server/services/finalReviewShare";
-import { executeWorkflowAction } from "../server/services/reviewLifecycle";
 
 const DEV_FINAL_REVIEW_LINK_SECRET = "development-only-final-review-secret-change-me";
-const TEST_SECRET = "test-final-review-secret-with-at-least-32-bytes";
+const TEST_SECRET = "e40894e5ad1b516c4f3ac71059aa695cdd59801e9414f4d2d6fec15a303347ee";
 const TEST_ENV_KEYS = [
   "REVIEWS_DB_PATH",
   "REVIEWS_SESSIONS_PATH",
@@ -20,7 +18,11 @@ const TEST_ENV_KEYS = [
   "FINAL_REVIEW_LINK_SECRET",
   "VERCEL",
   "NODE_ENV",
-  "REVIEW_ALLOW_LEGACY_HEADER_AUTH"
+  "REVIEW_ALLOW_LEGACY_HEADER_AUTH",
+  "FINAL_REVIEW_RATE_LIMIT_MAX",
+  "FINAL_REVIEW_RATE_LIMIT_WINDOW_MS",
+  "FINAL_REVIEW_IP_RATE_LIMIT_MAX",
+  "FINAL_REVIEW_RATE_LIMIT_BUCKET_CAP"
 ] as const;
 const ORIGINAL_TEST_ENV = Object.fromEntries(TEST_ENV_KEYS.map((key) => [key, process.env[key]]));
 const NOW = "2026-08-11T10:00:00.000Z";
@@ -312,7 +314,20 @@ async function addAnnotation(
       annotation: { type: "point", xPercent: 42, yPercent: 56 },
       comment: "Please retain the current hierarchy.",
       ...overrides
-    });
+  });
+}
+
+function collectNestedKeys(value: unknown, keys: string[] = []) {
+  if (!value || typeof value !== "object") return keys;
+  if (Array.isArray(value)) {
+    for (const item of value) collectNestedKeys(item, keys);
+    return keys;
+  }
+  for (const [key, nestedValue] of Object.entries(value)) {
+    keys.push(key);
+    collectNestedKeys(nestedValue, keys);
+  }
+  return keys;
 }
 
 beforeEach(async () => {
@@ -325,7 +340,7 @@ beforeEach(async () => {
   delete process.env.POSTGRES_PRISMA_URL;
   delete process.env.VERCEL;
   delete process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH;
-  vi.useFakeTimers();
+  vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(NOW));
   await seedFinalReview();
 });
@@ -386,46 +401,80 @@ describe("secure final-review share credentials", () => {
     expect((await readDb()).finalReviewShares[0]).not.toHaveProperty("credential");
   });
 
-  it("requires an explicit safe secret and rejects the documented development value in production", async () => {
-    process.env.VERCEL = "1";
-    const before = structuredClone(await readDb());
-
-    delete process.env.FINAL_REVIEW_LINK_SECRET;
-    const missing = await internalShare();
-    process.env.FINAL_REVIEW_LINK_SECRET = DEV_FINAL_REVIEW_LINK_SECRET;
-    const documentedDevelopmentValue = await internalShare();
-    process.env.FINAL_REVIEW_LINK_SECRET = "too-short";
-    const weakValue = await internalShare();
-
-    expect(missing.status).toBe(503);
-    expect(documentedDevelopmentValue.status).toBe(503);
-    expect(weakValue.status).toBe(503);
-    expect(missing.body.error).not.toContain("FINAL_REVIEW_LINK_SECRET");
-    expect(await readDb()).toEqual(before);
-
-    delete process.env.VERCEL;
-    const local = await internalShare();
-    expect(local.status).toBe(200);
-  });
-
-  it("refuses the operations-to-final share creation atomically when the production secret is unavailable", async () => {
-    await seedFinalReview({ status: "operation_review" });
-    await mutateDb((db) => {
-      db.finalReviewShares = [];
-    });
-    const before = structuredClone(await readDb());
+  it("rejects every invalid production secret format at the share-creation entrance using local durable JSON", async () => {
     process.env.NODE_ENV = "production";
     process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "1";
-    delete process.env.FINAL_REVIEW_LINK_SECRET;
+    delete process.env.VERCEL;
+    const invalidSecrets = [
+      undefined,
+      DEV_FINAL_REVIEW_LINK_SECRET,
+      "too-short",
+      "g".repeat(64),
+      "a".repeat(64),
+      "ab".repeat(32),
+      "0123456789abcdef".repeat(4),
+      `${"ab".repeat(31)}-x`
+    ];
 
-    const response = await request(app)
+    for (const invalidSecret of invalidSecrets) {
+      await seedFinalReview({ status: "operation_review" });
+      await mutateDb((db) => { db.finalReviewShares = []; });
+      const before = structuredClone(await readDb());
+      if (invalidSecret === undefined) delete process.env.FINAL_REVIEW_LINK_SECRET;
+      else process.env.FINAL_REVIEW_LINK_SECRET = invalidSecret;
+
+      const response = await request(app)
+        .post("/api/reviews/final-task/workflow-actions")
+        .set(operationsHeaders)
+        .send({ action: "submit_operations", submissionRound: 2 });
+
+      expect(response.status, `invalid secret case: ${invalidSecret ?? "missing"}`).toBe(503);
+      expect(response.body).toEqual({ error: "终审链接服务未配置" });
+      expect(await readDb()).toEqual(before);
+    }
+
+    process.env.FINAL_REVIEW_LINK_SECRET = TEST_SECRET;
+    const valid = await request(app)
       .post("/api/reviews/final-task/workflow-actions")
       .set(operationsHeaders)
       .send({ action: "submit_operations", submissionRound: 2 });
+    expect(valid.status).toBe(200);
+  });
+
+  it("rejects every invalid production secret format at public verification without a Vercel storage false positive", async () => {
+    process.env.NODE_ENV = "production";
+    delete process.env.VERCEL;
+    const invalidSecrets = [
+      undefined,
+      DEV_FINAL_REVIEW_LINK_SECRET,
+      "too-short",
+      "g".repeat(64),
+      "a".repeat(64),
+      "ab".repeat(32),
+      "0123456789abcdef".repeat(4),
+      `${"ab".repeat(31)}-x`
+    ];
+
+    for (const invalidSecret of invalidSecrets) {
+      if (invalidSecret === undefined) delete process.env.FINAL_REVIEW_LINK_SECRET;
+      else process.env.FINAL_REVIEW_LINK_SECRET = invalidSecret;
+      const response = await request(app).get(`/api/final-review/${expectedCredential()}`);
+      expect(response.status).toBe(503);
+      expect(response.body).toEqual({ error: "终审链接服务未配置" });
+    }
+
+    process.env.FINAL_REVIEW_LINK_SECRET = TEST_SECRET;
+    expect((await request(app).get(`/api/final-review/${expectedCredential()}`)).status).toBe(200);
+  });
+
+  it("reports missing Vercel durable storage separately from secret validation", async () => {
+    process.env.VERCEL = "1";
+    process.env.FINAL_REVIEW_LINK_SECRET = TEST_SECRET;
+    const response = await internalShare();
 
     expect(response.status).toBe(503);
-    expect(response.body.error).toBe("终审链接服务未配置");
-    expect(await readDb()).toEqual(before);
+    expect(response.body.error).toContain("持久数据库");
+    expect(response.body.error).not.toContain("终审链接服务未配置");
   });
 
   it("exempts only the exact known public route family from internal session access", async () => {
@@ -439,15 +488,134 @@ describe("secure final-review share credentials", () => {
     expect(unknownNested.status).toBe(401);
   });
 
+  it("rejects unknown final-review routes before the global large-body parser", async () => {
+    const linkCredential = expectedCredential();
+    const before = structuredClone(await readDb());
+    const malformedUnknown = await request(app)
+      .post(`/api/final-review/${linkCredential}/settings`)
+      .set("Content-Type", "application/json")
+      .send('{"large":');
+    const oversizedWrongMethod = await request(app)
+      .put(`/api/final-review/${linkCredential}/claim`)
+      .send({ large: "x".repeat(40_000) });
+
+    expect(malformedUnknown.status).toBe(401);
+    expect(oversizedWrongMethod.status).toBe(401);
+    expect(await readDb()).toEqual(before);
+  });
+
   it("uses a uniform 404 for an unknown public ID or invalid signature without leaking share metadata", async () => {
-    const invalid = await request(app).get(`/api/final-review/stable-public-id.${"a".repeat(43)}`);
-    const unknown = await request(app).get(`/api/final-review/unknown-public-id.${"a".repeat(43)}`);
+    const invalid = await request(app).get(`/api/final-review/stable-public-id.${"A".repeat(43)}`);
+    const unknown = await request(app).get(`/api/final-review/unknown-public-id.${"A".repeat(43)}`);
 
     expect(invalid.status).toBe(404);
     expect(unknown.status).toBe(404);
     expect(invalid.body).toEqual(unknown.body);
     expect(JSON.stringify(invalid.body)).not.toContain("final-task");
     expect(JSON.stringify(invalid.body)).not.toContain("stable-public-id");
+  });
+
+  it("rejects malformed credentials before storage reads and bad signatures before any durable mutation", async () => {
+    const readSpy = vi.spyOn(fs, "readFileSync");
+    const malformed = await request(app).get("/api/final-review/not-a-credential");
+    expect(malformed.status).toBe(404);
+    expect(readSpy).not.toHaveBeenCalled();
+    readSpy.mockRestore();
+
+    process.env.VERCEL = "1";
+    const invalidSignature = await request(app)
+      .get(`/api/final-review/stable-public-id.${"A".repeat(43)}`);
+    expect(invalidSignature.status).toBe(404);
+    expect(invalidSignature.body).toEqual({ error: "终审链接无效" });
+  });
+
+  it("rejects an oversized public JSON body at 32kb without touching review data", async () => {
+    const before = structuredClone(await readDb());
+    const response = await request(app)
+      .post(`/api/final-review/${expectedCredential()}/claim`)
+      .send({ reviewerName: "x".repeat(40_000) });
+
+    expect(response.status).toBe(413);
+    expect(response.body).toEqual({ error: "终审请求内容过大" });
+    expect(await readDb()).toEqual(before);
+  });
+
+  it("returns a safe non-cached JSON error for malformed public JSON", async () => {
+    const before = structuredClone(await readDb());
+
+    const response = await request(app)
+      .post(`/api/final-review/${expectedCredential()}/claim`)
+      .set("Content-Type", "application/json")
+      .send('{"reviewerName":');
+
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: "终审请求内容格式不合法" });
+    expect(response.headers["cache-control"]).toContain("no-store");
+    expect(response.headers["referrer-policy"]).toBe("no-referrer");
+    expect(await readDb()).toEqual(before);
+  });
+
+  it("rate-limits by IP and credential without blocking a different valid link", async () => {
+    process.env.FINAL_REVIEW_RATE_LIMIT_MAX = "2";
+    process.env.FINAL_REVIEW_IP_RATE_LIMIT_MAX = "20";
+    process.env.FINAL_REVIEW_RATE_LIMIT_WINDOW_MS = "60000";
+    const unknownCredential = `rate-limit-unknown.${"A".repeat(43)}`;
+
+    const first = await request(app).get(`/api/final-review/${unknownCredential}`).set("x-forwarded-for", "203.0.113.1");
+    const second = await request(app).get(`/api/final-review/${unknownCredential}`).set("x-forwarded-for", "203.0.113.2");
+    const limited = await request(app).get(`/api/final-review/${unknownCredential}`).set("x-forwarded-for", "203.0.113.3");
+    const valid = await request(app).get(`/api/final-review/${expectedCredential()}`).set("x-forwarded-for", "203.0.113.4");
+
+    expect([first.status, second.status, limited.status]).toEqual([404, 404, 429]);
+    expect(limited.body).toEqual({ error: "终审请求过于频繁，请稍后重试" });
+    expect(valid.status).toBe(200);
+  });
+
+  it("rate-limits one source that rotates valid-format credentials and keeps bucket storage bounded", async () => {
+    process.env.FINAL_REVIEW_RATE_LIMIT_MAX = "20";
+    process.env.FINAL_REVIEW_IP_RATE_LIMIT_MAX = "2";
+    process.env.FINAL_REVIEW_RATE_LIMIT_BUCKET_CAP = "3";
+    process.env.FINAL_REVIEW_RATE_LIMIT_WINDOW_MS = "60000";
+    const unknownCredential = (index: number) => `rotating-public-id-${index}.${"A".repeat(43)}`;
+
+    const first = await request(app).get(`/api/final-review/${unknownCredential(1)}`);
+    const second = await request(app).get(`/api/final-review/${unknownCredential(2)}`);
+    const limited = await request(app).get(`/api/final-review/${unknownCredential(3)}`);
+
+    expect([first.status, second.status, limited.status]).toEqual([404, 404, 429]);
+    expect(limited.body).toEqual({ error: "终审请求过于频繁，请稍后重试" });
+    expect(finalReviewRateLimitBucketCountsForTest()).toEqual({ credential: 2, ip: 1 });
+  });
+
+  it("uses Vercel's platform IP header only in Vercel mode", async () => {
+    process.env.VERCEL = "1";
+    process.env.FINAL_REVIEW_RATE_LIMIT_MAX = "20";
+    process.env.FINAL_REVIEW_IP_RATE_LIMIT_MAX = "1";
+    process.env.FINAL_REVIEW_RATE_LIMIT_WINDOW_MS = "60000";
+    const unknownCredential = (index: number) => `vercel-public-id-${index}.${"A".repeat(43)}`;
+
+    const first = await request(app)
+      .get(`/api/final-review/${unknownCredential(1)}`)
+      .set("x-vercel-forwarded-for", "203.0.113.10");
+    const sameIp = await request(app)
+      .get(`/api/final-review/${unknownCredential(2)}`)
+      .set("x-vercel-forwarded-for", "203.0.113.10");
+    const differentIp = await request(app)
+      .get(`/api/final-review/${unknownCredential(3)}`)
+      .set("x-vercel-forwarded-for", "203.0.113.11");
+
+    expect([first.status, sameIp.status, differentIp.status]).toEqual([404, 429, 404]);
+  });
+
+  it("sets private no-store and no-referrer headers on public and internal credential responses", async () => {
+    const publicResponse = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const internalResponse = await internalShare();
+
+    for (const response of [publicResponse, internalResponse]) {
+      expect(response.headers["cache-control"]).toContain("no-store");
+      expect(response.headers["cache-control"]).toContain("no-cache");
+      expect(response.headers["referrer-policy"]).toBe("no-referrer");
+    }
   });
 });
 
@@ -543,6 +711,305 @@ describe("internal final-share lifecycle", () => {
 
     expect(response.status).toBe(409);
     expect(await readDb()).toEqual(before);
+  });
+
+  it("renews the same expired claimed link with a supplemental draft and lets the original reviewer submit it", async () => {
+    const linkCredential = await credential();
+    await claim(linkCredential);
+    await addAnnotation(linkCredential, { comment: "Keep this supplemental draft across expiry." });
+    vi.setSystemTime(new Date("2026-08-19T10:00:00.000Z"));
+    expect((await request(app).get(`/api/final-review/${linkCredential}`)).status).toBe(410);
+
+    const renewed = await request(app)
+      .post("/api/reviews/final-task/final-share/renew")
+      .set(designerHeaders)
+      .send({ submissionRound: 2, reason: "The original final reviewer needs one more day to finish." });
+    const renewedDb = await readDb();
+
+    expect(renewed.status).toBe(200);
+    expect(renewed.body).toMatchObject({
+      credential: linkCredential,
+      relativeUrl: `/final-review/${linkCredential}`,
+      share: {
+        id: "share-current",
+        publicId: "stable-public-id",
+        status: "active",
+        reviewerName: "Fiona",
+        claimedAt: "2026-08-11T10:00:00.000Z",
+        expiresAt: "2026-08-26T10:00:00.000Z"
+      }
+    });
+    expect(renewedDb.finalReviewAnnotations[0]).toMatchObject({
+      kind: "supplemental",
+      draft: true,
+      comment: "Keep this supplemental draft across expiry."
+    });
+    expect(renewedDb.logs[0].action).toContain("The original final reviewer needs one more day to finish.");
+    expect((await request(app).get(`/api/final-review/${linkCredential}`)).status).toBe(200);
+
+    const submitted = await request(app)
+      .post(`/api/final-review/${linkCredential}/submit-feedback`)
+      .send({ reviewerName: "Fiona" });
+    expect(submitted.status).toBe(200);
+    expect(submitted.body).toMatchObject({ outcome: "supplemental_submitted" });
+  });
+
+  it("renews the same expired claimed link with a must-fix draft and preserves the design-return path", async () => {
+    const linkCredential = await credential();
+    await claim(linkCredential);
+    await addAnnotation(linkCredential, { kind: "must_fix", comment: "This blocking draft must survive expiry." });
+    vi.setSystemTime(new Date("2026-08-19T11:00:00.000Z"));
+    expect((await request(app).get(`/api/final-review/${linkCredential}`)).status).toBe(410);
+
+    const renewed = await request(app)
+      .post("/api/reviews/final-task/final-share/renew")
+      .set(designerHeaders)
+      .send({ submissionRound: 2, reason: "Continue the same blocking review with the same reviewer." });
+    expect(renewed.status).toBe(200);
+    expect(renewed.body.credential).toBe(linkCredential);
+    expect((await readDb()).finalReviewAnnotations[0]).toMatchObject({ kind: "must_fix", draft: true });
+
+    const returned = await request(app)
+      .post(`/api/final-review/${linkCredential}/submit-feedback`)
+      .send({ reviewerName: "Fiona", reason: "The blocking draft is confirmed." });
+    const db = await readDb();
+    expect(returned.status).toBe(200);
+    expect(returned.body).toMatchObject({ outcome: "revision_requested" });
+    expect(db.tasks[0].status).toBe("needs_revision");
+    expect(db.reviewReturns.filter((item) => item.submissionRound === 2)).toHaveLength(1);
+  });
+
+  it("renews the unique expired draft-owning link even when older expired history exists", async () => {
+    const linkCredential = await credential();
+    await claim(linkCredential);
+    await addAnnotation(linkCredential, { comment: "The current draft owner must be selected." });
+    await mutateDb((db) => {
+      db.finalReviewShares.unshift({
+        id: "older-expired-share",
+        taskId: "final-task",
+        submissionRound: 2,
+        publicId: "older-expired-public-id",
+        status: "expired",
+        createdAt: "2026-08-01T10:00:00.000Z",
+        expiresAt: "2026-08-08T10:00:00.000Z",
+        completedAt: "2026-08-08T10:00:00.000Z"
+      });
+    });
+    vi.setSystemTime(new Date("2026-08-19T11:30:00.000Z"));
+    expect((await request(app).get(`/api/final-review/${linkCredential}`)).status).toBe(410);
+
+    const renewed = await request(app)
+      .post("/api/reviews/final-task/final-share/renew")
+      .set(designerHeaders)
+      .send({ submissionRound: 2, reason: "Resume the only link that owns a current draft." });
+    const db = await readDb();
+
+    expect(renewed.status).toBe(200);
+    expect(renewed.body.credential).toBe(linkCredential);
+    expect(db.finalReviewShares.map((share) => share.status)).toEqual(["expired", "active"]);
+    expect(db.finalReviewAnnotations).toEqual([expect.objectContaining({ shareId: "share-current", draft: true })]);
+  });
+
+  it("allows an authorized emergency revoke with drafts, preserves them as cancelled history, and unblocks a new link", async () => {
+    const linkCredential = await credential();
+    await claim(linkCredential);
+    await addAnnotation(linkCredential, { comment: "Supplemental abandoned draft" });
+    await addAnnotation(linkCredential, { kind: "must_fix", comment: "Must-fix abandoned draft" });
+    vi.setSystemTime(new Date("2026-08-19T12:00:00.000Z"));
+    expect((await request(app).get(`/api/final-review/${linkCredential}`)).status).toBe(410);
+
+    const revoked = await request(app)
+      .post("/api/reviews/final-task/final-share/revoke")
+      .set(designerHeaders)
+      .send({ submissionRound: 2, reason: "The link was exposed and must be replaced immediately." });
+    let db = await readDb();
+
+    expect(revoked.status).toBe(200);
+    expect(revoked.body).toMatchObject({ share: { status: "revoked" }, cancelledDraftCount: 2 });
+    expect(db.finalReviewAnnotations).toHaveLength(2);
+    for (const annotation of db.finalReviewAnnotations) {
+      expect(annotation).toMatchObject({
+        status: "cancelled",
+        draft: false,
+        cancelledAt: "2026-08-19T12:00:00.000Z",
+        cancelledReason: "The link was exposed and must be replaced immediately.",
+        cancelledByName: "Hale",
+        cancelledByRole: "设计师"
+      });
+      expect(annotation.submittedAt).toBeUndefined();
+    }
+    expect(db.logs[0].action).toContain("The link was exposed and must be replaced immediately.");
+    expect(db.logs[0].action).toContain("2");
+    expect((await request(app).get(`/api/final-review/${linkCredential}`)).status).toBe(410);
+
+    const regenerated = await request(app)
+      .post("/api/reviews/final-task/final-share/regenerate")
+      .set(designerHeaders)
+      .send({ submissionRound: 2 });
+    expect(regenerated.status).toBe(200);
+    const newCredential = regenerated.body.credential;
+    const newPayload = await request(app).get(`/api/final-review/${newCredential}`);
+    expect(newPayload.body.finalAnnotations).toEqual([]);
+    await claim(newCredential);
+    const approved = await request(app)
+      .post(`/api/final-review/${newCredential}/approve`)
+      .send({ reviewerName: "Fiona" });
+    db = await readDb();
+    expect(approved.status).toBe(200);
+    expect(db.tasks[0].status).toBe("archived");
+    expect(db.finalReviewAnnotations).toHaveLength(2);
+  });
+
+  it("emergency-revokes every duplicated live share and preserves all drafts as cancelled history", async () => {
+    await seedFinalReview({ duplicateLiveShare: true });
+    await mutateDb((db) => {
+      const liveShares = [...db.finalReviewShares];
+      db.finalReviewShares.push({
+        id: "expired-without-drafts",
+        taskId: "final-task",
+        submissionRound: 2,
+        publicId: "expired-without-drafts-public-id",
+        status: "expired",
+        createdAt: "2026-08-01T10:00:00.000Z",
+        expiresAt: "2026-08-08T10:00:00.000Z"
+      });
+      for (const [index, share] of liveShares.entries()) {
+        db.finalReviewAnnotations.push({
+          id: `duplicate-live-draft-${index}`,
+          shareId: share.id,
+          taskId: "final-task",
+          frameId: "frame-current",
+          submissionRound: 2,
+          kind: index === 0 ? "supplemental" : "must_fix",
+          annotation: { type: "point", xPercent: 20 + index, yPercent: 30, source: "manual" },
+          comment: `Preserve duplicate live draft ${index}`,
+          reviewerName: "Fiona",
+          status: "active",
+          draft: true,
+          createdAt: NOW
+        });
+      }
+    });
+
+    const revoked = await request(app)
+      .post("/api/reviews/final-task/final-share/revoke")
+      .set(adminHeaders)
+      .send({ submissionRound: 2, reason: "Emergency recovery from duplicate live links." });
+    const db = await readDb();
+
+    expect(revoked.status).toBe(200);
+    expect(revoked.body).toMatchObject({ cancelledDraftCount: 2, retiredShareCount: 3 });
+    expect(db.finalReviewShares.map((share) => share.status)).toEqual(["revoked", "revoked", "revoked"]);
+    expect(db.finalReviewAnnotations).toEqual([
+      expect.objectContaining({ status: "cancelled", draft: false, cancelledReason: "Emergency recovery from duplicate live links." }),
+      expect.objectContaining({ status: "cancelled", draft: false, cancelledReason: "Emergency recovery from duplicate live links." })
+    ]);
+    expect(db.logs[0].action).toContain("3 条终审分享");
+    expect((await request(app)
+      .post("/api/reviews/final-task/final-share/regenerate")
+      .set(adminHeaders)
+      .send({ submissionRound: 2 })).status).toBe(200);
+  });
+
+  it("emergency-revokes every expired draft-owning share so abnormal history cannot deadlock the round", async () => {
+    await mutateDb((db) => {
+      db.finalReviewShares[0].status = "expired";
+      db.finalReviewShares.push({
+        id: "second-expired-draft-share",
+        taskId: "final-task",
+        submissionRound: 2,
+        publicId: "second-expired-public-id",
+        status: "expired",
+        createdAt: "2026-08-10T09:00:00.000Z",
+        expiresAt: "2026-08-10T09:30:00.000Z"
+      });
+      for (const [index, share] of db.finalReviewShares.entries()) {
+        db.finalReviewAnnotations.push({
+          id: `expired-draft-${index}`,
+          shareId: share.id,
+          taskId: "final-task",
+          frameId: "frame-current",
+          submissionRound: 2,
+          kind: "must_fix",
+          annotation: { type: "point", xPercent: 25 + index, yPercent: 35, source: "manual" },
+          comment: `Preserve expired draft ${index}`,
+          reviewerName: "Fiona",
+          status: "active",
+          draft: true,
+          createdAt: NOW
+        });
+      }
+    });
+
+    const revoked = await request(app)
+      .post("/api/reviews/final-task/final-share/revoke")
+      .set(designerHeaders)
+      .send({ submissionRound: 2, reason: "Cancel every abandoned expired draft." });
+    const db = await readDb();
+
+    expect(revoked.status).toBe(200);
+    expect(revoked.body).toMatchObject({ cancelledDraftCount: 2, retiredShareCount: 2 });
+    expect(db.finalReviewShares.map((share) => share.status)).toEqual(["revoked", "revoked"]);
+    expect(db.finalReviewAnnotations.every((annotation) => annotation.status === "cancelled" && !annotation.draft)).toBe(true);
+    expect((await request(app)
+      .post("/api/reviews/final-task/final-share/regenerate")
+      .set(designerHeaders)
+      .send({ submissionRound: 2 })).status).toBe(200);
+  });
+
+  it("revokes a valid paused operations-supplement share and resolves the linked return", async () => {
+    await seedFinalReview({ status: "operation_review", shareStatus: "paused", reviewerName: "Fiona" });
+    await mutateDb((db) => {
+      db.reviewReturns.push({
+        id: "paused-return-to-cancel",
+        taskId: "final-task",
+        submissionRound: 2,
+        kind: "review_supplement",
+        fromStage: "final_review",
+        targetStage: "operation_review",
+        resumeStage: "final_review",
+        reason: "Need operations evidence.",
+        status: "open",
+        actorName: "Fiona",
+        actorRole: "终审人员",
+        finalReviewShareId: "share-current",
+        createdAt: NOW
+      }, {
+        id: "stale-unlinked-paused-return",
+        taskId: "final-task",
+        submissionRound: 2,
+        kind: "review_supplement",
+        fromStage: "final_review",
+        targetStage: "operation_review",
+        resumeStage: "final_review",
+        reason: "Stale duplicate supplement.",
+        status: "open",
+        actorName: "Fiona",
+        actorRole: "终审人员",
+        finalReviewShareId: "missing-share",
+        createdAt: NOW
+      });
+    });
+
+    const revoked = await request(app)
+      .post("/api/reviews/final-task/final-share/revoke")
+      .set(adminHeaders)
+      .send({ submissionRound: 2, reason: "The paused link was exposed; cancel the supplement request." });
+    const db = await readDb();
+
+    expect(revoked.status).toBe(200);
+    expect(db.tasks[0]).toMatchObject({ status: "final_review", updatedAt: NOW });
+    expect(db.finalReviewShares[0]).toMatchObject({ status: "revoked", completedAt: NOW });
+    expect(db.reviewReturns).toEqual([
+      expect.objectContaining({ status: "resolved", resolvedAt: NOW }),
+      expect.objectContaining({ status: "resolved", resolvedAt: NOW })
+    ]);
+    expect(db.logs[0].action).toContain("结束 2 条运营补充");
+    expect(db.logs[0].action).toContain("The paused link was exposed");
+    expect((await request(app)
+      .post("/api/reviews/final-task/final-share/regenerate")
+      .set(adminHeaders)
+      .send({ submissionRound: 2 })).status).toBe(200);
   });
 
   it("keeps submitted current-round feedback visible after a safe link regeneration", async () => {
@@ -748,6 +1215,223 @@ describe("public share state and payload", () => {
     ]) {
       expect(serialized).not.toContain(forbidden);
     }
+  });
+
+  it("deeply whitelists nested scores, issue annotations, moderation snapshots, and final annotations", async () => {
+    await mutateDb((db) => {
+      const task = db.tasks.find((item) => item.id === "final-task") as any;
+      task.title = { credential: "project-title-secret" };
+      task.contentType = { nested: { signature: "project-content-secret" } };
+      task.submitterName = { rawAiResponse: "project-designer-secret" };
+      const submission = db.submissions.find((item) => item.id === "submission-v2") as any;
+      submission.createdAt = { taskId: "submission-time-secret" };
+      const frame = db.frames.find((item) => item.id === "frame-current") as any;
+      frame.frameName = { credential: "frame-name-secret" };
+      frame.thumbnailUrl = { nested: { signature: "frame-image-secret" } };
+      const result = db.results.find((item) => item.id === "result-current") as any;
+      result.totalScore = { credential: "ai-score-secret" };
+      result.conclusion = { rawAiResponse: "ai-conclusion-secret" };
+      result.dimensionScores.brand_consistency = {
+        score: 23,
+        max_score: 25,
+        comment: "Evidence",
+        comment_i18n: { zh: "证据", en: "Evidence", credential: "score-i18n-secret" },
+        deduction_items: ["Valid deduction", { credential: "score-array-secret" }],
+        deduction_items_i18n: [{ zh: "有效扣分", en: "Valid deduction", signature: "score-localized-secret" }],
+        credential: "score-secret",
+        nested: { taskId: "score-task-secret" }
+      };
+      result.dimensionScores.credential = { score: 0, max_score: 0, comment: "unknown-dimension-secret" };
+      const issue = db.issues.find((item) => item.id === "issue-current") as any;
+      issue.annotationSuggestion.credential = "issue-annotation-secret";
+      issue.annotationSuggestion.nested = { signature: "issue-nested-secret" };
+      issue.i18n = {
+        title: { zh: "标题", en: "Title", credential: "issue-i18n-secret" },
+        credential: { rawAiResponse: "issue-i18n-raw-secret" }
+      };
+      const moderation = db.issueModerations.find((item) => item.id === "moderation-current") as any;
+      moderation.before.annotationSuggestion = {
+        type: "point",
+        xPercent: 10,
+        yPercent: 20,
+        credential: "moderation-before-secret"
+      };
+      moderation.after.annotationSuggestion = {
+        type: "rect",
+        xPercent: 10,
+        yPercent: 20,
+        widthPercent: 30,
+        heightPercent: 40,
+        signature: "moderation-after-secret"
+      };
+      const operationReview = db.operationReviews.find((item) => item.id === "operation-current") as any;
+      operationReview.comment = { credential: "operation-comment-secret" };
+      const priorSubmission = db.submissions.find((item) => item.id === "submission-v1") as any;
+      priorSubmission.createdAt = { shareId: "history-submitted-secret" };
+      const priorResult = db.results.find((item) => item.id === "result-history") as any;
+      priorResult.conclusion = { signature: "history-conclusion-secret" };
+      const share = db.finalReviewShares.find((item) => item.id === "share-current") as any;
+      share.firstOpenedAt = { credential: "share-opened-secret" };
+      share.reviewerName = { signature: "share-reviewer-secret" };
+      db.directorDecisions.push({
+        id: "injected-decision",
+        taskId: "final-task",
+        submissionRound: 2,
+        reviewerName: { credential: "decision-reviewer-secret" },
+        decision: "通过",
+        reason: { rawAiResponse: "decision-reason-secret" },
+        createdAt: NOW
+      } as any);
+      db.finalReviewAnnotations.push({
+        id: "injected-final-annotation",
+        shareId: "share-current",
+        taskId: "final-task",
+        frameId: "frame-current",
+        submissionRound: 2,
+        kind: "supplemental",
+        annotation: {
+          type: "point",
+          xPercent: 12,
+          yPercent: 34,
+          source: "manual",
+          credential: "final-annotation-secret",
+          nested: { shareId: "final-share-secret" }
+        },
+        comment: "Safe final comment",
+        reviewerName: "Fiona",
+        status: "active",
+        draft: true,
+        createdAt: NOW
+      } as any);
+    });
+
+    const response = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const serialized = JSON.stringify(response.body);
+    const nestedKeys = collectNestedKeys(response.body);
+
+    expect(response.status).toBe(200);
+    expect(response.body.aiEvidence.dimensionScores.brand_consistency).toEqual({
+      score: 23,
+      max_score: 25,
+      comment: "Evidence",
+      comment_i18n: { zh: "证据", en: "Evidence" },
+      deduction_items: ["Valid deduction"],
+      deduction_items_i18n: [{ zh: "有效扣分", en: "Valid deduction" }]
+    });
+    expect(response.body.finalAnnotations[0].annotation).toEqual({
+      type: "point",
+      xPercent: 12,
+      yPercent: 34,
+      source: "manual"
+    });
+    for (const forbiddenKey of ["credential", "signature", "taskId", "shareId", "rawAiResponse", "nested"]) {
+      expect(nestedKeys).not.toContain(forbiddenKey);
+    }
+    for (const forbiddenValue of [
+      "score-secret",
+      "score-i18n-secret",
+      "score-array-secret",
+      "score-localized-secret",
+      "score-task-secret",
+      "unknown-dimension-secret",
+      "issue-annotation-secret",
+      "issue-nested-secret",
+      "issue-i18n-secret",
+      "issue-i18n-raw-secret",
+      "moderation-before-secret",
+      "moderation-after-secret",
+      "final-annotation-secret",
+      "final-share-secret",
+      "project-title-secret",
+      "project-content-secret",
+      "project-designer-secret",
+      "submission-time-secret",
+      "frame-name-secret",
+      "frame-image-secret",
+      "ai-score-secret",
+      "ai-conclusion-secret",
+      "operation-comment-secret",
+      "history-submitted-secret",
+      "history-conclusion-secret",
+      "share-opened-secret",
+      "share-reviewer-secret",
+      "decision-reviewer-secret",
+      "decision-reason-secret"
+    ]) {
+      expect(serialized).not.toContain(forbiddenValue);
+    }
+  });
+
+  it("deeply whitelists terminal public error summaries from anomalous stored share fields", async () => {
+    await seedFinalReview({ shareStatus: "approved" });
+    await mutateDb((db) => {
+      const share = db.finalReviewShares[0] as any;
+      share.outcome = { credential: "terminal-outcome-secret" };
+      share.completedAt = { rawAiResponse: "terminal-completed-secret" };
+    });
+
+    const response = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const serialized = JSON.stringify(response.body);
+
+    expect(response.status).toBe(410);
+    expect(response.body).toEqual({ error: "本次终审已经完成", state: "approved" });
+    expect(collectNestedKeys(response.body)).not.toContain("credential");
+    expect(collectNestedKeys(response.body)).not.toContain("rawAiResponse");
+    expect(serialized).not.toContain("terminal-outcome-secret");
+    expect(serialized).not.toContain("terminal-completed-secret");
+  });
+
+  it("does not treat truthy non-timestamp submission fields as formal feedback", async () => {
+    await mutateDb((db) => {
+      db.finalReviewShares.push({
+        id: "retired-malformed-share",
+        taskId: "final-task",
+        submissionRound: 2,
+        publicId: "retired-malformed-public-id",
+        status: "revoked",
+        createdAt: NOW,
+        expiresAt: EXPIRES_AT
+      });
+      const invalidSubmittedValues = [
+        { credential: "malformed-object" },
+        "0",
+        "1",
+        "2026",
+        "08/11/2026",
+        "2026-08-11junk"
+      ];
+      for (const [index, submittedAt] of invalidSubmittedValues.entries()) {
+        db.finalReviewAnnotations.push({
+          id: `malformed-submission-${index}`,
+          shareId: index === 0 ? "share-current" : "retired-malformed-share",
+          taskId: "final-task",
+          frameId: "frame-current",
+          submissionRound: 2,
+          kind: "supplemental",
+          annotation: { type: "point", xPercent: 20, yPercent: 30, source: "manual" },
+          comment: `Malformed submission secret ${index}`,
+          reviewerName: "Fiona",
+          status: "active",
+          draft: false,
+          createdAt: NOW,
+          submittedAt
+        } as any);
+      }
+    });
+
+    const payload = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    expect(payload.status).toBe(200);
+    expect(payload.body.finalAnnotations).toEqual([]);
+    expect(JSON.stringify(payload.body)).not.toContain("Malformed submission secret");
+    const internalDetail = await request(app).get("/api/reviews/final-task").set(designerHeaders);
+    expect(internalDetail.body.finalReviewAnnotations).toEqual([]);
+
+    await claim(expectedCredential());
+    const submit = await request(app)
+      .post(`/api/final-review/${expectedCredential()}/submit-feedback`)
+      .send({ reviewerName: "Fiona" });
+    expect(submit.status).toBe(400);
+    expect(submit.body).toEqual({ error: "没有待提交的终审反馈" });
   });
 
   it("records first-open only after a valid active read", async () => {
@@ -1186,50 +1870,177 @@ describe("feedback, supplement, and approval mutations", () => {
     expect(await readDb()).toEqual(before);
   });
 
-  it("serializes concurrent approvals and two initially valid approval-versus-return commands", async () => {
+  it("serializes two concurrent public supplemental submissions so only one becomes formal", async () => {
+    const linkCredential = await credential();
+    await claim(linkCredential);
+    await addAnnotation(linkCredential, { comment: "Submit exactly once" });
+
+    const submissions = await Promise.all([
+      request(app).post(`/api/final-review/${linkCredential}/submit-feedback`).send({ reviewerName: "Fiona" }),
+      request(app).post(`/api/final-review/${linkCredential}/submit-feedback`).send({ reviewerName: "Fiona" })
+    ]);
+    const db = await readDb() as any;
+
+    expect(submissions.map((response) => response.status).sort()).toEqual([200, 409]);
+    expect(db.tasks[0].status).toBe("final_review");
+    expect(db.finalReviewShares[0].status).toBe("active");
+    expect(db.finalReviewAnnotations).toEqual([expect.objectContaining({ draft: false, submittedAt: NOW })]);
+    expect(db.reviewReturns.filter((item: any) => item.submissionRound === 2)).toHaveLength(0);
+    expect(db.directorDecisions.filter((item: any) => item.submissionRound === 2)).toHaveLength(0);
+    expect(db.logs.filter((item: any) => item.action === "提交终审补充意见")).toHaveLength(1);
+  });
+
+  it("serializes public approve against operations supplement in both initially-valid orders", async () => {
     let linkCredential = await credential();
     await claim(linkCredential);
-    const approvals = await Promise.all([
+    const approveFirst = await Promise.all([
       request(app).post(`/api/final-review/${linkCredential}/approve`).send({ reviewerName: "Fiona" }),
-      request(app).post(`/api/final-review/${linkCredential}/approve`).send({ reviewerName: "Fiona" })
+      request(app)
+        .post(`/api/final-review/${linkCredential}/request-operations-supplement`)
+        .send({ reviewerName: "Fiona", reason: "Need channel confirmation" })
     ]);
     let db = await readDb() as any;
-    expect(approvals.map((response) => response.status).sort()).toEqual([200, 409]);
-    expect(db.directorDecisions.filter((item: any) => item.submissionRound === 2)).toHaveLength(1);
-    expect(db.logs.filter((item: any) => item.action.includes("终审通过"))).toHaveLength(1);
-
-    const approveCommand = () => mutateDb((currentDb) => approveFinalReview(
-      currentDb,
-      linkCredential,
-      { reviewerName: "Fiona" }
-    ));
-    const returnCommand = () => mutateDb((currentDb) => executeWorkflowAction(
-      currentDb,
-      "final-task",
-      { action: "request_design_revision", submissionRound: 2, reason: "Return once" },
-      { actorName: "Fiona", actorRole: "终审人员" }
-    ));
-
-    await seedFinalReview({ reviewerName: "Fiona" });
-    linkCredential = await credential();
-    const approveFirst = await Promise.allSettled([approveCommand(), returnCommand()]);
-    expect(approveFirst.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
-    expect((approveFirst.find((result) => result.status === "rejected") as PromiseRejectedResult).reason)
-      .toMatchObject({ status: 409 });
-    db = await readDb() as any;
-    expect(db.directorDecisions.filter((item: any) => item.submissionRound === 2)).toHaveLength(1);
+    expect(approveFirst.map((response) => response.status).sort()).toEqual([200, 409]);
+    expect(db.tasks[0].status).toBe("archived");
+    expect(db.finalReviewShares[0].status).toBe("approved");
+    expect(db.finalReviewAnnotations).toHaveLength(0);
     expect(db.reviewReturns.filter((item: any) => item.submissionRound === 2)).toHaveLength(0);
-    expect(db.logs.filter((item: any) => item.action.includes("终审通过"))).toHaveLength(1);
+    expect(db.directorDecisions.filter((item: any) => item.submissionRound === 2)).toHaveLength(1);
+    expect(db.logs.filter((item: any) => item.action === "终审通过并归档")).toHaveLength(1);
+    expect(db.logs.filter((item: any) => item.action.includes("请求运营审核补充"))).toHaveLength(0);
 
     await seedFinalReview({ reviewerName: "Fiona" });
     linkCredential = await credential();
-    const returnFirst = await Promise.allSettled([returnCommand(), approveCommand()]);
-    expect(returnFirst.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
-    expect((returnFirst.find((result) => result.status === "rejected") as PromiseRejectedResult).reason)
-      .toMatchObject({ status: 409 });
+    const supplementFirst = await Promise.all([
+      request(app)
+        .post(`/api/final-review/${linkCredential}/request-operations-supplement`)
+        .send({ reviewerName: "Fiona", reason: "Need channel confirmation" }),
+      request(app).post(`/api/final-review/${linkCredential}/approve`).send({ reviewerName: "Fiona" })
+    ]);
     db = await readDb() as any;
+    expect(supplementFirst.map((response) => response.status).sort()).toEqual([200, 423]);
+    expect(db.tasks[0].status).toBe("operation_review");
+    expect(db.finalReviewShares[0].status).toBe("paused");
+    expect(db.finalReviewAnnotations).toHaveLength(0);
     expect(db.reviewReturns.filter((item: any) => item.submissionRound === 2)).toHaveLength(1);
     expect(db.directorDecisions.filter((item: any) => item.submissionRound === 2)).toHaveLength(0);
-    expect(db.logs.filter((item: any) => item.action.includes("退回设计修改"))).toHaveLength(1);
+    expect(db.logs.filter((item: any) => item.action.includes("请求运营审核补充"))).toHaveLength(1);
+    expect(db.logs.filter((item: any) => item.action === "终审通过并归档")).toHaveLength(0);
+  });
+
+  it("serializes public approve against must-fix draft creation in both initially-valid orders", async () => {
+    let linkCredential = await credential();
+    await claim(linkCredential);
+    const createMustFix = () => request(app)
+      .post(`/api/final-review/${linkCredential}/annotations`)
+      .send({
+        reviewerName: "Fiona",
+        frameId: "frame-current",
+        kind: "must_fix",
+        annotation: { type: "point", xPercent: 42, yPercent: 56 },
+        comment: "Concurrent blocking issue"
+      });
+    const approveFirst = await Promise.all([
+      request(app).post(`/api/final-review/${linkCredential}/approve`).send({ reviewerName: "Fiona" }),
+      createMustFix()
+    ]);
+    let db = await readDb() as any;
+    expect(approveFirst.map((response) => response.status).sort()).toEqual([200, 409]);
+    expect(db.tasks[0].status).toBe("archived");
+    expect(db.finalReviewShares[0].status).toBe("approved");
+    expect(db.finalReviewAnnotations).toHaveLength(0);
+    expect(db.reviewReturns.filter((item: any) => item.submissionRound === 2)).toHaveLength(0);
+    expect(db.directorDecisions.filter((item: any) => item.submissionRound === 2)).toHaveLength(1);
+    expect(db.logs.filter((item: any) => item.action === "终审通过并归档")).toHaveLength(1);
+
+    await seedFinalReview({ reviewerName: "Fiona" });
+    linkCredential = await credential();
+    const annotationFirst = await Promise.all([
+      createMustFix(),
+      request(app).post(`/api/final-review/${linkCredential}/approve`).send({ reviewerName: "Fiona" })
+    ]);
+    db = await readDb() as any;
+    expect(annotationFirst.map((response) => response.status).sort()).toEqual([201, 409]);
+    expect(db.tasks[0].status).toBe("final_review");
+    expect(db.finalReviewShares[0].status).toBe("active");
+    expect(db.finalReviewAnnotations).toEqual([expect.objectContaining({ kind: "must_fix", draft: true })]);
+    expect(db.reviewReturns.filter((item: any) => item.submissionRound === 2)).toHaveLength(0);
+    expect(db.directorDecisions.filter((item: any) => item.submissionRound === 2)).toHaveLength(0);
+    expect(db.logs.filter((item: any) => item.action === "终审通过并归档")).toHaveLength(0);
+  });
+
+  it("retires anomalous live final-review shares in the same mutation that withdraws or voids a task", async () => {
+    await seedFinalReview({ status: "needs_revision", shareStatus: "active" });
+    await mutateDb((db) => { db.finalReviewShares[0].outcome = "approved"; });
+
+    const withdrawn = await request(app)
+      .post("/api/reviews/final-task/withdraw")
+      .set(designerHeaders);
+    let db = await readDb();
+
+    expect(withdrawn.status).toBe(200);
+    expect(db.tasks[0].status).toBe("withdrawn");
+    expect(db.finalReviewShares[0]).toMatchObject({
+      status: "revoked",
+      lastActionAt: NOW,
+      completedAt: NOW
+    });
+    expect(db.finalReviewShares[0].outcome).toBeUndefined();
+
+    await seedFinalReview({ status: "archived", shareStatus: "paused" });
+    await mutateDb((db) => { db.finalReviewShares[0].outcome = "revision_requested"; });
+    const voided = await request(app)
+      .delete("/api/reviews/final-task")
+      .set(designerHeaders);
+    db = await readDb();
+
+    expect(voided.status).toBe(200);
+    expect(db.tasks[0].status).toBe("voided");
+    expect(db.finalReviewShares[0]).toMatchObject({
+      status: "revoked",
+      lastActionAt: NOW,
+      completedAt: NOW
+    });
+    expect(db.finalReviewShares[0].outcome).toBeUndefined();
+  });
+
+  it("safely normalizes legacy active or paused shares that belong to terminal tasks", async () => {
+    const legacy = createEmptyDb();
+    legacy.tasks.push(
+      currentTask("withdrawn"),
+      { ...currentTask("voided"), id: "voided-task", title: "Voided task" }
+    );
+    legacy.finalReviewShares.push(
+      {
+        id: "withdrawn-share",
+        taskId: "final-task",
+        submissionRound: 2,
+        publicId: "withdrawn-public-id",
+        status: "active",
+        outcome: "approved",
+        createdAt: "2026-08-10T10:00:00.000Z",
+        expiresAt: EXPIRES_AT
+      },
+      {
+        id: "voided-share",
+        taskId: "voided-task",
+        submissionRound: 2,
+        publicId: "voided-public-id",
+        status: "paused",
+        outcome: "revision_requested",
+        createdAt: "2026-08-10T10:00:00.000Z",
+        expiresAt: EXPIRES_AT
+      }
+    );
+    fs.writeFileSync(process.env.REVIEWS_DB_PATH!, JSON.stringify(legacy, null, 2));
+
+    const normalized = await readDb();
+
+    expect(normalized.finalReviewShares).toEqual([
+      expect.objectContaining({ status: "revoked", lastActionAt: NOW, completedAt: NOW }),
+      expect.objectContaining({ status: "revoked", lastActionAt: NOW, completedAt: NOW })
+    ]);
+    expect(normalized.finalReviewShares[0]).not.toHaveProperty("outcome");
+    expect(normalized.finalReviewShares[1]).not.toHaveProperty("outcome");
   });
 });
