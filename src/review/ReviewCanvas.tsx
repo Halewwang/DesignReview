@@ -27,6 +27,7 @@ export type ReviewCanvasProps<IssueType extends ReviewCanvasIssue = ReviewCanvas
   getIssueNumber: (issue: IssueType, fallbackIndex: number) => number;
   onIssueFocus?: (issue: IssueType) => void;
   emptyImageLabel: string;
+  interactiveOverlay?: ReactNode;
 };
 
 export function ReviewCanvas<IssueType extends ReviewCanvasIssue>({
@@ -39,7 +40,8 @@ export function ReviewCanvas<IssueType extends ReviewCanvasIssue>({
   getIssueAccessibleName,
   getIssueNumber,
   onIssueFocus,
-  emptyImageLabel
+  emptyImageLabel,
+  interactiveOverlay
 }: ReviewCanvasProps<IssueType>) {
   const imageUrl = frame?.exportedImageUrl || frame?.thumbnailUrl;
   return (
@@ -98,6 +100,7 @@ export function ReviewCanvas<IssueType extends ReviewCanvasIssue>({
                 );
               })}
             </div>
+            {interactiveOverlay}
           </div>
         ) : <div className="empty">{emptyImageLabel}</div>}
       </div>

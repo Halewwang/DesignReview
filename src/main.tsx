@@ -40,6 +40,8 @@ import { FinalSharePanel } from "./review/FinalSharePanel";
 import { selectRoundShare } from "./review/finalSharePresentation";
 import { createInternalReviewActions, type InternalFinalShare, type InternalReviewRequest } from "./review/internalReviewApi";
 import { CurrentRoundBusinessActions, WorkflowActionPanel, type OpenReviewReturn } from "./review/WorkflowActionPanel";
+import { FinalReviewPage } from "./final-review/FinalReviewPage";
+import { resolveFinalReviewRouteAccess } from "./final-review/finalReviewApi";
 
 type ContentType = "电商页面" | "Amazon A+ 页面" | "官网 Banner";
 
@@ -2347,4 +2349,7 @@ function useApi<T>(url: string, session: Session, fallback: T) {
 
 const rootElement = document.getElementById("root")!;
 const appRoot = ((globalThis as any).__emkeReviewRoot ??= createRoot(rootElement));
-appRoot.render(<App />);
+const finalReviewRoute = resolveFinalReviewRouteAccess();
+appRoot.render(finalReviewRoute.isFinalReviewRoute
+  ? <FinalReviewPage publicId={finalReviewRoute.publicId} api={finalReviewRoute.api} credentialAvailable={finalReviewRoute.credentialAvailable} />
+  : <App />);
