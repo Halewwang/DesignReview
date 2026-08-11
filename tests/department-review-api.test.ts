@@ -248,6 +248,115 @@ describe("department moderation history", () => {
     expect(detail.body.effectiveIssues.find((item: any) => item.id === "issue-ai-current")).toMatchObject({ excluded: true });
     expect(detail.body.baseIssues.map((item: any) => item.id)).toContain("issue-ai-current");
   });
+
+  it("preserves a department annotation when a legacy location repair also matches", async () => {
+    await mutateDb((db) => {
+      const baseIssue = db.issues.find((item) => item.id === "issue-ai-current")!;
+      baseIssue.relatedStandardSection = "Design Principles";
+      baseIssue.locationDescription = "主视觉右侧卖点区域";
+    });
+    expect((await moderate("issue-ai-current", {
+      action: "update",
+      reason: "人工重新标注",
+      changes: { annotationSuggestion: { type: "point", xPercent: 44, yPercent: 55 } }
+    })).status).toBe(201);
+
+    const detail = await request(app).get("/api/reviews/department-task").set(departmentHeaders);
+    expect(detail.body.effectiveIssues.find((item: any) => item.id === "issue-ai-current").annotationSuggestion).toMatchObject({
+      type: "point",
+      xPercent: 44,
+      yPercent: 55,
+      source: "manual"
+    });
+  });
+
+  it("does not remove a department annotation whose coordinates equal a legacy placeholder", async () => {
+    expect((await moderate("issue-ai-current", {
+      action: "update",
+      reason: "人工确认此范围准确",
+      changes: {
+        annotationSuggestion: { type: "rect", xPercent: 7, yPercent: 28, widthPercent: 36, heightPercent: 30 }
+      }
+    })).status).toBe(201);
+
+    const detail = await request(app).get("/api/reviews/department-task").set(departmentHeaders);
+    expect(detail.body.effectiveIssues.find((item: any) => item.id === "issue-ai-current").annotationSuggestion).toMatchObject({
+      type: "rect",
+      xPercent: 7,
+      yPercent: 28,
+      widthPercent: 36,
+      heightPercent: 30,
+      source: "manual"
+    });
+  });
+
+  it("never applies an AI legacy display repair to a department-origin base issue", async () => {
+    await mutateDb((db) => {
+      db.issues.push(issue({
+        id: "department-origin-special-location",
+        origin: "department",
+        authorName: "Mina",
+        authorRole: "部门负责人",
+        relatedStandardSection: "Design Principles",
+        locationDescription: "主视觉右侧卖点区域",
+        annotationSuggestion: { type: "point", xPercent: 61, yPercent: 37, source: "manual" }
+      }) as any);
+    });
+
+    const detail = await request(app).get("/api/reviews/department-task").set(departmentHeaders);
+    expect(detail.body.effectiveIssues.find((item: any) => item.id === "department-origin-special-location")).toMatchObject({
+      origin: "department",
+      locationDescription: "主视觉右侧卖点区域",
+      annotationSuggestion: { type: "point", xPercent: 61, yPercent: 37, source: "manual" }
+    });
+  });
+
+  it("rejects invalid exclude/restore transitions and audits the excluded state change", async () => {
+    expect((await moderate("issue-ai-current", { action: "restore", reason: "尚未排除" })).status).toBe(409);
+    const excluded = await moderate("issue-ai-current", { action: "exclude", reason: "确认排除" });
+    expect(excluded.status).toBe(201);
+    expect(excluded.body.moderation).toMatchObject({ before: { excluded: false }, after: { excluded: true } });
+    expect((await moderate("issue-ai-current", { action: "exclude", reason: "重复排除" })).status).toBe(409);
+
+    const restored = await moderate("issue-ai-current", { action: "restore", reason: "确认恢复" });
+    expect(restored.status).toBe(201);
+    expect(restored.body.moderation).toMatchObject({ before: { excluded: true }, after: { excluded: false } });
+    expect((await moderate("issue-ai-current", { action: "restore", reason: "重复恢复" })).status).toBe(409);
+    expect((await readDb()).issueModerations).toHaveLength(2);
+  });
+
+  it("uses the previous effective value for consecutive updates and preserves the complete AI result", async () => {
+    const before = await readDb();
+    const scoreBefore = before.tasks.find((item) => item.id === "department-task")!.aiTotalScore;
+    const resultBefore = structuredClone(before.results.find((item) => item.id === "result-v2"));
+
+    expect((await moderate("issue-ai-current", {
+      action: "update",
+      reason: "第一次确认标题",
+      changes: { title: "First effective title" }
+    })).status).toBe(201);
+    const second = await moderate("issue-ai-current", {
+      action: "update",
+      reason: "第二次确认标题",
+      changes: { title: "Second effective title" }
+    });
+
+    expect(second.status).toBe(201);
+    expect(second.body.moderation).toMatchObject({
+      before: { title: "First effective title" },
+      after: { title: "Second effective title" }
+    });
+    expect((await moderate("issue-ai-current", {
+      action: "update",
+      reason: "相同内容不应产生记录",
+      changes: { title: "Second effective title" }
+    })).status).toBe(409);
+
+    const after = await readDb();
+    expect(after.tasks.find((item) => item.id === "department-task")!.aiTotalScore).toBe(scoreBefore);
+    expect(after.results.find((item) => item.id === "result-v2")).toEqual(resultBefore);
+    expect(after.issueModerations).toHaveLength(2);
+  });
 });
 
 describe("department moderation boundaries", () => {
@@ -291,6 +400,89 @@ describe("department moderation boundaries", () => {
     expect((await readDb()).issueModerations).toHaveLength(0);
   });
 
+  it("moderates a real legacy V1 issue through the endpoint and never counts it in V2", async () => {
+    await mutateDb((db) => {
+      const legacyIssue = issue({
+        id: "legacy-v1-api",
+        frameId: "frame-v1",
+        frameName: "v1.png",
+        title: "Legacy V1 API issue",
+        mustFix: true
+      }) as any;
+      delete legacyIssue.submissionRound;
+      db.issues.push(legacyIssue);
+    });
+
+    const v2List = await request(app).get("/api/reviews").set(departmentHeaders);
+    expect(v2List.body.find((item: any) => item.id === "department-task")).toMatchObject({ issueCount: 2, mustFixCount: 1 });
+
+    await mutateDb((db) => {
+      const task = db.tasks.find((item) => item.id === "department-task")!;
+      task.submissionRound = 1;
+    });
+    const response = await moderate("legacy-v1-api", {
+      submissionRound: 1,
+      action: "update",
+      reason: "旧资料按 V1 调整",
+      changes: { title: "Legacy V1 effective title", mustFix: false }
+    });
+    expect(response.status).toBe(201);
+
+    const detail = await request(app).get("/api/reviews/department-task?round=1").set(departmentHeaders);
+    expect(detail.body.baseIssues.find((item: any) => item.id === "legacy-v1-api")).toMatchObject({
+      submissionRound: 1,
+      title: "Legacy V1 API issue",
+      mustFix: true
+    });
+    expect(detail.body.effectiveIssues.find((item: any) => item.id === "legacy-v1-api")).toMatchObject({
+      submissionRound: 1,
+      title: "Legacy V1 effective title",
+      mustFix: false
+    });
+  });
+
+  it("requires every annotation to bind to a selected Frame in the current task and round", async () => {
+    await mutateDb((db) => {
+      db.frames.push(
+        { id: "frame-v2-unselected", taskId: "department-task", submissionRound: 2, figmaNodeId: "upload_3", pageName: "上传图片", frameName: "unselected.png", width: 100, height: 100, selected: false, sortOrder: 1 },
+        { id: "frame-other-task", taskId: "other-task", submissionRound: 2, figmaNodeId: "upload_4", pageName: "上传图片", frameName: "other.png", width: 100, height: 100, selected: true, sortOrder: 0 }
+      );
+      db.issues.push(
+        issue({ id: "issue-no-frame", frameId: undefined, frameName: undefined }) as any,
+        issue({ id: "issue-unselected-frame", frameId: "frame-v2-unselected", frameName: "unselected.png" }) as any
+      );
+    });
+
+    const invalidCreates = [
+      { ...validDepartmentIssue(), frameId: undefined },
+      { ...validDepartmentIssue(), frameId: "frame-v1" },
+      { ...validDepartmentIssue(), frameId: "frame-other-task" },
+      { ...validDepartmentIssue(), frameId: "frame-v2-unselected" },
+      { ...validDepartmentIssue(), annotationSuggestion: { type: "rect", xPercent: 100, yPercent: 50, widthPercent: 10, heightPercent: 10 } },
+      { ...validDepartmentIssue(), annotationSuggestion: { type: "rect", xPercent: 50, yPercent: 100, widthPercent: 10, heightPercent: 10 } },
+      { ...validDepartmentIssue(), annotationSuggestion: { type: "rect", xPercent: 50, yPercent: 50, heightPercent: 10 } }
+    ];
+    for (const body of invalidCreates) {
+      const response = await request(app)
+        .post("/api/reviews/department-task/department-issues")
+        .set(departmentHeaders)
+        .send(body);
+      expect(response.status).toBe(400);
+    }
+
+    expect((await moderate("issue-no-frame", {
+      action: "update",
+      reason: "无 Frame 不可标注",
+      changes: { annotationSuggestion: { type: "point", xPercent: 50, yPercent: 50 } }
+    })).status).toBe(400);
+    expect((await moderate("issue-unselected-frame", {
+      action: "update",
+      reason: "失效 Frame 不可标注",
+      changes: { annotationSuggestion: { type: "point", xPercent: 50, yPercent: 50 } }
+    })).status).toBe(400);
+    expect((await readDb()).issueModerations).toHaveLength(0);
+  });
+
   it("rejects unknown fields and invalid values without appending records", async () => {
     const invalidCreates = [
       { ...validDepartmentIssue(), reason: "" },
@@ -331,6 +523,16 @@ describe("department moderation boundaries", () => {
     expect(db.issues.filter((item) => item.origin === "department")).toHaveLength(0);
     expect(db.issueModerations).toHaveLength(0);
   });
+
+  it("rejects non-finite annotation coordinates before transport coercion", async () => {
+    const reviewIssues = await import("../server/services/reviewIssues");
+    for (const coordinate of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(() => reviewIssues.parseDepartmentIssueInput({
+        ...validDepartmentIssue(),
+        annotationSuggestion: { type: "point", xPercent: coordinate, yPercent: 50 }
+      })).toThrow("有限数值");
+    }
+  });
 });
 
 describe("effective issue resolver", () => {
@@ -360,11 +562,17 @@ describe("effective issue resolver", () => {
   it("provides a reusable must-fix gate for the next lifecycle task", async () => {
     const reviewIssues = await import("../server/services/reviewIssues").catch(() => ({} as any));
     expect(reviewIssues.assertCanSubmitDepartmentReview).toEqual(expect.any(Function));
-    const baseIssues = [issue()] as any[];
-    expect(() => reviewIssues.assertCanSubmitDepartmentReview(baseIssues, [])).toThrow("必须修改");
-    expect(() => reviewIssues.assertCanSubmitDepartmentReview(baseIssues, [
-      moderation({ action: "exclude", createdAt: "2026-08-11T02:00:00.000Z" })
-    ])).not.toThrow();
+    const baseIssues = [
+      issue({ id: "v1-must-fix", submissionRound: 1, mustFix: true }),
+      issue({ id: "v2-clear", submissionRound: 2, mustFix: false }),
+      issue({ id: "other-task-must-fix", taskId: "other-task", submissionRound: 2, mustFix: true })
+    ] as any[];
+    expect(() => reviewIssues.assertCanSubmitDepartmentReview(baseIssues, [], "department-task", 2)).not.toThrow();
+    expect(() => reviewIssues.assertCanSubmitDepartmentReview([
+      ...baseIssues,
+      issue({ id: "v2-must-fix", submissionRound: 2, mustFix: true })
+    ] as any[], [], "department-task", 2)).toThrow("必须修改");
+    expect(() => reviewIssues.assertCanSubmitDepartmentReview(baseIssues, [], "other-task", 2)).toThrow("必须修改");
   });
 
   it("treats a legacy issue with no stored round as V1 without discarding its evidence", async () => {

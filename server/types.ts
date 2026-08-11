@@ -100,11 +100,15 @@ export type IssueModeration = {
   submissionRound: number;
   action: "exclude" | "restore" | "update";
   reason: string;
-  before: Partial<ReviewIssue>;
-  after: Partial<ReviewIssue>;
+  before: IssueModerationSnapshot;
+  after: IssueModerationSnapshot;
   actorName: string;
   actorRole: "部门负责人";
   createdAt: string;
+};
+
+export type IssueModerationSnapshot = Partial<ReviewIssue> & {
+  excluded?: boolean;
 };
 
 export type Annotation = {

@@ -1,5 +1,6 @@
 import cors from "cors";
 import crypto from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import dotenv from "dotenv";
 import express from "express";
 import { ensureReviewSubmission, getStorageMode, isDurableStorage, mutateDb, mutateSessions, now, readDb, readSessions, uid, type Database } from "./db.js";
@@ -10,7 +11,7 @@ import { ContentType, IssueModeration, ReviewFrame, ReviewIssue, ReviewJob, Revi
 import { decodeHeaderValue } from "../src/shared/headerEncoding.js";
 import { isClientRole } from "../src/shared/reviewContracts.js";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
-import { parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
+import { issueSubmissionRound, parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
 
 dotenv.config();
 
@@ -265,25 +266,7 @@ app.get("/api/reviews/:id", async (req, res) => {
   const task = db.tasks.find((item) => item.id === req.params.id);
   if (!task) return res.status(404).json({ error: "任务不存在" });
   const baseIssues = baseIssuesForTask(db, task);
-  const effectiveIssues = effectiveIssuesForTask(db, task).map((issue) => {
-    const issueWithRound = { ...issue, submissionRound: issue.submissionRound ?? task.submissionRound ?? 1 };
-    if (issue.relatedStandardSection === "Design Principles" && issue.locationDescription?.includes("主视觉右侧卖点区域")) {
-      return normalizeAnnotationForResponse({
-        ...issueWithRound,
-        locationDescription: "左侧促销文案与核心卖点区域",
-        annotationSuggestion: {
-          type: "rect" as const,
-          xPercent: 7,
-          yPercent: 28,
-          widthPercent: 36,
-          heightPercent: 30,
-          confidence: 0.8,
-          source: "migrated" as const
-        }
-      });
-    }
-    return normalizeAnnotationForResponse(issueWithRound);
-  });
+  const effectiveIssues = effectiveIssuesForTask(db, task);
   const rounds = reviewRounds(db, task);
   const detailRound = requestedRound ?? task.submissionRound;
   const activeRoundIssues = effectiveIssues.filter((issue) => issue.submissionRound === detailRound && !issue.excluded);
@@ -314,9 +297,12 @@ app.post("/api/reviews/:id/department-issues", async (req, res) => {
     const issue = await mutateDb((db) => {
       const task = departmentReviewTask(db, req.params.id, input.submissionRound);
       const frame = input.frameId
-        ? db.frames.find((item) => item.id === input.frameId && item.taskId === task.id && item.submissionRound === task.submissionRound)
+        ? currentSelectedFrame(db, task, input.frameId)
         : undefined;
       if (input.frameId && !frame) throw new ReviewIssueRequestError("当前版本 Frame 不存在", 400);
+      if (input.annotationSuggestion && !frame) {
+        throw new ReviewIssueRequestError("标注必须绑定当前版本的有效 Frame", 400);
+      }
       const createdAt = now();
       const createdIssue: ReviewIssue = {
         id: uid("issue"),
@@ -370,13 +356,36 @@ app.post("/api/reviews/:id/issues/:issueId/moderations", async (req, res) => {
     const created = await mutateDb((db) => {
       const task = departmentReviewTask(db, req.params.id, input.submissionRound);
       const baseIssue = db.issues.find((issue) => (
-        issue.id === req.params.issueId && issue.taskId === task.id && issue.submissionRound === task.submissionRound
+        issue.id === req.params.issueId && issue.taskId === task.id && issueSubmissionRound(issue) === task.submissionRound
       ));
       if (!baseIssue) throw new ReviewIssueRequestError("当前版本问题不存在", 404);
       const existingModerations = taskIssueModerations(db, task.id);
       const effectiveBefore = resolveEffectiveIssues([baseIssue], existingModerations)[0];
       const changes = input.changes ? withIssueAnnotationIdentity(input.changes, baseIssue) : undefined;
       const changedFields = changes ? Object.keys(changes) : [];
+      if (changes?.annotationSuggestion && (!baseIssue.frameId || !currentSelectedFrame(db, task, baseIssue.frameId))) {
+        throw new ReviewIssueRequestError("标注必须绑定当前版本的有效 Frame", 400);
+      }
+      if (input.action === "exclude" && effectiveBefore.excluded) {
+        throw new ReviewIssueRequestError("问题已经排除，不能重复排除", 409);
+      }
+      if (input.action === "restore" && !effectiveBefore.excluded) {
+        throw new ReviewIssueRequestError("问题尚未排除，不能恢复", 409);
+      }
+      const updateBefore = changes ? snapshotApprovedFields(effectiveBefore, changedFields) : {};
+      if (changes && changedFields.every((field) => (
+        isDeepStrictEqual((updateBefore as Record<string, unknown>)[field], (changes as Record<string, unknown>)[field])
+      ))) {
+        throw new ReviewIssueRequestError("问题内容没有变化", 409);
+      }
+      const stateBefore = input.action === "exclude" || input.action === "restore"
+        ? { excluded: effectiveBefore.excluded }
+        : updateBefore;
+      const stateAfter = input.action === "exclude"
+        ? { excluded: true }
+        : input.action === "restore"
+          ? { excluded: false }
+          : structuredClone(changes ?? {});
       const moderation: IssueModeration = {
         id: uid("issue-moderation"),
         taskId: task.id,
@@ -384,8 +393,8 @@ app.post("/api/reviews/:id/issues/:issueId/moderations", async (req, res) => {
         submissionRound: task.submissionRound,
         action: input.action,
         reason: input.reason,
-        before: changes ? snapshotApprovedFields(effectiveBefore, changedFields) : {},
-        after: changes ? structuredClone(changes) : {},
+        before: stateBefore,
+        after: stateAfter,
         actorName: requestActor.actorName,
         actorRole: "部门负责人",
         createdAt: now()
@@ -881,8 +890,8 @@ async function completeAiReview(taskId: string, submissionRound: number, request
   db = await readDb();
   task = db.tasks.find((item) => item.id === taskId);
   if (!task || task.status !== "ai_reviewing" || task.submissionRound !== submissionRound) return;
-  const previousRound = getPreviousIssueRound(submissionRound, db.issues.filter((issue) => issue.taskId === task.id).map((issue) => issue.submissionRound ?? 1));
-  const previousIssues = previousRound ? db.issues.filter((issue) => issue.taskId === task.id && (issue.submissionRound ?? 1) === previousRound) : [];
+  const previousRound = getPreviousIssueRound(submissionRound, db.issues.filter((issue) => issue.taskId === task.id).map(issueSubmissionRound));
+  const previousIssues = previousRound ? db.issues.filter((issue) => issue.taskId === task.id && issueSubmissionRound(issue) === previousRound) : [];
   const standard = await loadBrandStandardAsync();
   const sections = parseMarkdownSections(standard.content);
   const review = await runAiReview({ task, frames: selectedFrames, sections, previousIssues, standardSource: standard });
@@ -896,7 +905,7 @@ async function completeAiReview(taskId: string, submissionRound: number, request
     currentTask.aiTotalScore = review.total_score;
     currentTask.updatedAt = now();
     currentDb.results = currentDb.results.filter((result) => !(result.taskId === taskId && result.submissionRound === submissionRound));
-    currentDb.issues = currentDb.issues.filter((issue) => !(issue.taskId === taskId && issue.submissionRound === submissionRound));
+    currentDb.issues = currentDb.issues.filter((issue) => !(issue.taskId === taskId && issueSubmissionRound(issue) === submissionRound));
     const result = {
       id: resultId,
       taskId,
@@ -1108,7 +1117,7 @@ function baseIssuesForTask(db: Database, task: ReviewTask) {
     .filter((issue) => issue.taskId === task.id)
     .map((issue) => ({
       ...structuredClone(issue),
-      submissionRound: issue.submissionRound ?? task.submissionRound ?? 1,
+      submissionRound: issueSubmissionRound(issue),
       origin: issue.origin ?? "ai" as const
     }));
 }
@@ -1127,7 +1136,8 @@ function taskIssueModerations(db: Database, taskId: string) {
 }
 
 function effectiveIssuesForTask(db: Database, task: ReviewTask) {
-  return resolveEffectiveIssues(baseIssuesForTask(db, task), taskIssueModerations(db, task.id));
+  const displayBaseline = baseIssuesForTask(db, task).map(legacyIssueDisplayBaseline);
+  return resolveEffectiveIssues(displayBaseline, taskIssueModerations(db, task.id));
 }
 
 function departmentReviewTask(db: Database, taskId: string, submissionRound: number) {
@@ -1147,6 +1157,15 @@ function currentResultId(db: Database, task: ReviewTask) {
     ?? `department_${task.id}_${task.submissionRound}`;
 }
 
+function currentSelectedFrame(db: Database, task: ReviewTask, frameId: string) {
+  return db.frames.find((frame) => (
+    frame.id === frameId &&
+    frame.taskId === task.id &&
+    frame.submissionRound === task.submissionRound &&
+    frame.selected
+  ));
+}
+
 function withIssueAnnotationIdentity(changes: Partial<ReviewIssue>, issue: ReviewIssue) {
   if (!changes.annotationSuggestion) return structuredClone(changes);
   return {
@@ -1158,6 +1177,27 @@ function withIssueAnnotationIdentity(changes: Partial<ReviewIssue>, issue: Revie
       source: "manual" as const
     }
   };
+}
+
+function legacyIssueDisplayBaseline(issue: ReviewIssue) {
+  const issueWithRound = { ...issue, submissionRound: issueSubmissionRound(issue) };
+  if (issueWithRound.origin !== "ai") return issueWithRound;
+  if (issue.relatedStandardSection === "Design Principles" && issue.locationDescription?.includes("主视觉右侧卖点区域")) {
+    return normalizeAnnotationForResponse({
+      ...issueWithRound,
+      locationDescription: "左侧促销文案与核心卖点区域",
+      annotationSuggestion: {
+        type: "rect" as const,
+        xPercent: 7,
+        yPercent: 28,
+        widthPercent: 36,
+        heightPercent: 30,
+        confidence: 0.8,
+        source: "migrated" as const
+      }
+    });
+  }
+  return normalizeAnnotationForResponse(issueWithRound);
 }
 
 const OM03_UPLOAD_FRAME_NAME = "iwEcAqNqcGcDAQTRM6wF0RStBrABj6hVj31bTgnPcqKdlGkAB9IP2gviCAAJomltCgAL0gBZbx8.jpg";
@@ -1172,6 +1212,7 @@ const OM03_TEXT_MODULE_ANNOTATION: NonNullable<ReviewIssue["annotationSuggestion
 };
 
 function normalizeAnnotationForResponse<T extends Partial<ReviewIssue> & { annotationSuggestion?: ReviewIssue["annotationSuggestion"] }>(issue: T): T {
+  if (issue.origin && issue.origin !== "ai") return issue;
   const annotation = issue.annotationSuggestion;
   if (!annotation || !isGenericPlaceholderAnnotation(annotation)) return issue;
   const preciseAnnotation = preciseAnnotationForKnownSeedIssue(issue);

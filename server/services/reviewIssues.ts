@@ -46,9 +46,7 @@ export function resolveEffectiveIssues(baseIssues: ReviewIssue[], moderations: I
     .map(({ moderation }) => moderation);
 
   return baseIssues.map((baseIssue) => {
-    const submissionRound = Number.isInteger(baseIssue.submissionRound) && baseIssue.submissionRound > 0
-      ? baseIssue.submissionRound
-      : 1;
+    const submissionRound = issueSubmissionRound(baseIssue);
     const effective: EffectiveReviewIssue = {
       ...cloneIssue(baseIssue),
       submissionRound,
@@ -73,10 +71,24 @@ export function activeEffectiveIssues(baseIssues: ReviewIssue[], moderations: Is
   return resolveEffectiveIssues(baseIssues, moderations).filter((issue) => !issue.excluded);
 }
 
-export function assertCanSubmitDepartmentReview(baseIssues: ReviewIssue[], moderations: IssueModeration[]) {
-  if (activeEffectiveIssues(baseIssues, moderations).some((issue) => issue.mustFix)) {
+export function assertCanSubmitDepartmentReview(
+  baseIssues: ReviewIssue[],
+  moderations: IssueModeration[],
+  taskId: string,
+  submissionRound: number
+) {
+  const currentIssues = baseIssues.filter((issue) => (
+    issue.taskId === taskId && issueSubmissionRound(issue) === submissionRound
+  ));
+  if (activeEffectiveIssues(currentIssues, moderations).some((issue) => issue.mustFix)) {
     throw new ReviewIssueRequestError("仍有有效的必须修改问题，不能提交运营审核", 409);
   }
+}
+
+export function issueSubmissionRound(issue: { submissionRound?: unknown }) {
+  return Number.isSafeInteger(issue.submissionRound) && Number(issue.submissionRound) > 0
+    ? Number(issue.submissionRound)
+    : 1;
 }
 
 export function parseDepartmentIssueInput(value: unknown): DepartmentIssueInput {
@@ -181,12 +193,15 @@ function normalizeAnnotation(value: unknown): Annotation {
     const yPercent = clampPercent(annotation.yPercent, "yPercent");
     const widthPercent = positiveFinite(annotation.widthPercent, "widthPercent");
     const heightPercent = positiveFinite(annotation.heightPercent, "heightPercent");
+    const clampedWidth = Math.min(widthPercent, 100 - xPercent);
+    const clampedHeight = Math.min(heightPercent, 100 - yPercent);
+    if (clampedWidth <= 0 || clampedHeight <= 0) throw badRequest("矩形标注在画面内必须保留有效面积");
     return {
       type: "rect",
       xPercent,
       yPercent,
-      widthPercent: Math.min(widthPercent, 100 - xPercent),
-      heightPercent: Math.min(heightPercent, 100 - yPercent),
+      widthPercent: clampedWidth,
+      heightPercent: clampedHeight,
       source: "manual"
     };
   }
