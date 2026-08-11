@@ -501,6 +501,75 @@ describe("internal staged-review role controls", () => {
     expect(appendOperationReview).toHaveBeenNthCalledWith(2, { focus: "", comment: "Add channel proof" });
   });
 
+  it("discards unsubmitted workflow drafts when the role, stage, round, or read-only boundary changes", async () => {
+    const renderPanel = async ({
+      role = "运营",
+      status = "operation_review",
+      submissionRound = 2,
+      selectedRound = submissionRound
+    }: {
+      role?: ClientRole;
+      status?: ReviewStatus;
+      submissionRound?: number;
+      selectedRound?: number;
+    } = {}) => {
+      await act(async () => root!.render(
+        <WorkflowActionPanel
+          role={role}
+          status={status}
+          submissionRound={submissionRound}
+          selectedRound={selectedRound}
+          actions={noOpActions}
+          onChanged={() => undefined}
+          t={interpolate}
+        />
+      ));
+    };
+    const host = await render(
+      <WorkflowActionPanel
+        role="运营"
+        status="operation_review"
+        submissionRound={2}
+        selectedRound={2}
+        actions={noOpActions}
+        onChanged={() => undefined}
+        t={interpolate}
+      />
+    );
+    const enterDraft = async (value: string) => {
+      await act(async () => {
+        setValue(host.querySelector<HTMLInputElement>('[name="operation-focus"]')!, `${value} focus`);
+        setValue(host.querySelector<HTMLTextAreaElement>('[name="operation-comment"]')!, `${value} comment`);
+        setValue(host.querySelector<HTMLTextAreaElement>(".workflow-reason-field textarea")!, `${value} reason`);
+      });
+    };
+    const expectDraftsEmpty = () => {
+      expect(host.querySelector<HTMLInputElement>('[name="operation-focus"]')?.value).toBe("");
+      expect(host.querySelector<HTMLTextAreaElement>('[name="operation-comment"]')?.value).toBe("");
+      expect(host.querySelector<HTMLTextAreaElement>(".workflow-reason-field textarea")?.value).toBe("");
+    };
+
+    await enterDraft("historical");
+    await renderPanel({ selectedRound: 1 });
+    expect(host.textContent).toContain("Historical rounds are read-only");
+    await renderPanel();
+    expectDraftsEmpty();
+
+    await enterDraft("role");
+    await renderPanel({ role: "管理员" });
+    await renderPanel();
+    expectDraftsEmpty();
+
+    await enterDraft("stage");
+    await renderPanel({ status: "final_review" });
+    await renderPanel();
+    expectDraftsEmpty();
+
+    await enterDraft("round");
+    await renderPanel({ submissionRound: 3, selectedRound: 3 });
+    expectDraftsEmpty();
+  });
+
   it("dispatches department advancement and design return through the workflow action callback", async () => {
     const workflowAction = vi.fn(async () => undefined);
     const host = await render(
