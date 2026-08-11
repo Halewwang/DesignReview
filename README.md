@@ -1,6 +1,6 @@
 # EMKE Design Review Command Center
 
-内部设计审核 MVP。当前产品流程收敛为 AI-only 自助审核：设计师上传图片或导入 Figma Frame，服务端将审核图送入视觉 AI 初审，系统直接给出通过或需返修结论。上传图片是默认主路径，Figma 链接导入作为高级可选路径：服务端可用团队统一 `FIGMA_TOKEN` 读取 Page 与顶层 Frame，前端展示缩略图、名称和尺寸。AI 仅基于审核图片和 `品牌设计规范.md` 进行结构化初审。
+内部设计审核系统。设计师上传图片或导入 Figma Frame 后，项目依次经过 AI 初审、部门审核、运营审核和终审；终审通过后归档。上传图片是默认主路径，Figma 链接导入作为高级可选路径。AI 结果保留为审核证据，不再直接代替人工终审结论。
 
 ## Run
 
@@ -19,6 +19,7 @@ npm run dev
 ## Environment
 
 - `FIGMA_TOKEN`: 团队统一 Figma Token，只在服务端使用。
+- `FINAL_REVIEW_LINK_SECRET`: 终审分享链接签名密钥。`.env.example` 的值只允许本地开发使用；Production 必须配置至少 32 bytes 的独立随机值，可用 `openssl rand -hex 32` 生成。服务端只保存随机公开 ID，不保存或记录完整链接和签名。
 - `MAX_UPLOAD_IMAGES_PER_TASK`: 单个上传或返修审核项目最多图片数，默认 `9`。
 - `MAX_FRAMES_PER_TASK`: 单个 Figma 审核项目最多 Frame 数，默认 `12`。
 - `API_JSON_LIMIT`: API JSON 请求体上限，默认 `240mb`，用于承载最多 9 张、单张 20MB 的上传图片 data URL。
@@ -37,7 +38,7 @@ npm run dev
 
 1. 在 Supabase 创建项目，复制 **Transaction Pooler** 连接串。Shared Pooler 应使用 pooler 主机和 `6543` 端口；不要把默认依赖 IPv6 的 Direct 连接用于 Vercel Function。
 2. 在 Vercel 的 **Production** 环境只配置一个数据库入口，推荐使用 `DATABASE_URL`。环境变量新增或修改后必须重新部署，旧部署不会自动获得新值。
-3. 在 Vercel 环境变量中配置 `REVIEW_ACCESS_CODE`、`FIGMA_TOKEN`、`AI_PROVIDER_API_KEY`、`AI_PROVIDER_BASE_URL`、`AI_MODEL`、`MAX_UPLOAD_IMAGES_PER_TASK`、`MAX_FRAMES_PER_TASK`。
+3. 在 Vercel 环境变量中配置 `REVIEW_ACCESS_CODE`、`FINAL_REVIEW_LINK_SECRET`、`FIGMA_TOKEN`、`AI_PROVIDER_API_KEY`、`AI_PROVIDER_BASE_URL`、`AI_MODEL`、`MAX_UPLOAD_IMAGES_PER_TASK`、`MAX_FRAMES_PER_TASK`。`FINAL_REVIEW_LINK_SECRET` 不能使用 `.env.example` 的本地开发值，且必须至少为 32 bytes；缺失、过短或使用示例值时，Production 会拒绝生成和验证终审链接。
 4. 推送到 GitHub 后通过项目现有 GitHub Actions 部署；如果改用 Vercel Git 集成，应关闭其中一条 Production 自动部署路径，避免同一提交重复部署。
 5. 部署后访问 `/api/health`，确认 HTTP 状态为 `200`、`storageMode` 为 `postgres`、`durableStorage` 为 `true`，再实际登录一次确认会话写入正常。
 
@@ -53,3 +54,11 @@ npm run dev
 - VIS 标准源上传、章节解析、展示，并作为模型审核的唯一规则源
 - 管理员可切换 OpenAI 兼容模型接口、Base URL、模型名和运行时 Key；设计师负责提交、返修、撤回和删除本人任务
 - 本地 JSON 基础记录，路径为 `data/reviews.json`
+
+## Final-review shares
+
+- 终审链接只允许访问一个项目的当前提交版本，不需要内部账号，也不会公开工作台、其他项目、访问口令、系统设置或 AI Provider 配置。
+- 链接默认有效 7 天；内部人员可复制、重新生成或停用。重新生成会先停用旧链接。
+- 第一次认领会锁定终审人员姓名。终审批注先以草稿保存，正式提交后才进入审核历史。
+- 要求运营补充时，原链接暂停；运营完成补充后恢复同一链接，并从恢复时间重新计算 7 天。
+- 终审通过会在同一次保存中写入结论、归档项目并完成链接；必须修改会在同一次保存中建立设计返修记录并停用当前终审。

@@ -1,8 +1,8 @@
-import crypto from "node:crypto";
 import type { Database } from "../db.js";
 import { now, uid } from "../db.js";
 import type { FinalReviewShare, ReviewReturn, ReviewStatus, Role, WorkflowAction } from "../types.js";
 import { WORKFLOW_ACTIONS } from "../types.js";
+import { createFinalReviewShareRecord } from "./finalReviewShare.js";
 import { assertCanSubmitDepartmentReview } from "./reviewIssues.js";
 
 export type WorkflowActor = {
@@ -227,15 +227,7 @@ function ensureFinalReviewShare(db: Database, taskId: string, submissionRound: n
     }
     return active[0];
   }
-  const share: FinalReviewShare = {
-    id: uid("final-review-share"),
-    taskId,
-    submissionRound,
-    publicId: crypto.randomBytes(24).toString("base64url"),
-    status: "active",
-    createdAt,
-    expiresAt: sevenDaysAfter(createdAt)
-  };
+  const share = createFinalReviewShareRecord(taskId, submissionRound, createdAt);
   db.finalReviewShares.push(share);
   return share;
 }

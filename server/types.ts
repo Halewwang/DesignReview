@@ -189,6 +189,27 @@ export type FinalReviewShare = {
   outcome?: "approved" | "revision_requested";
 };
 
+export type FinalReviewAnnotation = {
+  id: string;
+  shareId: string;
+  taskId: string;
+  frameId: string;
+  submissionRound: number;
+  kind: "must_fix" | "supplemental";
+  annotation: Annotation;
+  comment: string;
+  suggestion?: string;
+  reviewerName: string;
+  status: "active" | "reclassified";
+  draft: boolean;
+  originalKind?: "must_fix";
+  reclassificationReason?: string;
+  reclassifiedAt?: string;
+  createdAt: string;
+  updatedAt?: string;
+  submittedAt?: string;
+};
+
 export type DirectorDecision = {
   id: string;
   taskId: string;

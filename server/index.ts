@@ -13,6 +13,23 @@ import { isClientRole } from "../src/shared/reviewContracts.js";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
 import { issueSubmissionRound, parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
 import { assertCanAppendOperationReview, executeWorkflowAction, parseOperationReviewInput, parseWorkflowActionInput, resolveOpenDesignReturn, ReviewLifecycleRequestError } from "./services/reviewLifecycle.js";
+import {
+  approveFinalReview,
+  asFinalReviewError,
+  claimFinalReviewShare,
+  createFinalReviewAnnotation,
+  finalReviewErrorBody,
+  FinalReviewRequestError,
+  internalFinalReviewShare,
+  openFinalReviewShare,
+  parseSubmissionRound,
+  regenerateFinalReviewShare,
+  requestFinalReviewOperationsSupplement,
+  revokeFinalReviewShare,
+  safeFinalReviewAnnotation,
+  submitFinalReviewFeedback,
+  updateFinalReviewAnnotation
+} from "./services/finalReviewShare.js";
 
 dotenv.config();
 
@@ -97,6 +114,48 @@ async function log(taskId: string | undefined, req: express.Request, action: str
   });
 }
 
+const finalReviewPublicRouter = express.Router();
+
+finalReviewPublicRouter.get("/:credential", async (req, res) => {
+  try {
+    const result = await mutateDb((db) => openFinalReviewShare(db, req.params.credential));
+    if (result.error) return sendFinalReviewError(res, result.error);
+    return res.json(result.payload);
+  } catch (error) {
+    return sendFinalReviewError(res, asFinalReviewError(error));
+  }
+});
+
+finalReviewPublicRouter.post("/:credential/claim", async (req, res) => {
+  return runFinalReviewMutation(res, (db) => claimFinalReviewShare(db, req.params.credential, req.body));
+});
+
+finalReviewPublicRouter.post("/:credential/annotations", async (req, res) => {
+  return runFinalReviewMutation(res, (db) => createFinalReviewAnnotation(db, req.params.credential, req.body), 201);
+});
+
+finalReviewPublicRouter.patch("/:credential/annotations/:annotationId", async (req, res) => {
+  return runFinalReviewMutation(res, (db) => updateFinalReviewAnnotation(
+    db,
+    req.params.credential,
+    req.params.annotationId,
+    req.body
+  ));
+});
+
+finalReviewPublicRouter.post("/:credential/submit-feedback", async (req, res) => {
+  return runFinalReviewMutation(res, (db) => submitFinalReviewFeedback(db, req.params.credential, req.body));
+});
+
+finalReviewPublicRouter.post("/:credential/request-operations-supplement", async (req, res) => {
+  return runFinalReviewMutation(res, (db) => requestFinalReviewOperationsSupplement(db, req.params.credential, req.body));
+});
+
+finalReviewPublicRouter.post("/:credential/approve", async (req, res) => {
+  return runFinalReviewMutation(res, (db) => approveFinalReview(db, req.params.credential, req.body));
+});
+
+app.use("/api/final-review", finalReviewPublicRouter);
 app.use(requireAccess);
 
 app.post("/api/access", async (req, res) => {
@@ -285,11 +344,92 @@ app.get("/api/reviews/:id", async (req, res) => {
     operationReviews: db.operationReviews.filter((review) => review.taskId === task.id).map((review) => ({ ...review, submissionRound: review.submissionRound ?? task.submissionRound ?? 1 })),
     reviewReturns: db.reviewReturns.filter((reviewReturn) => reviewReturn.taskId === task.id),
     finalReviewShares: db.finalReviewShares.filter((share) => share.taskId === task.id),
+    finalReviewAnnotations: db.finalReviewAnnotations
+      .filter((annotation) => (
+        annotation.taskId === task.id && annotation.submissionRound === detailRound && !annotation.draft
+      ))
+      .map(safeFinalReviewAnnotation),
     directorDecisions: db.directorDecisions.filter((decision) => decision.taskId === task.id).map((decision) => ({ ...decision, submissionRound: decision.submissionRound ?? task.submissionRound ?? 1 })),
     rounds,
     logs: db.logs.filter((item) => item.taskId === task.id),
     job: latestReviewJob(db.jobs.filter((job) => job.taskId === task.id && job.submissionRound === task.submissionRound))
   });
+});
+
+app.get("/api/reviews/:id/final-share", async (req, res) => {
+  try {
+    assertOnlyKeys(req.query as Record<string, unknown>, ["submissionRound"], "终审分享查询参数不合法");
+    const submissionRound = parseSubmissionRound(req.query.submissionRound, "query");
+    const currentActor = actor(req);
+    assertRole(currentActor.actorRole, ["设计师", "部门负责人", "运营", "管理员"], "查看终审分享");
+    const outcome = await mutateDb((db) => persistFinalReviewStateError(() => {
+      const task = db.tasks.find((item) => item.id === req.params.id);
+      if (!task) throw new FinalReviewRequestError("任务不存在", 404);
+      assertTaskViewPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName);
+      return internalFinalReviewShare(db, task.id, submissionRound);
+    }));
+    if (!outcome.ok) return sendFinalReviewError(res, outcome.error);
+    return res.json(outcome.result);
+  } catch (error) {
+    if (error instanceof FinalReviewRequestError) return sendFinalReviewError(res, error);
+    return res.status(errorStatus(error)).json({ error: errorMessage(error) });
+  }
+});
+
+app.post("/api/reviews/:id/final-share/regenerate", async (req, res) => {
+  try {
+    assertOnlyKeys(req.body, ["submissionRound"], "终审分享参数不合法");
+    const submissionRound = parseSubmissionRound(req.body?.submissionRound, "body");
+    const currentActor = actor(req);
+    assertRole(currentActor.actorRole, ["设计师", "部门负责人", "运营", "管理员"], "重新生成终审分享");
+    const outcome = await mutateDb((db) => persistFinalReviewStateError(() => {
+      const task = db.tasks.find((item) => item.id === req.params.id);
+      if (!task) throw new FinalReviewRequestError("任务不存在", 404);
+      assertTaskViewPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName);
+      const regenerated = regenerateFinalReviewShare(db, task.id, submissionRound);
+      db.logs.unshift({
+        id: uid("log"),
+        taskId: task.id,
+        ...currentActor,
+        action: "重新生成终审分享",
+        createdAt: now()
+      });
+      return regenerated;
+    }));
+    if (!outcome.ok) return sendFinalReviewError(res, outcome.error);
+    return res.json(outcome.result);
+  } catch (error) {
+    if (error instanceof FinalReviewRequestError) return sendFinalReviewError(res, error);
+    return res.status(errorStatus(error)).json({ error: errorMessage(error) });
+  }
+});
+
+app.post("/api/reviews/:id/final-share/revoke", async (req, res) => {
+  try {
+    assertOnlyKeys(req.body, ["submissionRound"], "终审分享参数不合法");
+    const submissionRound = parseSubmissionRound(req.body?.submissionRound, "body");
+    const currentActor = actor(req);
+    assertRole(currentActor.actorRole, ["设计师", "部门负责人", "运营", "管理员"], "停用终审分享");
+    const outcome = await mutateDb((db) => persistFinalReviewStateError(() => {
+      const task = db.tasks.find((item) => item.id === req.params.id);
+      if (!task) throw new FinalReviewRequestError("任务不存在", 404);
+      assertTaskViewPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName);
+      const revoked = revokeFinalReviewShare(db, task.id, submissionRound);
+      db.logs.unshift({
+        id: uid("log"),
+        taskId: task.id,
+        ...currentActor,
+        action: "停用终审分享",
+        createdAt: now()
+      });
+      return revoked;
+    }));
+    if (!outcome.ok) return sendFinalReviewError(res, outcome.error);
+    return res.json(outcome.result);
+  } catch (error) {
+    if (error instanceof FinalReviewRequestError) return sendFinalReviewError(res, error);
+    return res.status(errorStatus(error)).json({ error: errorMessage(error) });
+  }
 });
 
 app.post("/api/reviews/:id/department-issues", async (req, res) => {
@@ -1063,6 +1203,43 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "未知错误";
 }
 
+async function runFinalReviewMutation<T>(
+  res: express.Response,
+  mutation: (db: Database) => T,
+  successStatus = 200
+) {
+  try {
+    const outcome = await mutateDb((db) => persistFinalReviewStateError(() => mutation(db)));
+    if (!outcome.ok) return sendFinalReviewError(res, outcome.error);
+    return res.status(successStatus).json(outcome.result);
+  } catch (error) {
+    return sendFinalReviewError(res, asFinalReviewError(error));
+  }
+}
+
+function persistFinalReviewStateError<T>(operation: () => T) {
+  try {
+    return { ok: true as const, result: operation() };
+  } catch (error) {
+    if (error instanceof FinalReviewRequestError && (
+      error.persistMutation || (error.status === 410 && error.state === "expired")
+    )) {
+      return { ok: false as const, error };
+    }
+    throw error;
+  }
+}
+
+function sendFinalReviewError(res: express.Response, error: FinalReviewRequestError) {
+  return res.status(error.status).json(finalReviewErrorBody(error));
+}
+
+function assertOnlyKeys(value: unknown, allowedKeys: readonly string[], message: string) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new FinalReviewRequestError(message, 400);
+  const unknown = Object.keys(value).filter((key) => !allowedKeys.includes(key));
+  if (unknown.length > 0) throw new FinalReviewRequestError(`不允许字段：${unknown.join(", ")}`, 400);
+}
+
 function validateCreateTaskInput(body: any) {
   if (typeof body?.title !== "string" || !body.title.trim()) throw new Error("任务名称不能为空");
   if (!["电商页面", "Amazon A+ 页面", "官网 Banner"].includes(body.contentType)) throw new Error("内容类型不合法");
@@ -1256,6 +1433,7 @@ function approximately(value: number, expected: number) {
 function errorStatus(error: unknown) {
   if (error instanceof ReviewIssueRequestError) return error.status;
   if (error instanceof ReviewLifecycleRequestError) return error.status;
+  if (error instanceof FinalReviewRequestError) return error.status;
   const message = errorMessage(error);
   if (message.includes("持久数据库")) return 503;
   if (message.includes("Figma API 限流") || message.includes("Rate limit")) return 429;

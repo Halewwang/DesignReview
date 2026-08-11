@@ -4,7 +4,7 @@ import path from "node:path";
 import postgres from "postgres";
 import type { Sql } from "postgres";
 import { isClientRole } from "../src/shared/reviewContracts.js";
-import { AuditLog, DirectorDecision, FinalReviewShare, IssueModeration, OperationReview, ReviewFrame, ReviewIssue, ReviewJob, ReviewResult, ReviewReturn, ReviewSession, ReviewSubmission, ReviewTask } from "./types.js";
+import { AuditLog, DirectorDecision, FinalReviewAnnotation, FinalReviewShare, IssueModeration, OperationReview, ReviewFrame, ReviewIssue, ReviewJob, ReviewResult, ReviewReturn, ReviewSession, ReviewSubmission, ReviewTask } from "./types.js";
 
 export type Database = {
   tasks: ReviewTask[];
@@ -16,6 +16,7 @@ export type Database = {
   operationReviews: OperationReview[];
   reviewReturns: ReviewReturn[];
   finalReviewShares: FinalReviewShare[];
+  finalReviewAnnotations: FinalReviewAnnotation[];
   directorDecisions: DirectorDecision[];
   logs: AuditLog[];
   sessions: ReviewSession[];
@@ -40,6 +41,7 @@ export const createEmptyDb = (): Database => ({
   operationReviews: [],
   reviewReturns: [],
   finalReviewShares: [],
+  finalReviewAnnotations: [],
   directorDecisions: [],
   logs: [],
   sessions: [],
@@ -322,7 +324,8 @@ function normalizeDb(input: unknown): Database {
     issueModerations: Array.isArray(db.issueModerations) ? db.issueModerations : [],
     operationReviews: Array.isArray(db.operationReviews) ? db.operationReviews : [],
     reviewReturns: Array.isArray(db.reviewReturns) ? db.reviewReturns : [],
-    finalReviewShares: Array.isArray(db.finalReviewShares) ? db.finalReviewShares : [],
+    finalReviewShares: Array.isArray(db.finalReviewShares) ? db.finalReviewShares.map(normalizeFinalReviewShare) : [],
+    finalReviewAnnotations: Array.isArray(db.finalReviewAnnotations) ? db.finalReviewAnnotations.map(normalizeFinalReviewAnnotation) : [],
     directorDecisions: Array.isArray(db.directorDecisions) ? db.directorDecisions : [],
     logs: Array.isArray(db.logs) ? db.logs : [],
     sessions: normalizeSessions(db.sessions),
@@ -343,6 +346,47 @@ function normalizeDb(input: unknown): Database {
     }
   }
   return normalized;
+}
+
+function normalizeFinalReviewShare(value: FinalReviewShare): FinalReviewShare {
+  return {
+    id: value.id,
+    taskId: value.taskId,
+    submissionRound: value.submissionRound,
+    publicId: value.publicId,
+    status: value.status,
+    reviewerName: value.reviewerName,
+    createdAt: value.createdAt,
+    expiresAt: value.expiresAt,
+    firstOpenedAt: value.firstOpenedAt,
+    claimedAt: value.claimedAt,
+    lastActionAt: value.lastActionAt,
+    completedAt: value.completedAt,
+    outcome: value.outcome
+  };
+}
+
+function normalizeFinalReviewAnnotation(value: FinalReviewAnnotation): FinalReviewAnnotation {
+  return {
+    id: value.id,
+    shareId: value.shareId,
+    taskId: value.taskId,
+    frameId: value.frameId,
+    submissionRound: value.submissionRound,
+    kind: value.kind,
+    annotation: value.annotation,
+    comment: value.comment,
+    suggestion: value.suggestion,
+    reviewerName: value.reviewerName,
+    status: value.status,
+    draft: value.draft,
+    originalKind: value.originalKind,
+    reclassificationReason: value.reclassificationReason,
+    reclassifiedAt: value.reclassifiedAt,
+    createdAt: value.createdAt,
+    updatedAt: value.updatedAt,
+    submittedAt: value.submittedAt
+  };
 }
 
 export function ensureReviewSubmission(
