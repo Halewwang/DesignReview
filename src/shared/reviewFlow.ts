@@ -221,6 +221,7 @@ export async function runAiReviewJobIfAllowed({
 
 export async function submitOperationReviewDraft({
   draft,
+  submissionRound,
   post,
   reload,
   onDraftChange,
@@ -229,7 +230,8 @@ export async function submitOperationReviewDraft({
   messages
 }: {
   draft: OperationReviewDraft;
-  post: (payload: OperationReviewDraft) => Promise<void>;
+  submissionRound: number;
+  post: (payload: OperationReviewDraft & { submissionRound: number }) => Promise<void>;
   reload: () => void;
   onDraftChange: (draft: OperationReviewDraft) => void;
   onError: (message: string) => void;
@@ -237,6 +239,7 @@ export async function submitOperationReviewDraft({
   messages: { emptyComment: string; failed: string };
 }) {
   const payload = {
+    submissionRound,
     focus: draft.focus.trim(),
     comment: draft.comment.trim()
   };

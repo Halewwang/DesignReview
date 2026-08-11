@@ -168,6 +168,7 @@ export type ReviewReturn = {
   status: "open" | "resolved" | "cancelled";
   actorName: string;
   actorRole: Role | "终审人员";
+  finalReviewShareId?: string;
   createdAt: string;
   resolvedAt?: string;
 };

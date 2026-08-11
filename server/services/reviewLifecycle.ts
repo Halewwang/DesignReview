@@ -20,6 +20,20 @@ export class ReviewLifecycleRequestError extends Error {
   }
 }
 
+export function parseOperationReviewInput(value: unknown) {
+  const body = objectValue(value);
+  const allowedKeys = new Set(["submissionRound", "comment", "focus"]);
+  const unknownKey = Object.keys(body).find((key) => !allowedKeys.has(key));
+  if (unknownKey) throw badRequest(`运营评价参数不允许 ${unknownKey}`);
+  if (typeof body.comment !== "string" || !body.comment.trim()) throw badRequest("请输入运营补充评价");
+  if (body.focus !== undefined && typeof body.focus !== "string") throw badRequest("运营评价重点不合法");
+  return {
+    submissionRound: positiveRound(body.submissionRound),
+    comment: body.comment.trim(),
+    focus: typeof body.focus === "string" ? body.focus.trim() : ""
+  };
+}
+
 export function parseWorkflowActionInput(value: unknown): WorkflowActionInput {
   const body = objectValue(value);
   const action = body.action;
@@ -27,12 +41,13 @@ export function parseWorkflowActionInput(value: unknown): WorkflowActionInput {
     throw badRequest("流程 action 不合法");
   }
   const requestAction = action as WorkflowAction;
-  const allowedKeys = requestAction === "request_design_revision" || requestAction === "request_review_supplement"
+  const requiresReason = requestAction === "request_design_revision" || requestAction === "request_review_supplement";
+  const allowedKeys = new Set(requiresReason
     ? ["action", "submissionRound", "reason"]
-    : ["action", "submissionRound"];
-  const unknownKey = Object.keys(body).find((key) => !allowedKeys.includes(key));
+    : ["action", "submissionRound"]);
+  const unknownKey = Object.keys(body).find((key) => !allowedKeys.has(key));
   if (unknownKey) throw badRequest(`流程参数不允许 ${unknownKey}`);
-  if (allowedKeys.includes("reason") && !("reason" in body)) throw badRequest("退回原因不能为空");
+  if (requiresReason && !("reason" in body)) throw badRequest("退回原因不能为空");
   const submissionRound = positiveRound(body.submissionRound);
   if (requestAction === "request_design_revision" || requestAction === "request_review_supplement") {
     return { action: requestAction, submissionRound, reason: requiredReason(body.reason) };
@@ -98,13 +113,21 @@ export function executeWorkflowAction(
       db.reviewReturns.push(reviewReturn);
       task.status = "needs_revision";
       task.updatedAt = changedAt;
-      revokeFinalReviewShares(db, task.id, changedAt);
+      revokeFinalReviewShares(
+        db,
+        task.id,
+        changedAt,
+        workflowActor.actorRole === "终审人员" ? "revision_requested" : "revoked"
+      );
       addAudit(db, task.id, workflowActor, `退回设计修改：${input.reason}`, changedAt);
       return { task, reviewReturn };
     }
     case "request_review_supplement": {
       if (openReturn) throw conflict("当前版本已有未完成退回");
       const transition = supplementTransition(workflowActor.actorRole, task.status);
+      const finalReviewShare = transition.targetStage === "operation_review"
+        ? requireUniqueActiveFinalReviewShare(db, task.id, task.submissionRound)
+        : undefined;
       const reviewReturn: ReviewReturn = {
         id: uid("review-return"),
         taskId: task.id,
@@ -117,12 +140,13 @@ export function executeWorkflowAction(
         status: "open",
         actorName: workflowActor.actorName,
         actorRole: workflowActor.actorRole,
+        finalReviewShareId: finalReviewShare?.id,
         createdAt: changedAt
       };
       db.reviewReturns.push(reviewReturn);
       task.status = transition.targetStage;
       task.updatedAt = changedAt;
-      if (transition.targetStage === "operation_review") pauseFinalReviewShares(db, task.id, task.submissionRound, changedAt);
+      if (finalReviewShare) pauseFinalReviewShare(finalReviewShare, changedAt);
       addAudit(db, task.id, workflowActor, `请求审核补充：${input.reason}`, changedAt);
       return { task, reviewReturn };
     }
@@ -131,15 +155,14 @@ export function executeWorkflowAction(
       assertSupplementCompleter(workflowActor.actorRole, task.status, openReturn);
       const resumeStage = openReturn.resumeStage;
       if (!resumeStage) throw conflict("审核补充缺少恢复阶段");
+      const finalReviewShare = resumeStage === "final_review"
+        ? requireLinkedPausedFinalReviewShare(db, task.id, task.submissionRound, openReturn)
+        : undefined;
       openReturn.status = "resolved";
       openReturn.resolvedAt = changedAt;
       task.status = resumeStage;
       task.updatedAt = changedAt;
-      let finalReviewShare: FinalReviewShare | undefined;
-      if (resumeStage === "final_review") {
-        finalReviewShare = reactivateFinalReviewShare(db, task.id, task.submissionRound, changedAt)
-          ?? ensureFinalReviewShare(db, task.id, task.submissionRound, changedAt);
-      }
+      if (finalReviewShare) reactivateFinalReviewShare(finalReviewShare, changedAt);
       addAudit(db, task.id, workflowActor, "完成审核补充", changedAt);
       return { task, reviewReturn: openReturn, finalReviewShare };
     }
@@ -217,23 +240,50 @@ function ensureFinalReviewShare(db: Database, taskId: string, submissionRound: n
   return share;
 }
 
-function pauseFinalReviewShares(db: Database, taskId: string, submissionRound: number, changedAt: string) {
-  for (const share of db.finalReviewShares) {
-    if (share.taskId !== taskId || share.submissionRound !== submissionRound || share.status !== "active") continue;
-    share.status = "paused";
-    share.lastActionAt = changedAt;
+function requireUniqueActiveFinalReviewShare(db: Database, taskId: string, submissionRound: number) {
+  const currentShares = liveFinalReviewShares(db, taskId, submissionRound);
+  if (currentShares.length !== 1 || currentShares[0].status !== "active") {
+    throw conflict("当前版本必须恰好有一条有效终审分享才能请求运营补充");
   }
+  return currentShares[0];
 }
 
-function reactivateFinalReviewShare(db: Database, taskId: string, submissionRound: number, changedAt: string) {
-  const paused = db.finalReviewShares.find((share) => (
-    share.taskId === taskId && share.submissionRound === submissionRound && share.status === "paused"
+function requireLinkedPausedFinalReviewShare(
+  db: Database,
+  taskId: string,
+  submissionRound: number,
+  reviewReturn: ReviewReturn
+) {
+  const currentShares = liveFinalReviewShares(db, taskId, submissionRound);
+  const share = currentShares[0];
+  if (
+    currentShares.length !== 1 ||
+    share?.status !== "paused" ||
+    !reviewReturn.finalReviewShareId ||
+    share.id !== reviewReturn.finalReviewShareId
+  ) {
+    throw conflict("当前运营补充无法恢复唯一的原终审分享");
+  }
+  return share;
+}
+
+function liveFinalReviewShares(db: Database, taskId: string, submissionRound: number) {
+  return db.finalReviewShares.filter((share) => (
+    share.taskId === taskId &&
+    share.submissionRound === submissionRound &&
+    (share.status === "active" || share.status === "paused")
   ));
-  if (!paused) return undefined;
-  paused.status = "active";
-  paused.expiresAt = sevenDaysAfter(changedAt);
-  paused.lastActionAt = changedAt;
-  return paused;
+}
+
+function pauseFinalReviewShare(share: FinalReviewShare, changedAt: string) {
+  share.status = "paused";
+  share.lastActionAt = changedAt;
+}
+
+function reactivateFinalReviewShare(share: FinalReviewShare, changedAt: string) {
+  share.status = "active";
+  share.expiresAt = sevenDaysAfter(changedAt);
+  share.lastActionAt = changedAt;
 }
 
 function supplementTransition(actorRole: WorkflowActor["actorRole"], currentStage: ReviewStatus) {

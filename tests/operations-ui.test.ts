@@ -66,7 +66,7 @@ describe("operations review UI behavior", () => {
   });
 
   it("posts trimmed operations review fields, clears the draft, and reloads after success", async () => {
-    const payloads: Array<{ focus: string; comment: string }> = [];
+    const payloads: Array<{ submissionRound: number; focus: string; comment: string }> = [];
     let draft = { focus: "  Conversion  ", comment: "  Strengthen the CTA  " };
     let error = "stale error";
     let busy = false;
@@ -74,6 +74,7 @@ describe("operations review UI behavior", () => {
 
     await submitOperationReviewDraft({
       draft,
+      submissionRound: 2,
       post: async (payload) => { payloads.push(payload); },
       reload: () => { reloads += 1; },
       onDraftChange: (nextDraft) => { draft = nextDraft; },
@@ -82,7 +83,7 @@ describe("operations review UI behavior", () => {
       messages: { emptyComment: "请输入运营补充评价", failed: "运营补充评价提交失败" }
     });
 
-    expect(payloads).toEqual([{ focus: "Conversion", comment: "Strengthen the CTA" }]);
+    expect(payloads).toEqual([{ submissionRound: 2, focus: "Conversion", comment: "Strengthen the CTA" }]);
     expect(draft).toEqual({ focus: "", comment: "" });
     expect(error).toBe("");
     expect(busy).toBe(false);
@@ -98,6 +99,7 @@ describe("operations review UI behavior", () => {
 
     await submitOperationReviewDraft({
       draft,
+      submissionRound: 2,
       post: async () => { posts += 1; },
       reload: () => { reloads += 1; },
       onDraftChange: (nextDraft) => { draft = nextDraft; },
@@ -121,6 +123,7 @@ describe("operations review UI behavior", () => {
 
     await submitOperationReviewDraft({
       draft,
+      submissionRound: 2,
       post: async () => { throw new Error("Request denied"); },
       reload: () => { reloads += 1; },
       onDraftChange: (nextDraft) => { draft = nextDraft; },
@@ -140,6 +143,7 @@ describe("operations review UI behavior", () => {
 
     await submitOperationReviewDraft({
       draft: { focus: "", comment: "Context" },
+      submissionRound: 2,
       post: async () => { throw "network unavailable"; },
       reload: () => undefined,
       onDraftChange: () => undefined,

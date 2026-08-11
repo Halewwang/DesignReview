@@ -1404,6 +1404,7 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
     event.preventDefault();
     await submitOperationReviewDraft({
       draft: operationDraft,
+      submissionRound: detailData?.task.submissionRound ?? 0,
       post: (body) => api(`/api/reviews/${taskId}/operation-review`, session, { method: "POST", body }),
       reload,
       onDraftChange: setOperationDraft,

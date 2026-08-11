@@ -297,7 +297,12 @@ function assertDurableMutationStorage() {
 
 function normalizeDb(input: unknown): Database {
   const db = (input && typeof input === "object" ? input : {}) as Partial<Database>;
-  const tasks = Array.isArray(db.tasks) ? db.tasks : [];
+  const tasks = (Array.isArray(db.tasks) ? db.tasks : []).map((task) => ({
+    ...task,
+    status: (task as { status: string }).status === "director_review"
+      ? "department_review"
+      : task.status
+  } as ReviewTask));
   const results = Array.isArray(db.results) ? db.results : [];
   const frames = (Array.isArray(db.frames) ? db.frames : []).map((frame) => {
     const task = tasks.find((item) => item.id === frame.taskId);

@@ -753,11 +753,11 @@ describe("API validation and health", () => {
     const first = await request(app)
       .post("/api/reviews/task_ops_review/operation-review")
       .set("Authorization", `Bearer ${operationsToken}`)
-      .send({ focus: "渠道表达", comment: "补充检查移动端首屏卖点。" });
+      .send({ submissionRound: 2, focus: "渠道表达", comment: "补充检查移动端首屏卖点。" });
     const second = await request(app)
       .post("/api/reviews/task_ops_review/operation-review")
       .set("Authorization", `Bearer ${operationsToken}`)
-      .send({ comment: "同时核对活动时间。" });
+      .send({ submissionRound: 2, comment: "同时核对活动时间。" });
 
     const db = await readDb();
     const after = db.tasks.find((task) => task.id === "task_ops_review");
@@ -791,7 +791,7 @@ describe("API validation and health", () => {
     const response = await request(app)
       .post("/api/reviews/task_ops_review/operation-review")
       .set("Authorization", `Bearer ${operationsToken}`)
-      .send({ comment: "   " });
+      .send({ submissionRound: 2, comment: "   " });
 
     expect(response.status).toBe(400);
     expect((await readDb()).operationReviews).toHaveLength(0);
@@ -807,7 +807,7 @@ describe("API validation and health", () => {
       const response = await request(app)
         .post("/api/reviews/task_ops_review/operation-review")
         .set("Authorization", `Bearer ${token}`)
-        .send({ comment: "不应写入" });
+        .send({ submissionRound: 2, comment: "不应写入" });
       expect(response.status).toBe(403);
     }
 
@@ -821,7 +821,7 @@ describe("API validation and health", () => {
     const response = await request(app)
       .post("/api/reviews/task_missing/operation-review")
       .set("Authorization", `Bearer ${operationsToken}`)
-      .send({ comment: "任务应存在" });
+      .send({ submissionRound: 2, comment: "任务应存在" });
 
     expect(response.status).toBe(404);
     expect(response.body.error).toBe("任务不存在");
