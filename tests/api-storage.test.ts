@@ -37,7 +37,7 @@ async function seedOperationReviewTask() {
       contentType: "官网 Banner",
       description: "Stable workflow state",
       source: "upload",
-      status: "needs_revision",
+      status: "operation_review",
       priority: "加急",
       submitterName: "Hale",
       submitterId: "EMKE-Hale",
@@ -875,7 +875,7 @@ describe("API validation and health", () => {
         : request(app)[denied.method](denied.path).set(authorization).send(denied.body);
       const response = await pending;
 
-      expect(response.status, denied.name).toBe(403);
+      expect(response.status, denied.name).toBe(denied.name === "administrator approval" ? 410 : 403);
       expect(await readDb(), `${denied.name} database state`).toEqual(beforeDb);
       expect(
         { ai: fileSnapshot(aiConfigPath), vis: fileSnapshot(visUploadPath) },
@@ -894,7 +894,7 @@ describe("API validation and health", () => {
     expect(directorResponse.body.error).toContain("部门负责人");
   });
 
-  it("rejects administrator business approval without changing the task", async () => {
+  it("retires administrator business approval with 410 without changing the task", async () => {
     await mutateDb((db) => {
       db.tasks.push({
         id: "task_admin_approve",
@@ -923,10 +923,10 @@ describe("API validation and health", () => {
       .set(adminHeaders)
       .send({ reason: "人工复核确认可发布" });
 
-    expect(designerResponse.status).toBe(403);
-    expect(designerResponse.body.error).toContain("无权通过归档");
-    expect(adminResponse.status).toBe(403);
-    expect(adminResponse.body.error).toContain("无权通过归档");
+    expect(designerResponse.status).toBe(410);
+    expect(designerResponse.body.error).toContain("已停用");
+    expect(adminResponse.status).toBe(410);
+    expect(adminResponse.body.error).toContain("已停用");
 
     const db = await readDb();
     const task = db.tasks.find((item) => item.id === "task_admin_approve");

@@ -146,6 +146,48 @@ export type OperationReview = {
   createdAt: string;
 };
 
+export const WORKFLOW_ACTIONS = [
+  "submit_department",
+  "submit_operations",
+  "request_design_revision",
+  "request_review_supplement",
+  "complete_review_supplement"
+] as const;
+
+export type WorkflowAction = typeof WORKFLOW_ACTIONS[number];
+
+export type ReviewReturn = {
+  id: string;
+  taskId: string;
+  submissionRound: number;
+  kind: "design_revision" | "review_supplement";
+  fromStage: ReviewStatus;
+  targetStage: ReviewStatus | "designer";
+  resumeStage?: ReviewStatus;
+  reason: string;
+  status: "open" | "resolved" | "cancelled";
+  actorName: string;
+  actorRole: Role | "终审人员";
+  createdAt: string;
+  resolvedAt?: string;
+};
+
+export type FinalReviewShare = {
+  id: string;
+  taskId: string;
+  submissionRound: number;
+  publicId: string;
+  status: "active" | "paused" | "approved" | "revision_requested" | "revoked" | "expired";
+  reviewerName?: string;
+  createdAt: string;
+  expiresAt: string;
+  firstOpenedAt?: string;
+  claimedAt?: string;
+  lastActionAt?: string;
+  completedAt?: string;
+  outcome?: "approved" | "revision_requested";
+};
+
 export type DirectorDecision = {
   id: string;
   taskId: string;
@@ -160,7 +202,7 @@ export type AuditLog = {
   id: string;
   taskId?: string;
   actorName: string;
-  actorRole: Role;
+  actorRole: Role | "终审人员";
   action: string;
   createdAt: string;
 };

@@ -12,6 +12,7 @@ import { decodeHeaderValue } from "../src/shared/headerEncoding.js";
 import { isClientRole } from "../src/shared/reviewContracts.js";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
 import { issueSubmissionRound, parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
+import { assertCanAppendOperationReview, executeWorkflowAction, parseWorkflowActionInput, resolveOpenDesignReturn, ReviewLifecycleRequestError } from "./services/reviewLifecycle.js";
 
 dotenv.config();
 
@@ -282,6 +283,8 @@ app.get("/api/reviews/:id", async (req, res) => {
     issueCount: activeRoundIssues.length,
     mustFixCount: activeRoundIssues.filter((issue) => issue.mustFix).length,
     operationReviews: db.operationReviews.filter((review) => review.taskId === task.id).map((review) => ({ ...review, submissionRound: review.submissionRound ?? task.submissionRound ?? 1 })),
+    reviewReturns: db.reviewReturns.filter((reviewReturn) => reviewReturn.taskId === task.id),
+    finalReviewShares: db.finalReviewShares.filter((share) => share.taskId === task.id),
     directorDecisions: db.directorDecisions.filter((decision) => decision.taskId === task.id).map((decision) => ({ ...decision, submissionRound: decision.submissionRound ?? task.submissionRound ?? 1 })),
     rounds,
     logs: db.logs.filter((item) => item.taskId === task.id),
@@ -652,18 +655,15 @@ app.post("/api/reviews/:id/start-ai-review", async (req, res) => {
 app.post("/api/reviews/:id/operation-review", async (req, res) => {
   const currentActor = actor(req);
   try {
-    if (currentActor.actorRole !== "运营") {
-      throw new Error("当前身份无权提交运营补充评价");
-    }
-    const existing = (await readDb()).tasks.find((task) => task.id === req.params.id);
-    if (!existing) return res.status(404).json({ error: "任务不存在" });
+    assertRole(currentActor.actorRole, ["运营"], "提交运营补充评价");
     const comment = String(req.body?.comment ?? "").trim();
     const focus = String(req.body?.focus ?? "").trim();
     if (!comment) return res.status(400).json({ error: "请输入运营补充评价" });
 
     const created = await mutateDb((db) => {
       const task = db.tasks.find((item) => item.id === req.params.id);
-      if (!task) throw new Error("任务不存在");
+      if (!task) throw new ReviewLifecycleRequestError("任务不存在", 404);
+      assertCanAppendOperationReview(db, task.id, task.submissionRound);
       const review = {
         id: uid("operation-review"),
         taskId: task.id,
@@ -693,9 +693,16 @@ app.post("/api/reviews/:id/director-decision", (req, res) => {
   res.status(410).json({ error: "设计总监角色已由部门负责人替代，请使用分阶段审核流程" });
 });
 
-app.post("/api/reviews/:id/admin-approve", async (req, res) => {
+app.post("/api/reviews/:id/admin-approve", (_req, res) => {
+  res.status(410).json({ error: "管理员审批入口已停用，请使用终审分享流程" });
+});
+
+app.post("/api/reviews/:id/workflow-actions", async (req, res) => {
   try {
-    assertRole(actor(req).actorRole, [], "通过归档任务");
+    const currentActor = actor(req);
+    const input = parseWorkflowActionInput(req.body);
+    const result = await mutateDb((db) => executeWorkflowAction(db, req.params.id, input, currentActor));
+    res.json(result);
   } catch (error) {
     res.status(errorStatus(error)).json({ error: errorMessage(error) });
   }
@@ -714,6 +721,7 @@ app.post("/api/reviews/:id/resubmit", async (req, res) => {
         const current = db.tasks.find((item) => item.id === existing.id);
         if (!current) throw new Error("任务不存在");
         assertTransition(normalizeAiOnlyStatus(current.status), ["needs_revision"], "重新提交");
+        resolveOpenDesignReturn(db, current.id, current.submissionRound);
         current.submissionRound += 1;
         current.status = "ai_reviewing";
         current.updatedAt = now();
@@ -750,6 +758,7 @@ app.post("/api/reviews/:id/resubmit", async (req, res) => {
       const current = db.tasks.find((item) => item.id === existing.id);
       if (!current) throw new Error("任务不存在");
       assertTransition(normalizeAiOnlyStatus(current.status), ["needs_revision"], "重新提交");
+      resolveOpenDesignReturn(db, current.id, current.submissionRound);
       current.submissionRound += 1;
       current.status = "frame_selection";
       current.figmaUrl = figmaUrl;
@@ -1248,6 +1257,7 @@ function approximately(value: number, expected: number) {
 
 function errorStatus(error: unknown) {
   if (error instanceof ReviewIssueRequestError) return error.status;
+  if (error instanceof ReviewLifecycleRequestError) return error.status;
   const message = errorMessage(error);
   if (message.includes("持久数据库")) return 503;
   if (message.includes("Figma API 限流") || message.includes("Rate limit")) return 429;
