@@ -2,7 +2,7 @@
 
 ## 状态
 
-DONE（功能与本地验证完成；独立复核记录将在提交后追加）
+DONE（功能、复核修正与本地验证完成）
 
 ## 实际改动
 
@@ -56,33 +56,49 @@ active 分享已载入后，把相同项目 props 更新为 revoked：旧实现�
 
 同一版本同时存在旧 expired 与较新 approved 记录时，旧优先级会错误显示 expired。新增纯函数测试先 RED；修正为 active/paused 优先、否则按建立时间选择最新终态后，最终聚焦测试 24/24 通过。
 
+### 独立复核修正 RED/GREEN
+
+首轮独立复核指出四项重要问题。增加真实渲染与交互测试后，26 条聚焦测试中 4 条失败：身份或任务状态变化后手动复制区仍保留旧签名链接、自然过期后仍显示 active、清除已有画面标记并未传到服务端、部门人工问题混入原始 AI 证据。修正后四项全部通过。
+
+根级复核继续补充历史版本只读与可追溯性检查。以最小实现收集行为证据时，33 条聚焦测试中 6 条失败：编辑器在权限恢复后重新出现、调整记录缺少 before/after、空坐标被当作 0、旧版本仍可暴露任务操作、切换版本未清空 Frame 状态、流程文案仍为 `AI analysis`。修正后 33/33 通过。
+
+复核修正还包含：
+
+- 自然过期响应会立即转为 expired，并显示设计师续期入口。
+- 身份、所有者、任务状态或分享终态变化时会销毁旧手动复制内容，非设计师 DOM 不保留签名地址。
+- 原始 AI 证据只显示 AI 来源；没有可靠名称时隐藏可见标题，仅保留无障碍名称。
+- 部门调整记录展示原因及服务端返回的 before/after 差异；坐标要求有限值并限制在画面范围内。
+- 切换版本会清空当前 Frame、问题与 Frame 筛选；Frame 在客户端再次按版本过滤。
+- V2 任务查看 V1 时，重提、撤回、作废、名称编辑、阶段提交与分享操作均不可用；标题版本徽标显示所选版本。
+- 六阶段第二阶段统一显示为中文“AI 初审”、英文“AI pre-review”。
+
 ## 验证结果
 
 聚焦测试：
 
 ```text
 npx vitest run tests/internal-review-panels.test.tsx
-1 个测试文件，24/24 通过
+1 个测试文件，33/33 通过
 ```
 
 角色、流程、导航、运营、文案与样式受影响回归：
 
 ```text
-7 个测试文件，154/154 通过
+7 个测试文件，163/163 通过
 ```
 
 完整验证：
 
 ```text
-npm test                                          31 个测试文件，396/396 通过
+npm test                                          31 个测试文件，405/405 通过
 ./node_modules/.bin/tsc --noEmit                  通过，无输出
 npm run build                                     通过，77 个模块完成转换
 git diff --check                                  通过，无输出
 react-doctor --scope changed --base 7dd23f6 \
-  --include-untracked                             扫描 10 个文件，无问题
+  --include-untracked                             扫描 10 个文件，1 条既有 useState 结构建议
 ```
 
-React Doctor 首次包含未跟踪新组件扫描时指出 5 条问题：组件文件导出非组件 helper、props 变化后 effect 同步状态及 effect 依赖。抽离分享显示 helper，并修正分享状态更新后，复检为 `No issues found`。整体 63 分是项目基线评分，本任务改动范围没有诊断项。
+React Doctor 首次包含未跟踪新组件扫描时指出 5 条问题：组件文件导出非组件 helper、props 变化后 effect 同步状态及 effect 依赖。抽离分享显示 helper，并修正分享状态更新后，首轮复检为 `No issues found`。独立复核修正再次触及既有 `ReviewDetail` 后，最终检查只报告该大型既有组件使用多个相关 `useState` 的结构建议；本轮没有新增 state，也没有无障碍、渲染期状态修改、不稳定列表键或错误级问题。
 
 ## 一次性 405 观察
 
@@ -98,9 +114,24 @@ React Doctor 首次包含未跟踪新组件扫描时指出 5 条问题：组件�
 
 该观察无法稳定复现，因此没有把它描述为已找到或已修正的根因，也没有为掩盖它增加重试或改变状态码契约。
 
+## 独立复核
+
+首轮复核结论为 `Spec ❌ / Quality Not Approved`，提出的 4 项 Important 与 2 项 Minor 已全部纳入上述行为测试和修正。
+
+修正后对 `c19cc1f..998f626` 进行第二次只读复核，最终结论：
+
+- `Spec ✅`
+- `Quality Approved`
+- Critical：0
+- Important：0
+- Minor：0
+
+复核者独立运行受影响测试 163/163、完整测试 405/405、TypeScript、Production build 与 `git diff --check c19cc1f`，全部通过；未发现权限绕过、历史轮写操作、签名泄露、跨轮数据混用、无障碍回退或中英文缺失。
+
 ## 提交
 
 - 提交信息：`feat: add internal staged review controls`
+- 复核修正：`fix: address internal staged review findings`
 
 ## 范围边界
 

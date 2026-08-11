@@ -23,7 +23,7 @@ import "./styles.css";
 import { formatDeductionItem } from "./shared/aiDisplay";
 import { encodeHeaderValue } from "./shared/headerEncoding";
 import { defaultTaskFilters, filterIssues, filterTasks, IssueFilters, TaskFilters } from "./shared/filters";
-import { dashboardCommandCenter, locateReviewIssue, normalizeStoredReviewNavigation, reviewTimeline, reviewUiPermissions, runAiReviewJobIfAllowed, selectReviewRoundData, sortIssuesByPriority, type ReviewAppView, type ReviewTimelineStageKey, type ReviewTimelineStageState } from "./shared/reviewFlow";
+import { canManageReviewTask, dashboardCommandCenter, filterReviewFramesByRound, locateReviewIssue, normalizeStoredReviewNavigation, reviewRoundNavigation, reviewTimeline, reviewTimelineLabelKeys, reviewUiPermissions, runAiReviewJobIfAllowed, selectReviewRoundData, sortIssuesByPriority, type ReviewAppView, type ReviewTimelineStageState } from "./shared/reviewFlow";
 import { scoreTone } from "./shared/scoreDisplay";
 import { detectPreferredLanguage, languageLabel, localizeDynamicText, type Language } from "./shared/i18n";
 import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
@@ -39,7 +39,7 @@ import { DepartmentReviewPanel } from "./review/DepartmentReviewPanel";
 import { FinalSharePanel } from "./review/FinalSharePanel";
 import { selectRoundShare } from "./review/finalSharePresentation";
 import { createInternalReviewActions, type InternalFinalShare, type InternalReviewRequest } from "./review/internalReviewApi";
-import { WorkflowActionPanel, type OpenReviewReturn } from "./review/WorkflowActionPanel";
+import { CurrentRoundBusinessActions, WorkflowActionPanel, type OpenReviewReturn } from "./review/WorkflowActionPanel";
 
 type ContentType = "电商页面" | "Amazon A+ 页面" | "官网 Banner";
 
@@ -125,6 +125,8 @@ type IssueModeration = {
   submissionRound: number;
   action: "exclude" | "restore" | "update";
   reason: string;
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
   actorName: string;
   createdAt: string;
 };
@@ -167,14 +169,6 @@ const aiRubric = [
 const defaultAccessCode = "emke.de";
 const languageStorageKey = "emke-language";
 const navigationStorageKey = "emke-navigation:v1";
-const reviewFlowStageLabels: Record<ReviewTimelineStageKey, string> = {
-  design_submission: "Design submission",
-  ai_review: "AI analysis",
-  department_review: "Department review",
-  operation_review: "Operations review",
-  final_review: "Final review",
-  archived: "Archived"
-};
 const reviewFlowStateLabels: Record<ReviewTimelineStageState, string> = {
   complete: "Complete",
   active: "Current",
@@ -344,7 +338,6 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Submit supplemental review": "提交补充评价",
     "Supporting history": "辅助记录",
     "Design submission": "设计提交",
-    "AI analysis": "AI 分析",
     "Department review": "部门审核",
     "Operations review": "运营审核",
     "Final review": "终审",
@@ -532,7 +525,8 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Renew expired link": "续期过期链接",
     "Cancel operations supplement and revoke link": "取消运营补充并停用链接",
     "Cancellation reason": "取消原因",
-    "Clipboard failed. Select and copy the text below.": "复制失败，请选择并手动复制下方文字。"
+    "Clipboard failed. Select and copy the text below.": "复制失败，请选择并手动复制下方文字。",
+    "Annotation coordinates must be valid": "标注坐标必须填写有效数值，并保持在画面范围内。"
   },
   en: {}
 };
@@ -1381,8 +1375,6 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   const [resubmitBusy, setResubmitBusy] = useState(false);
   const uploadResubmitInputRef = useRef<HTMLInputElement>(null);
   const runningJobRef = useRef("");
-  const frames = detailData?.frames.filter((frame) => frame.selected || frame.exportedImageUrl) ?? [];
-  const activeFrame = frames.find((frame) => frame.id === activeFrameId) ?? frames[0];
   const roundData = selectReviewRoundData({
     selectedRound,
     taskSubmissionRound: detailData?.task.submissionRound,
@@ -1391,6 +1383,8 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
     issues: detailData?.issues ?? []
   });
   const { rounds, currentRound, result, issues } = roundData;
+  const frames = filterReviewFramesByRound(detailData?.frames ?? [], currentRound).filter((frame) => frame.selected || frame.exportedImageUrl);
+  const activeFrame = frames.find((frame) => frame.id === activeFrameId) ?? frames[0];
   const roundOperationReviews = (detailData?.operationReviews ?? []).filter((review) => review.submissionRound === currentRound);
   const roundSubmission = (detailData?.submissions ?? []).find((submission) => submission.submissionRound === currentRound);
   const openReturn = (detailData?.reviewReturns ?? []).find((reviewReturn) => reviewReturn.submissionRound === currentRound && reviewReturn.status === "open");
@@ -1402,7 +1396,8 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   const filteredIssues = sortIssuesByPriority(filterIssues(issues, issueFilters));
   const annotationIndexByIssueId = buildIssueAnnotationIndex(issues);
   const visibleAnnotatedIssues = filteredIssues.filter((issue) => issue.annotationSuggestion && (!issue.frameName || !activeFrame?.frameName || issue.frameName === activeFrame.frameName));
-  const aiReviewing = detailData?.task.status === "ai_reviewing";
+  const viewingCurrentRound = currentRound === (detailData?.task.submissionRound ?? currentRound);
+  const aiReviewing = detailData?.task.status === "ai_reviewing" && viewingCurrentRound;
   const reviewJob = detailData?.job;
   const maxUploadImages = Number(health?.maxUploadImagesPerTask ?? 9);
   const reviewUpdatedAt = detailData?.task.updatedAt ? Date.parse(detailData.task.updatedAt) : NaN;
@@ -1418,6 +1413,15 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
       requestFrame: (callback) => { window.requestAnimationFrame(callback); },
       findAnnotation: (issueId) => document.querySelector<HTMLElement>(`[data-issue-id="${CSS.escape(issueId)}"]`)
     });
+  }
+
+  function changeRound(round: number | "latest") {
+    const next = reviewRoundNavigation(round, issueFilters);
+    setSelectedRound(next.selectedRound);
+    setActiveFrameId(next.activeFrameId);
+    setActiveIssueId(next.activeIssueId);
+    setIssueFilters(next.issueFilters);
+    setEditingMeta(false);
   }
 
   useEffect(() => {
@@ -1540,7 +1544,12 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   if (!detailData) return <main className="workspace"><div className="panel">{loadError || t("Loading review details...")}</div></main>;
   const currentUserKeys = [session.userId, session.name].map((value) => String(value ?? "").trim().toLowerCase()).filter(Boolean);
   const ownsTask = [detailData.task.submitterId, detailData.task.submitterName].map((value) => String(value ?? "").trim().toLowerCase()).some((value) => currentUserKeys.includes(value));
-  const canManageTask = session.role === "设计师" && ownsTask;
+  const canManageTask = canManageReviewTask({
+    role: session.role,
+    ownsTask,
+    selectedRound: currentRound,
+    submissionRound: detailData.task.submissionRound
+  });
   const canWithdraw = canManageTask && ["frame_selection", "needs_revision", "resubmitted", "figma_read_failed", "ai_review_failed"].includes(detailData.task.status);
   const canDelete = canManageTask && ["draft", "figma_reading", "frame_selection", "ai_reviewing", "needs_revision", "resubmitted", "approved", "archived", "withdrawn", "figma_read_failed", "ai_review_failed"].includes(detailData.task.status);
   const renderRecoveryAction = (className: "primary" | "workflow-overflow-action") => {
@@ -1564,7 +1573,7 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
     <main className="workspace detail" aria-busy={aiReviewing || resubmitBusy}>
       <section className="detail-head">
         <div className="detail-title-block">
-          {editingMeta ? (
+          {editingMeta && viewingCurrentRound ? (
             <div className="meta-editor">
               <input aria-label={t("Task name")} value={metaDraft.title} onChange={(event) => setMetaDraft({ ...metaDraft, title: event.target.value })} />
             </div>
@@ -1572,7 +1581,7 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
             <>
               <h2>{detailData.task.title}</h2>
               <div className="detail-meta-grid">
-                <span className="round-badge">{t("Round {round} submission", { round: detailData.task.submissionRound })}</span>
+                <span className="round-badge">{t("Round {round} submission", { round: currentRound })}</span>
                 <span>{detailData.task.description || t("No project notes")}</span>
                 <span>{t("Submitter: {name}", { name: detailData.task.submitterName })}{detailData.task.submitterId ? ` · ID ${detailData.task.submitterId}` : ""}</span>
               </div>
@@ -1590,8 +1599,8 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
         score={result?.totalScore}
         mustFixCount={issues.filter((issue) => issue.mustFix).length}
         round={currentRound}
-        primaryAction={primaryAction}
-        overflow={<WorkflowOverflowMenu secondaryAction={secondaryAction} reload={reload} canWithdraw={canWithdraw} withdrawTask={withdrawTask} canDelete={canDelete} deleteTask={deleteTask} />}
+        primaryAction={<CurrentRoundBusinessActions submissionRound={detailData.task.submissionRound} selectedRound={currentRound}>{primaryAction}</CurrentRoundBusinessActions>}
+        overflow={<CurrentRoundBusinessActions submissionRound={detailData.task.submissionRound} selectedRound={currentRound}><WorkflowOverflowMenu secondaryAction={secondaryAction} reload={reload} canWithdraw={canWithdraw} withdrawTask={withdrawTask} canDelete={canDelete} deleteTask={deleteTask} /></CurrentRoundBusinessActions>}
       />
       {(loadError || error) && <div className="error" role="alert">{loadError || error}</div>}
       <WorkflowActionPanel
@@ -1627,7 +1636,7 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
         <aside className="review-issues-region">
           <section className="panel review-list-panel">
             <div className="panel-head"><h3>{t("Evidence and issues")}</h3><span>{filteredIssues.length}/{issues.length}</span></div>
-            <IssueFilterBar filters={issueFilters} onChange={setIssueFilters} frames={frames} rounds={rounds} selectedRound={selectedRound} onRoundChange={setSelectedRound} />
+            <IssueFilterBar filters={issueFilters} onChange={setIssueFilters} frames={frames} rounds={rounds} selectedRound={selectedRound} onRoundChange={changeRound} />
             <div className="review-list-scroll">
               {filteredIssues.map((issue, index) => <IssueCard issue={issue} index={index + 1} annotationIndex={annotationIndexByIssueId.get(issue.id)} active={issue.id === activeIssueId} onFocus={() => setActiveIssueId(issue.id)} onLocate={() => locateIssue(issue)} key={issue.id} />)}
               {issues.length === 0 && <p className="meta">{t("No issue records yet.")}</p>}
@@ -1643,7 +1652,9 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
               </button>
             ))}</div>
             <div className="preview-action-row head-actions">
-              {editingMeta ? <button className="action-button primary-action" type="button" onClick={saveMeta}>{t("Save")}</button> : canManageTask && <button className="action-button icon-only" type="button" onClick={() => { setMetaDraft({ title: detailData.task.title }); setEditingMeta(true); }} aria-label={t("Edit task name")} title={t("Edit task name")}><Settings size={15} /></button>}
+              <CurrentRoundBusinessActions submissionRound={detailData.task.submissionRound} selectedRound={currentRound}>
+                {editingMeta ? <button className="action-button primary-action" type="button" onClick={saveMeta}>{t("Save")}</button> : canManageTask && <button className="action-button icon-only" type="button" onClick={() => { setMetaDraft({ title: detailData.task.title }); setEditingMeta(true); }} aria-label={t("Edit task name")} title={t("Edit task name")}><Settings size={15} /></button>}
+              </CurrentRoundBusinessActions>
             </div>
             <div className="zoom-controls">
               <button type="button" onClick={() => setZoom(Math.max(50, zoom - 10))} title={t("Zoom out")}><Minus size={15} /></button>
@@ -1681,6 +1692,7 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
               onChanged={reload}
               t={t}
               label={label}
+              language={language}
             />
           </ReviewAuditDisclosure>
           <ReviewAuditDisclosure title={t("Dimension evidence")} count={Object.keys(result?.dimensionScores ?? {}).length} defaultOpen>
@@ -1794,7 +1806,7 @@ function ReviewFlowRail({ status }: { status: ReviewStatus }) {
       {reviewTimeline(status).map((stage, index) => (
         <div className={`review-flow-step ${stage.state}`} key={stage.key}>
           <span>{index + 1}</span>
-          <strong>{t(reviewFlowStageLabels[stage.key])}</strong>
+          <strong>{t(reviewTimelineLabelKeys[stage.key])}</strong>
           <em>{t(reviewFlowStateLabels[stage.state])}</em>
         </div>
       ))}
@@ -2295,7 +2307,12 @@ async function api<T>(url: string, session: Session, options: { method?: string;
     localStorage.removeItem("emke-session");
     window.dispatchEvent(new Event("emke-session-expired"));
   }
-  if (!response.ok) throw new Error(json.error ?? "请求失败");
+  if (!response.ok) {
+    const requestError = new Error(json.error ?? "请求失败") as Error & { status: number; state?: string };
+    requestError.status = response.status;
+    if (typeof json.state === "string") requestError.state = json.state;
+    throw requestError;
+  }
   return json;
 }
 

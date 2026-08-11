@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { canManageReviewTask } from "../src/shared/reviewFlow";
 import { resolveCssDeclarations, resolveCssValue } from "./css-cascade";
 
 const mainSource = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
@@ -287,7 +288,9 @@ describe("approved UI refresh contracts", () => {
     const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function ReviewFlowRail"));
     const primaryAction = detail.slice(detail.indexOf("const primaryAction"), detail.indexOf("const secondaryAction"));
 
-    expect(detail).toContain('const canManageTask = session.role === "设计师" && ownsTask;');
+    expect(canManageReviewTask({ role: "设计师", ownsTask: true, selectedRound: 2, submissionRound: 2 })).toBe(true);
+    expect(canManageReviewTask({ role: "管理员", ownsTask: true, selectedRound: 2, submissionRound: 2 })).toBe(false);
+    expect(canManageReviewTask({ role: "设计师", ownsTask: true, selectedRound: 1, submissionRound: 2 })).toBe(false);
     expect(detail).not.toContain("canAdminApprove");
     expect(detail).not.toContain("admin-approve-action");
     expect(primaryAction).toContain("const primaryAction = recoveryAction;");

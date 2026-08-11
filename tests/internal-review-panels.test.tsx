@@ -11,8 +11,8 @@ import { DepartmentReviewPanel } from "../src/review/DepartmentReviewPanel";
 import { FinalSharePanel } from "../src/review/FinalSharePanel";
 import { buildFinalShareMessage, resolveFinalShareUrl, selectRoundShare } from "../src/review/finalSharePresentation";
 import { createInternalReviewActions } from "../src/review/internalReviewApi";
-import { WorkflowActionPanel } from "../src/review/WorkflowActionPanel";
-import { dashboardCommandCenter, selectReviewRoundData } from "../src/shared/reviewFlow";
+import { CurrentRoundBusinessActions, WorkflowActionPanel } from "../src/review/WorkflowActionPanel";
+import { dashboardCommandCenter, filterReviewFramesByRound, reviewRoundNavigation, reviewTimelineLabelKeys, selectReviewRoundData } from "../src/shared/reviewFlow";
 import type { ClientRole, ReviewStatus } from "../src/shared/reviewContracts";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -197,6 +197,7 @@ describe("internal staged-review role controls", () => {
 
     await act(async () => [...issueRow.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Update issue")!.click());
     const editForm = host.querySelector<HTMLFormElement>(".department-issue-edit-form")!;
+    expect(editForm.querySelector<HTMLOptionElement>('option[value="none"]')?.disabled).toBe(true);
     await act(async () => {
       setValue(editForm.querySelector<HTMLInputElement>('[name="department-title"]')!, "Updated logo contrast");
       setValue(editForm.querySelectorAll<HTMLTextAreaElement>("textarea").item(2), "Clarified the issue scope");
@@ -225,6 +226,156 @@ describe("internal staged-review role controls", () => {
       suggestion: "Add a verified specification",
       reason: "Department review finding"
     }));
+  });
+
+  it("keeps department-authored findings out of the original AI evidence list", async () => {
+    const departmentIssue = {
+      ...issue,
+      id: "issue-department-1",
+      title: "Manual department finding",
+      origin: "department" as const
+    };
+    const host = await render(
+      <DepartmentReviewPanel
+        role="部门负责人"
+        status="department_review"
+        submissionRound={2}
+        selectedRound={2}
+        frames={[]}
+        baseIssues={[issue, departmentIssue]}
+        effectiveIssues={[issue, departmentIssue]}
+        issueModerations={[]}
+        aiResult={{ rawAiResponse: { verdict: "revise" } }}
+        actions={noOpActions}
+        onChanged={() => undefined}
+        t={interpolate}
+      />
+    );
+
+    expect(host.querySelector(".raw-ai-evidence")?.textContent).toContain("Logo contrast");
+    expect(host.querySelector(".raw-ai-evidence")?.textContent).not.toContain("Manual department finding");
+    expect(host.querySelector(".department-effective-issues")?.textContent).toContain("Manual department finding");
+  });
+
+  it("hides placeholder department titles while preserving an accessible fallback", () => {
+    const unnamed = { ...issue, title: "Untitled issue", description: "" };
+    const html = renderToStaticMarkup(
+      <DepartmentReviewPanel
+        role="部门负责人"
+        status="department_review"
+        submissionRound={2}
+        selectedRound={2}
+        frames={[]}
+        baseIssues={[unnamed]}
+        effectiveIssues={[unnamed]}
+        issueModerations={[]}
+        actions={noOpActions}
+        onChanged={() => undefined}
+        language="en"
+        t={interpolate}
+      />
+    );
+
+    expect(html).not.toContain("Untitled issue");
+    expect(html).toContain('aria-label="Issue annotation 1"');
+  });
+
+  it("resets an open department editor after stage permissions are lost", async () => {
+    const panelProps = {
+      role: "部门负责人" as const,
+      submissionRound: 2,
+      selectedRound: 2,
+      frames: [{ id: "frame-2", frameName: "Hero" }],
+      baseIssues: [issue],
+      effectiveIssues: [issue],
+      issueModerations: [],
+      actions: noOpActions,
+      onChanged: () => undefined,
+      t: interpolate
+    };
+    const host = await render(<DepartmentReviewPanel {...panelProps} status="department_review" />);
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Update issue")!.click());
+    expect(host.querySelector(".department-issue-edit-form")).not.toBeNull();
+
+    await act(async () => root!.render(<DepartmentReviewPanel {...panelProps} status="operation_review" />));
+    expect(host.querySelector(".department-issue-edit-form")).toBeNull();
+    await act(async () => root!.render(<DepartmentReviewPanel {...panelProps} status="department_review" />));
+    expect(host.querySelector(".department-issue-edit-form")).toBeNull();
+  });
+
+  it("renders each moderation reason together with its before and after values", () => {
+    const html = renderToStaticMarkup(
+      <DepartmentReviewPanel
+        role="管理员"
+        status="department_review"
+        submissionRound={2}
+        selectedRound={2}
+        frames={[]}
+        baseIssues={[issue]}
+        effectiveIssues={[issue]}
+        issueModerations={[{
+          id: "moderation-1",
+          issueId: issue.id,
+          submissionRound: 2,
+          action: "update",
+          reason: "Match the current channel",
+          before: { severity: "轻微", mustFix: false },
+          after: { severity: "中等", mustFix: true },
+          actorName: "Mina",
+          createdAt: "2026-05-13T03:00:00.000Z"
+        }]}
+        actions={noOpActions}
+        onChanged={() => undefined}
+        t={interpolate}
+      />
+    );
+
+    expect(html).toContain("Match the current channel");
+    expect(html).toContain("轻微");
+    expect(html).toContain("中等");
+    expect(html).toContain("false");
+    expect(html).toContain("true");
+    expect(html).toContain("→");
+  });
+
+  it("rejects empty or non-finite annotation coordinates before calling the department action", async () => {
+    const addDepartmentIssue = vi.fn(async () => undefined);
+    const host = await render(
+      <DepartmentReviewPanel
+        role="部门负责人"
+        status="department_review"
+        submissionRound={2}
+        selectedRound={2}
+        frames={[{ id: "frame-2", frameName: "Hero" }]}
+        baseIssues={[]}
+        effectiveIssues={[]}
+        issueModerations={[]}
+        actions={{ ...noOpActions, addDepartmentIssue }}
+        onChanged={() => undefined}
+        t={interpolate}
+      />
+    );
+    const form = host.querySelector<HTMLFormElement>(".department-add-issue-form")!;
+    const selects = form.querySelectorAll<HTMLSelectElement>("select");
+    await act(async () => {
+      setValue(form.querySelector<HTMLInputElement>('[name="department-title"]')!, "Coordinate check");
+      setValue(form.querySelectorAll<HTMLTextAreaElement>("textarea").item(0), "Description");
+      setValue(form.querySelectorAll<HTMLTextAreaElement>("textarea").item(1), "Suggestion");
+      setValue(form.querySelectorAll<HTMLTextAreaElement>("textarea").item(2), "Reason");
+      setValue(selects.item(2), "frame-2");
+      setValue(selects.item(3), "point");
+    });
+    const coordinateInputs = form.querySelectorAll<HTMLInputElement>('input[type="number"]');
+    expect(coordinateInputs).toHaveLength(2);
+    expect([...coordinateInputs].every((input) => input.required)).toBe(true);
+    await act(async () => {
+      setValue(coordinateInputs.item(0), "");
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await act(async () => undefined);
+
+    expect(addDepartmentIssue).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Annotation coordinates must be valid");
   });
 
   it("offers the exact department and operations transitions without an administrator bypass", () => {
@@ -265,6 +416,45 @@ describe("internal staged-review role controls", () => {
     expect(html).not.toContain("Submit to final review");
     expect(html).not.toContain("Submit supplemental review");
     expect(html).not.toContain("Return to designer");
+  });
+
+  it("renders a V2 needs-revision task viewed at V1 without any business action", () => {
+    const historical = renderToStaticMarkup(
+      <>
+        <CurrentRoundBusinessActions submissionRound={2} selectedRound={1}>
+          <button>Resubmit</button><button>Withdraw</button><button>Void</button><button>Edit task name</button>
+        </CurrentRoundBusinessActions>
+        <WorkflowActionPanel role="部门负责人" status="needs_revision" submissionRound={2} selectedRound={1} actions={noOpActions} onChanged={() => undefined} t={interpolate} />
+        <DepartmentReviewPanel role="部门负责人" status="needs_revision" submissionRound={2} selectedRound={1} frames={[]} baseIssues={[issue]} effectiveIssues={[issue]} issueModerations={[]} actions={noOpActions} onChanged={() => undefined} t={interpolate} />
+        <FinalSharePanel role="设计师" isOwner taskStatus="needs_revision" submissionRound={2} selectedRound={1} taskTitle="OLM13" designer="Hale" submittedAt="2026-05-13T01:20:13.000Z" initialShare={{ id: "share-v1", publicId: "public-v1", submissionRound: 1, status: "expired", createdAt: "2026-05-01T01:20:13.000Z", expiresAt: "2026-05-08T01:20:13.000Z" }} actions={noOpActions} language="en" t={interpolate} onChanged={() => undefined} />
+      </>
+    );
+
+    for (const action of ["Resubmit", "Withdraw", "Void", "Edit task name", "Submit to operations", "Submit to final review", "Copy link", "Renew expired link"]) {
+      expect(historical).not.toContain(`>${action}<`);
+    }
+    expect(historical).toContain("Historical rounds are read-only");
+  });
+
+  it("clears frame-specific UI state and filters mixed frames to the selected round", () => {
+    const filters = { frameName: "V2 Hero", type: "品牌一致性", severity: "中等", resolutionStatus: "待解决", mustFixOnly: true };
+    expect(reviewRoundNavigation(1, filters)).toEqual({
+      selectedRound: 1,
+      activeFrameId: "",
+      activeIssueId: "",
+      issueFilters: { ...filters, frameName: "" }
+    });
+    expect(filterReviewFramesByRound([
+      { id: "v1", submissionRound: 1 },
+      { id: "v2", submissionRound: 2 }
+    ], 1)).toEqual([{ id: "v1", submissionRound: 1 }]);
+  });
+
+  it("labels the second workflow stage as AI pre-review in both languages", () => {
+    const mainSource = readFileSync(resolve(process.cwd(), "src/main.tsx"), "utf8");
+    expect(reviewTimelineLabelKeys.ai_review).toBe("AI pre-review");
+    expect(mainSource).toContain('"AI pre-review": "AI 初审"');
+    expect(mainSource).not.toContain('"AI analysis": "AI 分析"');
   });
 
   it("keeps submission-only historical rounds available even when they have no result or issue", () => {
@@ -485,6 +675,59 @@ describe("final share panel", () => {
     expect(fallback.value).toContain("品牌：EMKE");
     expect(fallback.value).toContain("SKU：OLM13");
     expect(fallback.value).toContain("#safe-signature");
+
+    act(() => {
+      flushSync(() => root!.render(
+        <FinalSharePanel
+          role="运营"
+          isOwner={false}
+          taskStatus="final_review"
+          submissionRound={1}
+          selectedRound={1}
+          taskTitle="OLM13"
+          designer="Hale"
+          submittedAt="2026-05-13T09:20:13+08:00"
+          initialShare={activeShare}
+          actions={actions}
+          language="zh"
+          origin="https://review.emke.test"
+          t={interpolate}
+          onChanged={() => undefined}
+        />
+      ));
+      expect(host.querySelector(".final-share-manual-copy")).toBeNull();
+      expect(host.innerHTML).not.toContain("safe-signature");
+    });
+  });
+
+  it("switches an elapsed active share to renewable metadata when the server returns expired", async () => {
+    const onChanged = vi.fn();
+    const expiredError = Object.assign(new Error("Link expired"), { status: 410, state: "expired" });
+    const host = await render(
+      <FinalSharePanel
+        role="设计师"
+        isOwner
+        taskStatus="final_review"
+        submissionRound={1}
+        selectedRound={1}
+        taskTitle="OLM13"
+        designer="Hale"
+        submittedAt={activeShare.createdAt}
+        initialShare={activeShare}
+        actions={{ ...noOpActions, getFinalShare: vi.fn(async () => { throw expiredError; }) }}
+        language="en"
+        origin="https://review.emke.test"
+        t={interpolate}
+        onChanged={onChanged}
+      />
+    );
+    await act(async () => undefined);
+
+    expect(host.textContent).toContain("Expired link");
+    expect(host.textContent).toContain("Renew expired link");
+    expect(host.textContent).not.toContain("Active link");
+    expect(host.querySelector('[data-action="copy-link"]')).toBeNull();
+    expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
   it("removes active-link controls in the same render when refreshed share props become terminal", async () => {

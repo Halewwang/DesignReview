@@ -29,8 +29,11 @@ export type FinalSharePanelProps = {
 };
 
 export function FinalSharePanel(props: FinalSharePanelProps) {
-  const { initialShare, selectedRound } = props;
+  const { initialShare, isOwner, role, selectedRound, taskStatus } = props;
   const shareRevision = [
+    role,
+    isOwner,
+    taskStatus,
     selectedRound,
     initialShare?.id,
     initialShare?.status,
@@ -80,10 +83,19 @@ function FinalSharePanelState({
         setRelativeUrl(role === "设计师" && isOwner ? response.relativeUrl ?? "" : "");
       })
       .catch((caught) => {
-        if (active) setError(caught instanceof Error ? caught.message : t("Unable to load final review share"));
-    });
+        if (!active) return;
+        if (isExpiredShareError(caught)) {
+          setShare((current) => current ? { ...current, status: "expired" } : current);
+          setRelativeUrl("");
+          setManualCopy("");
+          setError("");
+          onChanged();
+          return;
+        }
+        setError(caught instanceof Error ? caught.message : t("Unable to load final review share"));
+      });
     return () => { active = false; };
-  }, [getFinalShare, isOwner, mayLoadCurrentShare, role, t]);
+  }, [getFinalShare, isOwner, mayLoadCurrentShare, onChanged, role, t]);
 
   const fullUrl = role === "设计师" && isOwner && share?.status === "active" && relativeUrl
     ? resolveFinalShareUrl(relativeUrl, origin)
@@ -210,4 +222,10 @@ function shareStatusKey(status: InternalFinalShare["status"]) {
     revoked: "Revoked link",
     expired: "Expired link"
   } as const)[status];
+}
+
+function isExpiredShareError(value: unknown): value is Error & { status: 410; state: "expired" } {
+  if (!(value instanceof Error)) return false;
+  const requestError = value as Error & { status?: number; state?: string };
+  return requestError.status === 410 && requestError.state === "expired";
 }

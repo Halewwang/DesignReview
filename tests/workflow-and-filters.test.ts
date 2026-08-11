@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getAiDecisionStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "../server/services/workflow";
 import { aiImageDetail, normalizeAiReview, reviewRubric, runAiReview, toReviewIssue } from "../server/services/aiReview";
 import { defaultTaskFilters, filterIssues, filterTasks } from "../src/shared/filters";
-import { dashboardCommandCenter, locateReviewIssue, mobileBackTarget, normalizeStoredReviewNavigation, resolveIssueFrameId, reviewTimeline, selectReviewRoundData, sortIssuesByPriority } from "../src/shared/reviewFlow";
+import { canManageReviewTask, dashboardCommandCenter, locateReviewIssue, mobileBackTarget, normalizeStoredReviewNavigation, resolveIssueFrameId, reviewTimeline, selectReviewRoundData, sortIssuesByPriority } from "../src/shared/reviewFlow";
 import { clearUploadDraftState, validateFigmaReviewUrl } from "../src/shared/newTaskForm";
 import { partitionImageFiles, validateImageFiles } from "../src/shared/uploads";
 
@@ -702,7 +702,11 @@ describe("operations UI contracts", () => {
   });
 
   it("never grants task management to non-designers through an owner name match", () => {
-    expect(mainSource).toContain('const canManageTask = session.role === "设计师" && ownsTask;');
+    expect(canManageReviewTask({ role: "设计师", ownsTask: true, selectedRound: 2, submissionRound: 2 })).toBe(true);
+    expect(canManageReviewTask({ role: "部门负责人", ownsTask: true, selectedRound: 2, submissionRound: 2 })).toBe(false);
+    expect(canManageReviewTask({ role: "运营", ownsTask: true, selectedRound: 2, submissionRound: 2 })).toBe(false);
+    expect(canManageReviewTask({ role: "管理员", ownsTask: true, selectedRound: 2, submissionRound: 2 })).toBe(false);
+    expect(canManageReviewTask({ role: "设计师", ownsTask: true, selectedRound: 1, submissionRound: 2 })).toBe(false);
     expect(mainSource).toMatch(/const canDelete = canManageTask && \[/);
   });
 

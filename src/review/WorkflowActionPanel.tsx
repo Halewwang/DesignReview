@@ -14,6 +14,14 @@ export type OpenReviewReturn = {
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 
+export function CurrentRoundBusinessActions({ children, selectedRound, submissionRound }: {
+  submissionRound: number;
+  selectedRound: number;
+  children: React.ReactNode;
+}) {
+  return selectedRound === submissionRound ? <>{children}</> : null;
+}
+
 export type WorkflowActionPanelProps = {
   role: ClientRole;
   status: ReviewStatus;

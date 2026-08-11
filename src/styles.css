@@ -6619,10 +6619,44 @@ textarea {
   gap: var(--space-2);
 }
 
-.department-moderation-history > p {
-  margin: 0;
+.department-moderation-entry {
+  display: grid;
+  gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border-top: 1px solid var(--separator);
+}
+
+.department-moderation-entry > p {
+  margin: 0;
+}
+
+.department-moderation-diff {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.department-moderation-diff > span {
+  display: grid;
+  grid-template-columns: minmax(96px, .3fr) minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--space-2);
+  color: var(--muted);
+  font-size: var(--type-meta);
+}
+
+.department-moderation-diff del,
+.department-moderation-diff ins {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+
+.department-moderation-diff del {
+  color: var(--danger);
+}
+
+.department-moderation-diff ins {
+  color: var(--success);
 }
 
 .final-share-metadata {

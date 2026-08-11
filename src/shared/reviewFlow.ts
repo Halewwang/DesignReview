@@ -15,6 +15,42 @@ export type ReviewFlowUser = {
 };
 
 export type ReviewTimelineStageKey = "design_submission" | "ai_review" | "department_review" | "operation_review" | "final_review" | "archived";
+
+export const reviewTimelineLabelKeys: Record<ReviewTimelineStageKey, string> = {
+  design_submission: "Design submission",
+  ai_review: "AI pre-review",
+  department_review: "Department review",
+  operation_review: "Operations review",
+  final_review: "Final review",
+  archived: "Archived"
+};
+
+export function reviewRoundNavigation<TFilters extends { frameName?: string }>(selectedRound: number | "latest", issueFilters: TFilters) {
+  return {
+    selectedRound,
+    activeFrameId: "",
+    activeIssueId: "",
+    issueFilters: { ...issueFilters, frameName: "" }
+  };
+}
+
+export function filterReviewFramesByRound<TFrame extends { submissionRound?: number }>(frames: TFrame[], selectedRound: number) {
+  return frames.filter((frame) => (frame.submissionRound ?? 1) === selectedRound);
+}
+
+export function canManageReviewTask({
+  role,
+  ownsTask,
+  selectedRound,
+  submissionRound
+}: {
+  role: ClientRole;
+  ownsTask: boolean;
+  selectedRound: number;
+  submissionRound: number;
+}) {
+  return role === "设计师" && ownsTask && selectedRound === submissionRound;
+}
 export type ReviewTimelineStageState = "complete" | "active" | "idle" | "blocked";
 
 export type ReviewTimelineStage = {
