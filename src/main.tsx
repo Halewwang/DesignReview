@@ -23,7 +23,7 @@ import "./styles.css";
 import { formatDeductionItem } from "./shared/aiDisplay";
 import { encodeHeaderValue } from "./shared/headerEncoding";
 import { defaultTaskFilters, filterIssues, filterTasks, IssueFilters, TaskFilters } from "./shared/filters";
-import { dashboardCommandCenter, locateReviewIssue, normalizeStoredReviewNavigation, reviewTimeline, reviewUiPermissions, runAiReviewJobIfAllowed, selectReviewRoundData, sortIssuesByPriority, submitOperationReviewDraft, type ReviewAppView, type ReviewTimelineStageKey, type ReviewTimelineStageState } from "./shared/reviewFlow";
+import { dashboardCommandCenter, locateReviewIssue, normalizeStoredReviewNavigation, reviewTimeline, reviewUiPermissions, runAiReviewJobIfAllowed, selectReviewRoundData, sortIssuesByPriority, type ReviewAppView, type ReviewTimelineStageKey, type ReviewTimelineStageState } from "./shared/reviewFlow";
 import { scoreTone } from "./shared/scoreDisplay";
 import { detectPreferredLanguage, languageLabel, localizeDynamicText, type Language } from "./shared/i18n";
 import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
@@ -35,6 +35,11 @@ import { clearUploadDraftState, validateFigmaReviewUrl } from "./shared/newTaskF
 import type { ClientRole as Role, ReviewStatus } from "./shared/reviewContracts";
 import { ReviewAuditDisclosure, ReviewCanvas, ReviewIssueCard } from "./review/ReviewCanvas";
 import { buildIssueAnnotationIndex, issueAccessibleName, issueLocationLabel, resolveIssueTitle } from "./review/issuePresentation";
+import { DepartmentReviewPanel } from "./review/DepartmentReviewPanel";
+import { FinalSharePanel } from "./review/FinalSharePanel";
+import { selectRoundShare } from "./review/finalSharePresentation";
+import { createInternalReviewActions, type InternalFinalShare, type InternalReviewRequest } from "./review/internalReviewApi";
+import { WorkflowActionPanel, type OpenReviewReturn } from "./review/WorkflowActionPanel";
 
 type ContentType = "电商页面" | "Amazon A+ 页面" | "官网 Banner";
 
@@ -61,6 +66,7 @@ type Task = {
 };
 type Frame = {
   id: string;
+  submissionRound?: number;
   figmaNodeId: string;
   pageName: string;
   frameName: string;
@@ -72,6 +78,7 @@ type Frame = {
 };
 type Issue = {
   id: string;
+  frameId?: string;
   submissionRound?: number;
   title: string;
   type: string;
@@ -90,6 +97,9 @@ type Issue = {
   };
   mustFix: boolean;
   resolutionStatus: string;
+  origin?: "ai" | "department" | "final";
+  excluded?: boolean;
+  createdAt?: string;
   annotationSuggestion?: { type: "point" | "rect"; xPercent: number; yPercent: number; widthPercent?: number; heightPercent?: number };
 };
 type LocalizedText = { zh?: string; en?: string };
@@ -102,12 +112,34 @@ type OperationReview = {
   focus: string;
   createdAt: string;
 };
+type Submission = {
+  id: string;
+  taskId: string;
+  submissionRound: number;
+  createdAt: string;
+};
+type IssueModeration = {
+  id: string;
+  taskId: string;
+  issueId: string;
+  submissionRound: number;
+  action: "exclude" | "restore" | "update";
+  reason: string;
+  actorName: string;
+  createdAt: string;
+};
 type Detail = {
   task: Task;
+  submissions: Submission[];
   frames: Frame[];
   results: any[];
+  baseIssues: Issue[];
+  effectiveIssues: Issue[];
   issues: Issue[];
+  issueModerations: IssueModeration[];
   operationReviews: OperationReview[];
+  reviewReturns: Array<OpenReviewReturn & { submissionRound: number }>;
+  finalReviewShares: InternalFinalShare[];
   rounds?: number[];
   logs: any[];
   job?: ReviewJob;
@@ -150,7 +182,7 @@ const reviewFlowStateLabels: Record<ReviewTimelineStageState, string> = {
   blocked: "Blocked"
 };
 const primaryQueueDescription: Record<Role, string> = {
-  设计师: "Designer maintenance queue",
+  设计师: "Designer maintenance and final-share queue",
   部门负责人: "Department review queue",
   运营: "Operations review queue",
   管理员: "No administrator business tasks"
@@ -211,6 +243,7 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Reference": "参考",
     "Priority work": "优先处理",
     "Designer maintenance queue": "设计维护：选择 Frame、重试、撤回、作废或重新提交本人任务。",
+    "Designer maintenance and final-share queue": "设计维护：处理本人返修、异常任务，并复制当前终审链接。",
     "Department review queue": "部门待审：处理部门审核阶段的任务。",
     "Operations review queue": "运营待审：处理运营审核阶段的任务。",
     "No administrator business tasks": "管理员无业务待办；可查看全部任务并管理系统设置。",
@@ -427,7 +460,79 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Started {minutes} min ago": "已开始 {minutes} 分钟",
     "Auto-refreshing": "自动刷新中",
     "Review may take 1-3 min": "预计 1-3 分钟",
-    "Refresh status": "刷新状态"
+    "Refresh status": "刷新状态",
+    "Department issue review": "部门问题审核",
+    "Department changes are recorded with a reason": "部门对问题的每次调整都会记录原因。",
+    "Department issue history is read-only for this role": "当前身份仅可查看部门问题审核记录。",
+    "Raw AI evidence": "AI 原始证据",
+    "Original AI issues": "AI 原始问题",
+    "Raw AI response": "AI 原始回应",
+    "Untitled issue": "未命名问题",
+    "Department issue": "部门问题",
+    "AI issue": "AI 问题",
+    "Suggestion": "建议",
+    "Excluded": "已排除",
+    "Moderation reason": "调整原因",
+    "Update issue": "调整问题",
+    "Restore issue": "恢复问题",
+    "Exclude issue": "排除问题",
+    "Save issue update": "保存问题调整",
+    "Cancel": "取消",
+    "Add department issue": "新增部门问题",
+    "Creation reason": "新增原因",
+    "Moderation history": "调整记录",
+    "Issue title": "问题名称",
+    "Issue type": "问题类型",
+    "Severity": "严重程度",
+    "Frame": "Frame",
+    "Annotation type": "标注类型",
+    "Point annotation": "点标注",
+    "Area annotation": "区域标注",
+    "Width": "宽度",
+    "Height": "高度",
+    "Department issue action failed": "部门问题操作失败",
+    "Historical rounds are read-only": "历史版本仅供查看",
+    "Business actions are read-only for administrators": "管理员仅可查看业务审核，不能执行审核操作。",
+    "Workflow action failed": "流程操作失败",
+    "Supplement reason: {reason}": "补充原因：{reason}",
+    "Return or supplement reason": "退回或补充原因",
+    "Enter a clear reason before returning the review": "请填写清晰的退回或补充原因",
+    "Submit to operations": "提交运营审核",
+    "Return to designer": "退回设计师",
+    "Complete department supplement": "完成部门补充",
+    "Submit to final review": "提交终审",
+    "Request department supplement": "请求部门补充",
+    "Complete operations supplement": "完成运营补充",
+    "Resolve or return all must-fix issues before submitting": "提交运营前，请先处理所有必须修改问题，或退回设计师。",
+    "Final review share": "终审分享",
+    "The final reviewer can open this link without an internal account": "终审人员无需内部账号即可通过链接打开当前项目。",
+    "Unable to load final review share": "终审分享读取失败",
+    "Clipboard is unavailable": "剪贴板不可用",
+    "Final review share action failed": "终审分享操作失败",
+    "Active link": "链接有效",
+    "Paused for operations supplement": "等待运营补充",
+    "Approved and archived": "已通过并归档",
+    "Revision requested": "已要求修改",
+    "Revoked link": "链接已停用",
+    "Expired link": "链接已过期",
+    "Expires at": "有效期至",
+    "Opened at": "打开时间",
+    "Not opened": "尚未打开",
+    "Final reviewer": "终审人员",
+    "Not claimed": "尚未填写",
+    "Last action": "最近操作",
+    "No action yet": "暂无操作",
+    "Copy full review information": "复制完整审核信息",
+    "Copy link": "复制链接",
+    "Revoke reason": "停用原因",
+    "Renewal or regeneration reason": "续期或重新生成原因",
+    "Explain why the link lifecycle is changing": "说明本次链接变更原因",
+    "Regenerate link": "重新生成链接",
+    "Revoke link": "停用链接",
+    "Renew expired link": "续期过期链接",
+    "Cancel operations supplement and revoke link": "取消运营补充并停用链接",
+    "Cancellation reason": "取消原因",
+    "Clipboard failed. Select and copy the text below.": "复制失败，请选择并手动复制下方文字。"
   },
   en: {}
 };
@@ -1261,20 +1366,19 @@ function FrameSelection({ session, taskId, onBack, onDetail }: { session: Sessio
 
 function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Session; taskId: string; onFrames: () => void; onDashboard: () => void }) {
   const { t, label, dynamic, language } = useI18n();
-  const { data, error: loadError, reload } = useApi<Detail>(`/api/reviews/${taskId}`, session, null as any);
+  const [selectedRound, setSelectedRound] = useState<number | "latest">("latest");
+  const detailUrl = selectedRound === "latest" ? `/api/reviews/${taskId}` : `/api/reviews/${taskId}?round=${selectedRound}`;
+  const { data, error: loadError, reload } = useApi<Detail>(detailUrl, session, null as any);
   const { data: health } = useApi<any>("/api/health", session, null);
   const detailData = data?.task.id === taskId ? data : null;
   const [activeFrameId, setActiveFrameId] = useState("");
   const [zoom, setZoom] = useState(100);
   const [editingMeta, setEditingMeta] = useState(false);
   const [metaDraft, setMetaDraft] = useState({ title: "" });
-  const [selectedRound, setSelectedRound] = useState<number | "latest">("latest");
   const [issueFilters, setIssueFilters] = useState<IssueFilters>({ frameName: "", type: "", severity: "", resolutionStatus: "", mustFixOnly: false });
   const [activeIssueId, setActiveIssueId] = useState("");
   const [error, setError] = useState("");
   const [resubmitBusy, setResubmitBusy] = useState(false);
-  const [operationDraft, setOperationDraft] = useState({ focus: "", comment: "" });
-  const [operationBusy, setOperationBusy] = useState(false);
   const uploadResubmitInputRef = useRef<HTMLInputElement>(null);
   const runningJobRef = useRef("");
   const frames = detailData?.frames.filter((frame) => frame.selected || frame.exportedImageUrl) ?? [];
@@ -1282,10 +1386,19 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   const roundData = selectReviewRoundData({
     selectedRound,
     taskSubmissionRound: detailData?.task.submissionRound,
+    availableRounds: detailData?.rounds,
     results: detailData?.results ?? [],
     issues: detailData?.issues ?? []
   });
   const { rounds, currentRound, result, issues } = roundData;
+  const roundOperationReviews = (detailData?.operationReviews ?? []).filter((review) => review.submissionRound === currentRound);
+  const roundSubmission = (detailData?.submissions ?? []).find((submission) => submission.submissionRound === currentRound);
+  const openReturn = (detailData?.reviewReturns ?? []).find((reviewReturn) => reviewReturn.submissionRound === currentRound && reviewReturn.status === "open");
+  const roundShare = selectRoundShare(detailData?.finalReviewShares ?? [], currentRound);
+  const internalReviewActions = useMemo(() => {
+    const request: InternalReviewRequest = (path, options) => api(path, session, options);
+    return createInternalReviewActions(taskId, currentRound, request);
+  }, [currentRound, session, taskId]);
   const filteredIssues = sortIssuesByPriority(filterIssues(issues, issueFilters));
   const annotationIndexByIssueId = buildIssueAnnotationIndex(issues);
   const visibleAnnotatedIssues = filteredIssues.filter((issue) => issue.annotationSuggestion && (!issue.frameName || !activeFrame?.frameName || issue.frameName === activeFrame.frameName));
@@ -1402,23 +1515,6 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
     }
   }
 
-  async function submitOperationReview(event: FormEvent) {
-    event.preventDefault();
-    await submitOperationReviewDraft({
-      draft: operationDraft,
-      submissionRound: detailData?.task.submissionRound ?? 0,
-      post: (body) => api(`/api/reviews/${taskId}/operation-review`, session, { method: "POST", body }),
-      reload,
-      onDraftChange: setOperationDraft,
-      onError: setError,
-      onBusyChange: setOperationBusy,
-      messages: {
-        emptyComment: t("Enter an operations supplemental review"),
-        failed: t("Operations review failed")
-      }
-    });
-  }
-
   async function withdrawTask() {
     if (!window.confirm(t("Confirm withdrawing this review task? It will remain recorded but leave the review queue."))) return;
     setError("");
@@ -1465,7 +1561,7 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   const secondaryAction = null;
 
   return (
-    <main className="workspace detail" aria-busy={aiReviewing || resubmitBusy || operationBusy}>
+    <main className="workspace detail" aria-busy={aiReviewing || resubmitBusy}>
       <section className="detail-head">
         <div className="detail-title-block">
           {editingMeta ? (
@@ -1498,6 +1594,34 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
         overflow={<WorkflowOverflowMenu secondaryAction={secondaryAction} reload={reload} canWithdraw={canWithdraw} withdrawTask={withdrawTask} canDelete={canDelete} deleteTask={deleteTask} />}
       />
       {(loadError || error) && <div className="error" role="alert">{loadError || error}</div>}
+      <WorkflowActionPanel
+        role={session.role}
+        status={detailData.task.status}
+        submissionRound={detailData.task.submissionRound}
+        selectedRound={currentRound}
+        openReturn={openReturn}
+        hasMustFix={issues.some((issue) => issue.mustFix)}
+        actions={internalReviewActions}
+        onChanged={reload}
+        t={t}
+      />
+      {roundShare ? (
+        <FinalSharePanel
+          role={session.role}
+          isOwner={ownsTask}
+          taskStatus={detailData.task.status}
+          submissionRound={detailData.task.submissionRound}
+          selectedRound={currentRound}
+          taskTitle={detailData.task.title}
+          designer={detailData.task.submitterName}
+          submittedAt={roundSubmission?.createdAt ?? detailData.task.updatedAt}
+          initialShare={roundShare}
+          actions={internalReviewActions}
+          language={language}
+          t={t}
+          onChanged={reload}
+        />
+      ) : null}
       {aiReviewing && <AiReviewProgressPanel minutes={reviewAgeMinutes} job={detailData.job} onRefresh={reload} />}
       <section className="review-layout">
         <aside className="review-issues-region">
@@ -1542,20 +1666,37 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
           />
         </div>
         <section className="review-audit-region" aria-label={t("Supporting history")}>
+          <ReviewAuditDisclosure title={t("Department issue review")} count={(detailData.effectiveIssues ?? []).filter((issue) => (issue.submissionRound ?? 1) === currentRound).length}>
+            <DepartmentReviewPanel
+              role={session.role}
+              status={detailData.task.status}
+              submissionRound={detailData.task.submissionRound}
+              selectedRound={currentRound}
+              frames={frames}
+              baseIssues={detailData.baseIssues ?? []}
+              effectiveIssues={detailData.effectiveIssues ?? []}
+              issueModerations={detailData.issueModerations ?? []}
+              aiResult={result}
+              actions={internalReviewActions}
+              onChanged={reload}
+              t={t}
+              label={label}
+            />
+          </ReviewAuditDisclosure>
           <ReviewAuditDisclosure title={t("Dimension evidence")} count={Object.keys(result?.dimensionScores ?? {}).length} defaultOpen>
             <ScorePanel result={result} status={detailData.task.status} issues={issues} />
           </ReviewAuditDisclosure>
-          <ReviewAuditDisclosure title={t("Operations supplemental reviews")} count={detailData.operationReviews.length} defaultOpen>
+          <ReviewAuditDisclosure title={t("Operations supplemental reviews")} count={roundOperationReviews.length} defaultOpen>
             <section className="panel operation-review-panel">
               <div className="panel-head">
                 <div>
                   <h3>{t("Operations supplemental reviews")}</h3>
                   <p className="meta">{t("Append-only context that does not change the AI decision or workflow status.")}</p>
                 </div>
-                <span>{detailData.operationReviews.length}</span>
+                <span>{roundOperationReviews.length}</span>
               </div>
               <div className="operation-review-list">
-                {detailData.operationReviews.map((review) => (
+                {roundOperationReviews.map((review) => (
                   <article className="operation-review-card" key={review.id}>
                     <div>
                       <strong>{review.reviewerName}</strong>
@@ -1566,15 +1707,8 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
                     <p>{review.comment}</p>
                   </article>
                 ))}
-                {detailData.operationReviews.length === 0 && <p className="meta">{t("No operations reviews yet")}</p>}
+                {roundOperationReviews.length === 0 && <p className="meta">{t("No operations reviews yet")}</p>}
               </div>
-              {session.role === "运营" && (
-                <form className="operation-review-form" onSubmit={submitOperationReview}>
-                  <label>{t("Review focus")}<input value={operationDraft.focus} onChange={(event) => setOperationDraft({ ...operationDraft, focus: event.target.value })} /></label>
-                  <label>{t("Supplemental review")}<textarea required value={operationDraft.comment} onChange={(event) => setOperationDraft({ ...operationDraft, comment: event.target.value })} /></label>
-                  <button className="primary" type="submit" disabled={operationBusy}>{operationBusy ? t("Submitting...") : t("Submit supplemental review")}</button>
-                </form>
-              )}
             </section>
           </ReviewAuditDisclosure>
           <ReviewAuditDisclosure title={t("Supporting history")} count={detailData.logs.length}>

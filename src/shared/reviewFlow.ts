@@ -64,7 +64,7 @@ export function dashboardCommandCenter<T extends ReviewFlowTask>(
     if (role === "运营") return task.status === "operation_review";
     if (role === "管理员") return false;
     if (!isCurrentUserTask(task, currentUser)) return false;
-    return task.status === "needs_revision" || actionStatuses.has(task.status ?? "");
+    return task.status === "needs_revision" || task.status === "final_review" || actionStatuses.has(task.status ?? "");
   });
   const liveReview = tasks.filter((task) => liveReviewStatuses.has(task.status ?? ""));
   const revisionRisk = role === "设计师"
@@ -131,11 +131,13 @@ export function reviewUiPermissions(role: ClientRole) {
 export function selectReviewRoundData<TResult extends ReviewRoundRecord, TIssue extends ReviewRoundRecord>({
   selectedRound,
   taskSubmissionRound,
+  availableRounds = [],
   results,
   issues
 }: {
   selectedRound: number | "latest";
   taskSubmissionRound?: number;
+  availableRounds?: number[];
   results: TResult[];
   issues: TIssue[];
 }) {
@@ -143,6 +145,7 @@ export function selectReviewRoundData<TResult extends ReviewRoundRecord, TIssue 
   const rounds = Array.from(
     new Set([
       fallbackRound,
+      ...availableRounds,
       ...results.map((result) => result.submissionRound ?? fallbackRound),
       ...issues.map((issue) => issue.submissionRound ?? fallbackRound)
     ])

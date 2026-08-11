@@ -10,6 +10,8 @@ import { partitionImageFiles, validateImageFiles } from "../src/shared/uploads";
 const mainSource = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
 const filtersSource = readFileSync(new URL("../src/shared/filters.ts", import.meta.url), "utf8");
 const stylesSource = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+const workflowActionPanelSource = readFileSync(new URL("../src/review/WorkflowActionPanel.tsx", import.meta.url), "utf8");
+const internalReviewApiSource = readFileSync(new URL("../src/review/internalReviewApi.ts", import.meta.url), "utf8");
 
 const baseTask = {
   id: "task_1",
@@ -705,8 +707,12 @@ describe("operations UI contracts", () => {
   });
 
   it("shows supplemental review history to every reader but the form only to operations", () => {
-    expect(mainSource).toMatch(/<section className="panel operation-review-panel">[\s\S]*?detailData\.operationReviews\.map[\s\S]*?{session\.role === "运营" && \(/);
-    expect(mainSource).toContain('api(`/api/reviews/${taskId}/operation-review`, session');
+    expect(mainSource).toContain("roundOperationReviews.map((review)");
+    expect(mainSource).toContain("<WorkflowActionPanel");
+    expect(workflowActionPanelSource).toContain('role === "运营" && status === "operation_review"');
+    expect(workflowActionPanelSource).toContain("actions.appendOperationReview(payload)");
+    expect(internalReviewApiSource).toContain('request(`${taskPath}/operation-review`');
+    expect(internalReviewApiSource).toContain("body: { submissionRound, focus: input.focus, comment: input.comment }");
   });
 
   it("includes the exact localized operations review copy", () => {

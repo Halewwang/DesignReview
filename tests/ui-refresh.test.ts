@@ -349,12 +349,13 @@ describe("approved UI refresh contracts", () => {
     expect(narrowOverflow["min-height"]).toBe("calc(var(--control-height) + var(--space-2))");
   });
 
-  it("keeps the five-stage workflow compact and horizontal on mobile", () => {
+  it("keeps the six-stage workflow legible and horizontally available on mobile", () => {
     const mobileRail = resolveCssDeclarations(stylesSource, ".review-flow-rail", 390);
     const mobileStep = resolveCssDeclarations(stylesSource, ".review-flow-step", 390);
     const mobileLabel = resolveCssDeclarations(stylesSource, ".review-flow-step strong", 390);
 
-    expect(mobileRail["grid-template-columns"]).toBe("repeat(5, minmax(0, 1fr))");
+    expect(mobileRail["grid-template-columns"]).toBe("repeat(6, minmax(112px, 1fr))");
+    expect(mobileRail["overflow-x"]).toBe("auto");
     expect(mobileStep["min-height"]).toBe("96px");
     expect(mobileLabel["white-space"]).toBe("normal");
     expect(mobileRail["grid-template-columns"]).not.toBe("1fr");

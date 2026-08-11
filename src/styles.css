@@ -4466,7 +4466,7 @@ nav button,
 /* Option C: decision-first review detail */
 .review-flow-rail {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: var(--space-2);
   margin: calc(-1 * var(--space-1)) 0 var(--space-4);
 }
@@ -5464,10 +5464,10 @@ nav button,
   }
 
   .review-flow-rail {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(112px, 1fr));
     gap: var(--space-1);
     margin-bottom: var(--space-3);
-    overflow-x: clip;
+    overflow-x: auto;
   }
 
   .review-flow-step {
@@ -6413,5 +6413,305 @@ textarea {
 
   .workspace.detail .review-list-panel {
     max-height: none;
+  }
+}
+
+/* Staged internal review controls */
+.workflow-action-panel,
+.final-share-panel {
+  display: grid;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+  padding: var(--space-4);
+  background: var(--surface);
+  border-color: var(--border);
+  border-radius: var(--section-radius);
+}
+
+.workflow-action-panel--readonly {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.workflow-action-panel--readonly h3,
+.workflow-action-panel--readonly p {
+  margin: 0;
+}
+
+.workflow-operation-review-form {
+  display: grid;
+  grid-template-columns: minmax(180px, .4fr) minmax(280px, 1fr) auto;
+  align-items: end;
+  gap: var(--space-3);
+}
+
+.workflow-operation-review-form textarea,
+.workflow-reason-field textarea,
+.final-share-reason textarea {
+  min-height: 88px;
+  resize: vertical;
+}
+
+.workflow-reason-field,
+.final-share-reason,
+.final-share-manual-copy-wrap {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.workflow-action-buttons,
+.final-share-actions,
+.final-share-copy-actions,
+.department-issue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.workflow-action-buttons button,
+.final-share-actions button,
+.final-share-copy-actions button,
+.department-issue-actions button {
+  min-height: var(--control-height);
+}
+
+.department-review-panel {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-3) 0 0;
+  background: transparent;
+}
+
+.raw-ai-evidence,
+.department-moderation-history {
+  overflow: hidden;
+  background: color-mix(in oklch, var(--surface-secondary) 42%, var(--surface));
+  border: 1px solid var(--border);
+  border-radius: var(--section-radius);
+}
+
+.raw-ai-evidence > summary,
+.department-moderation-history > summary {
+  min-height: var(--control-height);
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-3);
+  cursor: pointer;
+  font-weight: 760;
+}
+
+.raw-ai-evidence-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-top: 1px solid var(--separator);
+}
+
+.raw-ai-evidence-grid section,
+.raw-ai-evidence-grid details {
+  min-width: 0;
+}
+
+.raw-ai-evidence-grid h4,
+.department-add-issue-form h4 {
+  margin: 0 0 var(--space-3);
+}
+
+.raw-ai-evidence-grid article {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--separator);
+}
+
+.raw-ai-evidence-grid article span {
+  color: var(--muted);
+  font-size: var(--type-meta);
+}
+
+.raw-ai-evidence-grid article p {
+  margin: 0;
+}
+
+.raw-ai-evidence-grid pre {
+  max-height: 360px;
+  overflow: auto;
+  padding: var(--space-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--section-radius);
+  font-size: var(--type-meta);
+}
+
+.department-effective-issues {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.department-issue-row {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--section-radius);
+}
+
+.department-issue-row.excluded {
+  opacity: .72;
+  background: color-mix(in oklch, var(--surface-secondary) 52%, var(--surface));
+}
+
+.department-issue-row > p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.department-issue-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.department-issue-summary > div {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-1);
+}
+
+.department-issue-summary span,
+.department-issue-summary em {
+  color: var(--muted);
+  font-size: var(--type-meta);
+  font-style: normal;
+}
+
+.department-add-issue-form,
+.department-issue-edit-form {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: color-mix(in oklch, var(--surface-secondary) 42%, var(--surface));
+  border: 1px solid var(--border);
+  border-radius: var(--section-radius);
+}
+
+.department-issue-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  align-items: end;
+}
+
+.department-issue-fields .field-wide {
+  grid-column: 1 / -1;
+}
+
+.department-annotation-fields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.department-moderation-history > p {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--separator);
+}
+
+.final-share-metadata {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.final-share-metadata > div {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  background: var(--surface-secondary);
+  border-radius: var(--section-radius);
+}
+
+.final-share-metadata dt {
+  color: var(--muted);
+  font-size: var(--type-meta);
+}
+
+.final-share-metadata dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-weight: 700;
+}
+
+.final-share-status {
+  display: inline-flex;
+  min-height: 28px;
+  align-items: center;
+  padding: 0 var(--space-2);
+  border-radius: 999px;
+  background: var(--surface-secondary);
+  color: var(--foreground);
+  font-size: var(--type-meta);
+  font-weight: 760;
+}
+
+.final-share-status--active { background: color-mix(in oklch, var(--success) 18%, var(--surface)); }
+.final-share-status--paused,
+.final-share-status--expired { background: color-mix(in oklch, var(--warning) 18%, var(--surface)); }
+.final-share-status--revision_requested,
+.final-share-status--revoked { background: color-mix(in oklch, var(--danger) 14%, var(--surface)); }
+
+.final-share-manual-copy {
+  min-height: 152px;
+  resize: vertical;
+  white-space: pre-wrap;
+}
+
+@media (max-width: 900px) {
+  .workflow-operation-review-form,
+  .raw-ai-evidence-grid,
+  .department-issue-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .department-issue-fields .field-wide {
+    grid-column: auto;
+  }
+
+  .final-share-metadata {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .workflow-action-panel--readonly,
+  .final-share-metadata,
+  .department-annotation-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .workflow-action-buttons,
+  .final-share-actions,
+  .final-share-copy-actions,
+  .department-issue-actions {
+    display: grid;
+  }
+
+  .workflow-action-buttons button,
+  .final-share-actions button,
+  .final-share-copy-actions button,
+  .department-issue-actions button {
+    width: 100%;
+    min-height: 44px;
   }
 }
