@@ -8,7 +8,7 @@ const placeholderTitles = new Set([
   "unnamed issue",
   "issue",
   "review issue",
-  "english review text is unavailable for this item."
+  "english review text is unavailable for this item"
 ]);
 
 function cleanText(value: unknown) {
@@ -16,7 +16,7 @@ function cleanText(value: unknown) {
 }
 
 function isMeaningfulTitle(value: string) {
-  const normalized = value.toLocaleLowerCase();
+  const normalized = value.toLocaleLowerCase().replace(/[。.!?！？；;:：]+$/, "").trim();
   return Boolean(value && value !== "--" && !placeholderTitles.has(normalized));
 }
 
@@ -57,6 +57,15 @@ export type ReviewAnnotation = {
   widthPercent?: number;
   heightPercent?: number;
 };
+
+export function buildIssueAnnotationIndex(issues: Array<{ id: string; annotationSuggestion?: ReviewAnnotation }>): Map<string, number> {
+  const indexes = new Map<string, number>();
+  for (const issue of issues) {
+    if (!issue.annotationSuggestion || indexes.has(issue.id)) continue;
+    indexes.set(issue.id, indexes.size + 1);
+  }
+  return indexes;
+}
 
 function clamp(value: number, minimum: number, maximum: number) {
   return Math.min(maximum, Math.max(minimum, Number.isFinite(value) ? value : minimum));

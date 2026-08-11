@@ -24,6 +24,7 @@ export type ReviewCanvasProps<IssueType extends ReviewCanvasIssue = ReviewCanvas
   getIssueTitle: (issue: IssueType) => string | undefined;
   getIssueSuggestion: (issue: IssueType) => string;
   getIssueAccessibleName: (issue: IssueType, index: number) => string;
+  getIssueNumber: (issue: IssueType, fallbackIndex: number) => number;
   onIssueFocus?: (issue: IssueType) => void;
   emptyImageLabel: string;
 };
@@ -36,6 +37,7 @@ export function ReviewCanvas<IssueType extends ReviewCanvasIssue>({
   getIssueTitle,
   getIssueSuggestion,
   getIssueAccessibleName,
+  getIssueNumber,
   onIssueFocus,
   emptyImageLabel
 }: ReviewCanvasProps<IssueType>) {
@@ -51,7 +53,7 @@ export function ReviewCanvas<IssueType extends ReviewCanvasIssue>({
                 const annotation = issue.annotationSuggestion;
                 if (!annotation) return null;
                 const marker = resolveIssueMarker(annotation);
-                const number = index + 1;
+                const number = getIssueNumber(issue, index + 1);
                 const active = issue.id === activeIssueId;
                 const title = getIssueTitle(issue);
                 const suggestion = getIssueSuggestion(issue);
@@ -72,6 +74,7 @@ export function ReviewCanvas<IssueType extends ReviewCanvasIssue>({
                         title={accessibleName}
                         className={`annotation-note ${issue.severity} ${active ? "active" : ""}`}
                         type="button"
+                        onClick={() => onIssueFocus?.(issue)}
                         onMouseEnter={() => onIssueFocus?.(issue)}
                         onFocus={() => onIssueFocus?.(issue)}
                         style={{ left: `${marker.noteX}%`, top: `${marker.noteY}%` }}
@@ -86,6 +89,7 @@ export function ReviewCanvas<IssueType extends ReviewCanvasIssue>({
                       title={accessibleName}
                       className={`annotation-pin ${issue.severity} ${active ? "active" : ""}`}
                       type="button"
+                      onClick={() => onIssueFocus?.(issue)}
                       onMouseEnter={() => onIssueFocus?.(issue)}
                       onFocus={() => onIssueFocus?.(issue)}
                       style={{ left: `${marker.pinX}%`, top: `${marker.pinY}%` }}

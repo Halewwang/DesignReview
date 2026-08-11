@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ReviewAuditDisclosure, ReviewIssueCard } from "../src/review/ReviewCanvas";
-import { issueAccessibleName, issueLocationLabel, resolveIssueTitle } from "../src/review/issuePresentation";
+import { buildIssueAnnotationIndex, issueAccessibleName, issueLocationLabel, resolveIssueTitle } from "../src/review/issuePresentation";
+import { missingEnglishReviewText } from "../src/shared/localizedReviewText";
 import { resolveCssDeclarations } from "./css-cascade";
 
 const stylesSource = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
@@ -15,6 +16,30 @@ describe("review issue presentation", () => {
     expect(resolveIssueTitle({ title: "Untitled issue", description: "This explanation is intentionally far too long to be a useful issue heading because it contains multiple clauses without a concise stopping point and should remain body copy only" }, "en")).toBeUndefined();
     expect(issueAccessibleName(3, "zh")).toBe("问题标注 3");
     expect(issueAccessibleName(3, "en")).toBe("Issue annotation 3");
+  });
+
+  it("does not turn the English missing-text placeholder into a visible heading after sentence extraction", () => {
+    const title = resolveIssueTitle({ title: missingEnglishReviewText, description: missingEnglishReviewText }, "en");
+    const html = renderToStaticMarkup(
+      <ReviewIssueCard
+        issue={{ id: "missing-en", severity: "中等", type: "品牌一致性", mustFix: false }}
+        index={2}
+        annotationIndex={2}
+        title={title}
+        accessibleName={title || issueAccessibleName(2, "en")}
+        location="Annotation 2"
+        description={missingEnglishReviewText}
+        suggestion=""
+        standard=""
+        t={(key) => key}
+        label={(value) => value}
+        onLocate={() => undefined}
+      />
+    );
+
+    expect(title).toBeUndefined();
+    expect(html).toContain('aria-label="Issue annotation 2"');
+    expect(html).not.toMatch(/<strong>English review text is unavailable/);
   });
 
   it("prefers a meaningful localized title and otherwise accepts a concise first sentence", () => {
@@ -54,6 +79,34 @@ describe("review issue presentation", () => {
     expect(html).not.toMatch(/<strong>/);
     expect(html).toContain(">标注 1<");
     expect(html).not.toContain("未指定区域");
+  });
+
+  it("shows a real annotation for another frame using the same stable number the canvas will render", () => {
+    const frameAIssue = { id: "frame-a-issue", frameName: "Frame A", annotationSuggestion: { type: "point" as const, xPercent: 10, yPercent: 10 } };
+    const frameBIssue = { id: "frame-b-issue", frameName: "Frame B", annotationSuggestion: { type: "point" as const, xPercent: 20, yPercent: 20 } };
+    const annotationIndex = buildIssueAnnotationIndex([frameAIssue, frameBIssue]);
+    const frameBIndex = annotationIndex.get(frameBIssue.id);
+    const html = renderToStaticMarkup(
+      <ReviewIssueCard
+        issue={{ id: frameBIssue.id, severity: "中等", type: "排版规范", mustFix: false }}
+        index={1}
+        annotationIndex={frameBIndex}
+        title="Frame B issue"
+        accessibleName="Frame B issue"
+        location={issueLocationLabel({ annotationIndex: frameBIndex, language: "en", frameName: "Frame B" })}
+        description="description"
+        suggestion="suggestion"
+        standard="standard"
+        t={(key, values) => key.replace("{index}", String(values?.index ?? ""))}
+        label={(value) => value}
+        onLocate={() => undefined}
+      />
+    );
+
+    expect(frameBIndex).toBe(2);
+    expect(html).toContain("Canvas annotation #2");
+    expect(html).toContain("Annotation 2");
+    expect(html).not.toContain("No canvas annotation");
   });
 });
 

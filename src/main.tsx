@@ -34,7 +34,7 @@ import { buildVisOutline, countVisOutlineNodes, filterVisOutline, findVisOutline
 import { clearUploadDraftState, validateFigmaReviewUrl } from "./shared/newTaskForm";
 import type { ClientRole as Role, ReviewStatus } from "./shared/reviewContracts";
 import { ReviewAuditDisclosure, ReviewCanvas, ReviewIssueCard } from "./review/ReviewCanvas";
-import { issueAccessibleName, issueLocationLabel, resolveIssueTitle } from "./review/issuePresentation";
+import { buildIssueAnnotationIndex, issueAccessibleName, issueLocationLabel, resolveIssueTitle } from "./review/issuePresentation";
 
 type ContentType = "电商页面" | "Amazon A+ 页面" | "官网 Banner";
 
@@ -1287,8 +1287,8 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   });
   const { rounds, currentRound, result, issues } = roundData;
   const filteredIssues = sortIssuesByPriority(filterIssues(issues, issueFilters));
+  const annotationIndexByIssueId = buildIssueAnnotationIndex(issues);
   const visibleAnnotatedIssues = filteredIssues.filter((issue) => issue.annotationSuggestion && (!issue.frameName || !activeFrame?.frameName || issue.frameName === activeFrame.frameName));
-  const annotationIndexByIssueId = new Map(visibleAnnotatedIssues.map((issue, index) => [issue.id, index + 1]));
   const aiReviewing = detailData?.task.status === "ai_reviewing";
   const reviewJob = detailData?.job;
   const maxUploadImages = Number(health?.maxUploadImagesPerTask ?? 9);
@@ -1536,6 +1536,7 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
             getIssueTitle={(issue) => displayIssueTitle(issue, language, dynamic)}
             getIssueSuggestion={(issue) => localizedIssueText(issue, "suggestion", language, dynamic)}
             getIssueAccessibleName={(_issue, index) => issueAccessibleName(index, language)}
+            getIssueNumber={(issue, fallbackIndex) => annotationIndexByIssueId.get(issue.id) ?? fallbackIndex}
             onIssueFocus={(issue) => setActiveIssueId(issue.id)}
             emptyImageLabel={t("No exported image")}
           />

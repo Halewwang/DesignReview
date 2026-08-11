@@ -1,6 +1,11 @@
+// @vitest-environment happy-dom
+
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ReviewCanvas } from "../src/review/ReviewCanvas";
+import { buildIssueAnnotationIndex } from "../src/review/issuePresentation";
 
 const frame = {
   id: "frame-1",
@@ -30,6 +35,7 @@ function renderCanvas(overrides: Partial<React.ComponentProps<typeof ReviewCanva
       getIssueTitle={() => undefined}
       getIssueSuggestion={() => "Tighten the spacing"}
       getIssueAccessibleName={(_, index) => `问题标注 ${index}`}
+      getIssueNumber={(_, fallbackIndex) => fallbackIndex}
       onIssueFocus={() => undefined}
       emptyImageLabel="暂无导出图"
       {...overrides}
@@ -78,5 +84,51 @@ describe("ReviewCanvas", () => {
 
     expect(html).toContain("transform:scale(1.35)");
     expect(html).toContain('alt="Hero frame"');
+  });
+
+  it("keeps a multi-frame issue number stable when filters or the active frame hide earlier annotations", () => {
+    const firstFrameIssue = { ...rectangleIssue, id: "issue-a", frameName: "Frame A" };
+    const secondFrameIssue = { ...rectangleIssue, id: "issue-b", frameName: "Frame B" };
+    const annotationIndex = buildIssueAnnotationIndex([firstFrameIssue, secondFrameIssue]);
+    const html = renderCanvas({
+      frame: { ...frame, id: "frame-b", frameName: "Frame B" },
+      issues: [secondFrameIssue],
+      activeIssueId: "issue-b",
+      getIssueNumber: (issue) => annotationIndex.get(issue.id)!
+    });
+
+    expect(annotationIndex.get("issue-a")).toBe(1);
+    expect(annotationIndex.get("issue-b")).toBe(2);
+    expect((html.match(/>2<\/button>/g) ?? [])).toHaveLength(1);
+    expect(html).not.toContain(">1</button>");
+  });
+
+  it("activates an issue when its semantic note or pin button is clicked", async () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const onIssueFocus = vi.fn();
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+    await act(async () => root.render(
+      <ReviewCanvas
+        frame={frame}
+        issues={[rectangleIssue]}
+        activeIssueId=""
+        zoom={100}
+        getIssueTitle={() => "Spacing issue"}
+        getIssueSuggestion={() => "Tighten the spacing"}
+        getIssueAccessibleName={(_, index) => `Issue annotation ${index}`}
+        getIssueNumber={(_, fallbackIndex) => fallbackIndex}
+        onIssueFocus={onIssueFocus}
+        emptyImageLabel="No image"
+      />
+    ));
+
+    await act(async () => host.querySelector<HTMLButtonElement>(".annotation-note")!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>(".annotation-pin")!.click());
+
+    expect(onIssueFocus).toHaveBeenNthCalledWith(1, rectangleIssue);
+    expect(onIssueFocus).toHaveBeenNthCalledWith(2, rectangleIssue);
+    await act(async () => root.unmount());
   });
 });
