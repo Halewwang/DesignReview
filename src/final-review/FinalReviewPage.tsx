@@ -1,4 +1,4 @@
-import React, { FormEvent, useCallback, useEffect, useState } from "react";
+import React, { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { LanguageSwitcherControl } from "../LanguageSwitcherControl";
 import { ThemeSwitcher } from "../ThemeSwitcher";
 import { applyTheme, persistTheme, readStoredTheme, type Theme } from "../shared/theme";
@@ -122,6 +122,7 @@ const copy = {
     approveArchive: "通过并归档",
     confirmApprove: "确认终审通过并自动归档？待提交的补充意见会同时正式保存。",
     mustFixBlocksApproval: "仍有必须修改项，暂时不能通过。",
+    unsavedEditBlocksActions: "请先保存或取消当前草稿编辑，再执行终审操作。",
     actionFailed: "操作失败",
     aiEvidence: "AI 初审证据",
     aiScore: "AI 初审总分",
@@ -233,6 +234,7 @@ const copy = {
     approveArchive: "Approve and archive",
     confirmApprove: "Approve this final review and archive the project? Pending supplemental drafts will also be submitted.",
     mustFixBlocksApproval: "A must-fix item still blocks approval.",
+    unsavedEditBlocksActions: "Save or cancel the current draft edit before taking a final-review action.",
     actionFailed: "Action failed",
     aiEvidence: "AI pre-review evidence",
     aiScore: "AI pre-review score",
@@ -268,6 +270,7 @@ function initialEndState(error: unknown): FinalReviewEndStateKey {
   if (state === "revision_requested") return "revision_requested";
   if (state === "revoked") return "revoked";
   if (state === "expired") return "expired";
+  if (state === "version_mismatch") return "version_mismatch";
   if (state === "completed") return "completed";
   if (status === 410) return "completed";
   if (status === 404) return "invalid";
@@ -293,9 +296,11 @@ export function FinalReviewPage({
   const [payload, setPayload] = useState<FinalReviewPayload | null>(null);
   const [endState, setEndState] = useState<FinalReviewEndStateKey | null>(credentialAvailable ? null : "invalid");
   const [loading, setLoading] = useState(false);
-  const [pageError, setPageError] = useState("");
   const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const loadRequestIdRef = useRef(0);
+  const loadInFlightRef = useRef(false);
   const [reviewerName, setReviewerName] = useState("");
   const [selectedFrameId, setSelectedFrameId] = useState("");
   const [draft, setDraft] = useState<AnnotationDraft>(() => emptyDraft());
@@ -318,55 +323,88 @@ export function FinalReviewPage({
   const showEndState = useCallback((state: FinalReviewEndStateKey) => {
     setPayload(null);
     setEndState(state);
-    setLoading(false);
     setBusy(false);
     if (shouldClearEndState(state)) api?.clearAccess();
   }, [api]);
 
+  const acceptPayload = useCallback((next: FinalReviewPayload) => {
+    setPayload(next);
+    setEndState(null);
+    setReviewerName(text(next.share.reviewerName));
+    const firstFrameId = next.frames[0]?.id ?? "";
+    setSelectedFrameId((current) => next.frames.some((frame) => frame.id === current) ? current : firstFrameId);
+    setDraft((current) => ({ ...current, frameId: next.frames.some((frame) => frame.id === current.frameId) ? current.frameId : firstFrameId }));
+  }, []);
+
   const reload = useCallback(async () => {
-    if (!credentialAvailable || !api) {
-      setEndState("invalid");
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setPageError("");
+    if (loadInFlightRef.current) return;
+    const requestId = loadRequestIdRef.current + 1;
+    loadRequestIdRef.current = requestId;
+    loadInFlightRef.current = true;
     try {
+      if (!credentialAvailable || !api) {
+        setEndState("invalid");
+        return;
+      }
+      setLoading(true);
       const next = await api.load();
-      setPayload(next);
-      setEndState(null);
-      setReviewerName(text(next.share.reviewerName));
-      const firstFrameId = next.frames[0]?.id ?? "";
-      setSelectedFrameId((current) => next.frames.some((frame) => frame.id === current) ? current : firstFrameId);
-      setDraft((current) => ({ ...current, frameId: next.frames.some((frame) => frame.id === current.frameId) ? current.frameId : firstFrameId }));
+      if (requestId !== loadRequestIdRef.current) return;
+      acceptPayload(next);
     } catch (error) {
+      if (requestId !== loadRequestIdRef.current) return;
       const state = initialEndState(error);
-      if (state === "unavailable") setPageError(tr("unavailableBody"));
       showEndState(state);
     } finally {
-      setLoading(false);
+      if (requestId === loadRequestIdRef.current) {
+        loadInFlightRef.current = false;
+        setLoading(false);
+      }
     }
-  }, [api, credentialAvailable, showEndState, tr]);
+  }, [acceptPayload, api, credentialAvailable, showEndState]);
 
   useEffect(() => {
     void reload();
+    return () => {
+      loadRequestIdRef.current += 1;
+      loadInFlightRef.current = false;
+    };
   }, [reload]);
 
   async function runAction<T>(action: () => Promise<T>): Promise<T | undefined> {
+    if (busyRef.current) return undefined;
+    busyRef.current = true;
     setBusy(true);
     setActionError("");
     try {
       return await action();
     } catch (error) {
       const info = errorInfo(error);
-      const state = info.state === "paused" || info.status === 423
-        ? "paused"
-        : info.state === "approved" || info.state === "revision_requested" || info.state === "revoked" || info.state === "expired" || info.status === 410
-          ? initialEndState(error)
-          : null;
-      if (state) showEndState(state);
-      else setActionError(tr("actionFailed"));
+      const hasExplicitEndState = info.state === "paused" || info.state === "approved" ||
+        info.state === "revision_requested" || info.state === "revoked" || info.state === "expired" ||
+        info.state === "version_mismatch" || info.state === "completed";
+      if (hasExplicitEndState || info.status === 404 || info.status === 410 || info.status === 423) {
+        showEndState(initialEndState(error));
+      } else if (info.status === 409 && api) {
+        setEditingAnnotationId(undefined);
+        setDraft(emptyDraft(selectedFrameId));
+        setDraftNotice("");
+        setReclassificationReasons({});
+        try {
+          const latest = await api.load();
+          acceptPayload(latest);
+          const firstFrameId = latest.frames[0]?.id ?? "";
+          const refreshedFrameId = latest.frames.some((frame) => frame.id === selectedFrameId) ? selectedFrameId : firstFrameId;
+          setDraft(emptyDraft(refreshedFrameId));
+          setActionError(tr("actionFailed"));
+        } catch (refreshError) {
+          const refreshState = initialEndState(refreshError);
+          showEndState(refreshState);
+        }
+      } else {
+        setActionError(tr("actionFailed"));
+      }
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -520,13 +558,16 @@ export function FinalReviewPage({
   }
 
   async function approve() {
-    if (!api || !payload || !window.confirm(tr("confirmApprove"))) return;
+    if (busyRef.current || !api || !payload || !window.confirm(tr("confirmApprove"))) return;
     const result = await runAction(() => api.approve(reviewerName.trim()));
     if (!result) return;
     showEndState("approved");
   }
 
-  const terminal = endState ? <FinalReviewEndState state={endState} message={pageError} tr={tr} onRetry={endState === "unavailable" ? reload : undefined} /> : null;
+  const editingAnnotation = editingAnnotationId
+    ? payload?.finalAnnotations.find((annotation) => annotation.id === editingAnnotationId)
+    : undefined;
+  const terminal = endState ? <FinalReviewEndState state={endState} tr={tr} onRetry={endState === "unavailable" ? reload : undefined} /> : null;
 
   return (
     <main className="final-review-page">
@@ -571,6 +612,7 @@ export function FinalReviewPage({
             payload={payload}
             selectedFrameId={selectedFrameId}
             setSelectedFrameId={(frameId) => { setSelectedFrameId(frameId); setDraft((current) => ({ ...current, frameId })); }}
+            frameSelectionLocked={Boolean(editingAnnotationId)}
             draft={draft}
             setDraft={setDraft}
             language={language}
@@ -588,7 +630,7 @@ export function FinalReviewPage({
               </div>
               <div className="final-review-annotation-fields">
                 <label>{tr("frame")}<select name="annotation-frame" value={draft.frameId} onChange={(event) => { setDraft((current) => ({ ...current, frameId: event.target.value })); setSelectedFrameId(event.target.value); }} disabled={Boolean(editingAnnotationId)}>{payload.frames.map((frame) => <option value={frame.id} key={frame.id}>{text(frame.frameName) || frame.id}</option>)}</select></label>
-                <label>{tr("feedbackType")}<select name="annotation-kind" value={draft.kind} onChange={(event) => setDraft((current) => ({ ...current, kind: event.target.value as AnnotationDraft["kind"] }))}><option value="supplemental">{tr("supplemental")}</option><option value="must_fix">{tr("mustFix")}</option></select></label>
+                <label>{tr("feedbackType")}<select name="annotation-kind" value={draft.kind} onChange={(event) => setDraft((current) => ({ ...current, kind: event.target.value as AnnotationDraft["kind"] }))} disabled={editingAnnotation?.kind === "must_fix"}><option value="supplemental">{tr("supplemental")}</option><option value="must_fix">{tr("mustFix")}</option></select></label>
                 <label>{tr("annotationType")}<select name="annotation-type" value={draft.type} onChange={(event) => setDraft((current) => ({ ...current, type: event.target.value as AnnotationDraft["type"] }))}><option value="point">{tr("point")}</option><option value="rect">{tr("area")}</option></select></label>
                 <label>{tr("x")}<input name="annotation-x" type="number" min="0" max="100" step="0.1" value={draft.xPercent} onChange={(event) => setDraft((current) => ({ ...current, xPercent: Number(event.target.value) }))} /></label>
                 <label>{tr("y")}<input name="annotation-y" type="number" min="0" max="100" step="0.1" value={draft.yPercent} onChange={(event) => setDraft((current) => ({ ...current, yPercent: Number(event.target.value) }))} /></label>
@@ -608,7 +650,7 @@ export function FinalReviewPage({
             language={language}
             tr={tr}
             reviewerClaimed={Boolean(payload.share.reviewerName)}
-            busy={busy}
+            busy={busy || Boolean(editingAnnotationId)}
             reclassificationReasons={reclassificationReasons}
             setReclassificationReasons={setReclassificationReasons}
             onEdit={editAnnotation}
@@ -620,24 +662,25 @@ export function FinalReviewPage({
           {actionError ? <div className="error final-review-action-error" role="alert">{actionError}</div> : null}
           {payload.share.reviewerName ? (
             <section className="panel final-review-actions">
+              {editingAnnotationId ? <p className="final-review-unsaved-warning" role="status">{tr("unsavedEditBlocksActions")}</p> : null}
               <div className="final-review-return-actions">
                 {payload.finalAnnotations.some((item) => item.draft) ? (
                   payload.finalAnnotations.some((item) => item.draft && item.kind === "must_fix") ? (
                     <label>{tr("designReturnReason")}<textarea name="design-return-reason" value={returnReason} onChange={(event) => setReturnReason(event.target.value)} placeholder={tr("designReturnPlaceholder")} maxLength={2000} /></label>
                   ) : null
                 ) : null}
-                {payload.finalAnnotations.some((item) => item.draft) ? <button className={payload.finalAnnotations.some((item) => item.draft && item.kind === "must_fix") ? "danger" : "primary"} type="button" onClick={submitFeedback} disabled={busy}>{payload.finalAnnotations.some((item) => item.draft && item.kind === "must_fix") ? tr("returnDesign") : tr("submitFeedback")}</button> : null}
+                {payload.finalAnnotations.some((item) => item.draft) ? <button className={payload.finalAnnotations.some((item) => item.draft && item.kind === "must_fix") ? "danger" : "primary"} type="button" onClick={submitFeedback} disabled={busy || Boolean(editingAnnotationId)}>{payload.finalAnnotations.some((item) => item.draft && item.kind === "must_fix") ? tr("returnDesign") : tr("submitFeedback")}</button> : null}
               </div>
 
               <div className="final-review-operations-action">
                 <label>{tr("operationsReason")}<textarea name="operations-supplement-reason" value={operationsReason} onChange={(event) => setOperationsReason(event.target.value)} placeholder={tr("operationsPlaceholder")} maxLength={2000} /></label>
-                <button className="subtle" type="button" onClick={requestOperationsSupplement} disabled={busy || payload.finalAnnotations.some((item) => item.draft)}>{tr("requestOperations")}</button>
+                <button className="subtle" type="button" onClick={requestOperationsSupplement} disabled={busy || Boolean(editingAnnotationId) || payload.finalAnnotations.some((item) => item.draft)}>{tr("requestOperations")}</button>
                 {payload.finalAnnotations.some((item) => item.draft) ? <p className="meta">{tr("draftsBeforeOperations")}</p> : null}
               </div>
 
               <div className="final-review-approve-action">
                 {hasBlockingMustFix(payload) ? <p>{tr("mustFixBlocksApproval")}</p> : null}
-                <button className="primary" type="button" onClick={approve} disabled={busy || hasBlockingMustFix(payload)}>{tr("approveArchive")}</button>
+                <button className="primary" type="button" onClick={approve} disabled={busy || Boolean(editingAnnotationId) || hasBlockingMustFix(payload)}>{tr("approveArchive")}</button>
               </div>
             </section>
           ) : null}

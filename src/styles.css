@@ -7077,6 +7077,16 @@ textarea {
   align-items: stretch;
 }
 
+.final-review-unsaved-warning {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  color: color-mix(in oklch, var(--warning) 76%, var(--foreground));
+  background: color-mix(in oklch, var(--warning) 10%, var(--surface));
+  border: 1px solid color-mix(in oklch, var(--warning) 42%, var(--border));
+  border-radius: var(--field-radius);
+}
+
 .final-review-return-actions,
 .final-review-operations-action,
 .final-review-approve-action {

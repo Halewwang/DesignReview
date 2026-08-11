@@ -84,6 +84,7 @@ export function ReviewWorkspace({
   payload,
   selectedFrameId,
   setSelectedFrameId,
+  frameSelectionLocked,
   draft,
   setDraft,
   language,
@@ -92,6 +93,7 @@ export function ReviewWorkspace({
   payload: FinalReviewPayload;
   selectedFrameId: string;
   setSelectedFrameId: (frameId: string) => void;
+  frameSelectionLocked?: boolean;
   draft: AnnotationDraft;
   setDraft: React.Dispatch<React.SetStateAction<AnnotationDraft>>;
   language: Language;
@@ -124,7 +126,7 @@ export function ReviewWorkspace({
         <span>{selectedFrame ? `${payload.frames.findIndex((frame) => frame.id === selectedFrame.id) + 1}/${payload.frames.length}` : "0/0"}</span>
       </div>
       <div className="final-review-frame-tabs" role="tablist" aria-label={tr("frames")}>
-        {payload.frames.map((frame) => <button role="tab" aria-selected={frame.id === selectedFrame?.id} className={frame.id === selectedFrame?.id ? "active" : ""} type="button" key={frame.id} onClick={() => setSelectedFrameId(frame.id)}>{text(frame.frameName) || frame.id}</button>)}
+        {payload.frames.map((frame) => <button role="tab" aria-selected={frame.id === selectedFrame?.id} className={frame.id === selectedFrame?.id ? "active" : ""} type="button" key={frame.id} disabled={frameSelectionLocked} onClick={() => setSelectedFrameId(frame.id)}>{text(frame.frameName) || frame.id}</button>)}
       </div>
       <ReviewCanvas
         frame={selectedFrame ? { id: selectedFrame.id, frameName: text(selectedFrame.frameName) || tr("frames"), thumbnailUrl: selectedFrame.thumbnailUrl, exportedImageUrl: selectedFrame.exportedImageUrl } : undefined}

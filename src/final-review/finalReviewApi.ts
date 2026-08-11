@@ -264,10 +264,14 @@ export function resolveFinalReviewRouteAccess(
   const fragmentValue = hadFragment ? currentLocation.hash.slice(1) : undefined;
 
   // A final-review URL never retains query or fragment data in browser history.
-  currentHistory.replaceState(null, "", pathname);
-  if (!publicId) return { isFinalReviewRoute: true, credentialAvailable: false };
-
+  currentHistory.replaceState(null, "", publicId ? `/final-review/${publicId}` : "/final-review");
   const previousPublicId = safelyRead(storage, finalReviewCurrentPublicIdKey);
+  if (!publicId) {
+    if (previousPublicId && publicIdPattern.test(previousPublicId)) clearFinalReviewSignature(previousPublicId, storage);
+    else safelyRemove(storage, finalReviewCurrentPublicIdKey);
+    return { isFinalReviewRoute: true, credentialAvailable: false };
+  }
+
   if (previousPublicId && previousPublicId !== publicId && publicIdPattern.test(previousPublicId)) {
     clearFinalReviewSignature(previousPublicId, storage);
   }
@@ -318,7 +322,7 @@ export function createFinalReviewApi(publicId: string, signature: string, clearA
         ? value as Record<string, unknown>
         : {};
       throw new FinalReviewApiError(
-        typeof result.error === "string" ? result.error : "终审请求失败",
+        "Final-review request failed",
         response.status,
         result
       );

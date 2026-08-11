@@ -222,6 +222,20 @@ describe("final-review route credential isolation", () => {
     expect(sessionStorage.getItem("emke-final-review-signature:stable-public-id")).toBeNull();
     expect(location.hash).toBe("");
   });
+
+  it("clears the tab's previous signature when a malformed final-review route is opened", () => {
+    sessionStorage.setItem("emke-final-review-current-public-id", "stable-public-id");
+    sessionStorage.setItem("emke-final-review-signature:stable-public-id", "safe_signature_1234567890123456789012345678");
+    history.replaceState(null, "", "/final-review/not.valid#ignored_fragment");
+
+    const access = resolveFinalReviewRouteAccess(location, history, sessionStorage);
+
+    expect(access).toMatchObject({ isFinalReviewRoute: true, credentialAvailable: false });
+    expect(sessionStorage.getItem("emke-final-review-signature:stable-public-id")).toBeNull();
+    expect(sessionStorage.getItem("emke-final-review-current-public-id")).toBeNull();
+    expect(location.pathname).toBe("/final-review");
+    expect(location.hash).toBe("");
+  });
 });
 
 describe("final-review public API client", () => {
@@ -278,6 +292,22 @@ describe("final-review public API client", () => {
       });
       expect(options?.body).toEqual(expect.any(String));
     }
+  });
+
+  it("never copies a public server error message into the client Error object", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
+      error: "proxy echoed safe_signature_1234567890123456789012345678",
+      state: "paused"
+    }), { status: 423, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const finalApi = createFinalReviewApi("stable-public-id", "safe_signature_1234567890123456789012345678", () => undefined);
+
+    const error = await finalApi.load().catch((value: unknown) => value);
+
+    expect(error).toMatchObject({ status: 423, state: "paused" });
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).not.toContain("safe_signature");
+    expect((error as Error).message).not.toContain("proxy echoed");
   });
 });
 
@@ -352,6 +382,33 @@ describe("no-login final-review page", () => {
     expect(host.innerHTML).not.toContain("safe_signature");
   });
 
+  it("allows only one retry load at a time so a repeated click cannot create response races", async () => {
+    const unavailable = Object.assign(new Error("temporary failure"), { status: 503 });
+    let release!: (value: FinalReviewPayload) => void;
+    const retryResult = new Promise<FinalReviewPayload>((resolve) => { release = resolve; });
+    const finalApi = api({
+      load: vi.fn()
+        .mockRejectedValueOnce(unavailable)
+        .mockImplementationOnce(() => retryResult)
+    });
+    const host = await renderPage(finalApi);
+    const retry = button(host, "重新读取")!;
+
+    await act(async () => {
+      retry.click();
+      retry.click();
+      await Promise.resolve();
+    });
+
+    expect(finalApi.load).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      release(structuredClone(payload));
+      await retryResult;
+      await Promise.resolve();
+    });
+    expect(host.textContent).toContain("OLM13");
+  });
+
   it("claims and locks the reviewer name before exposing annotation actions", async () => {
     const finalApi = api();
     const host = await renderPage(finalApi);
@@ -387,6 +444,137 @@ describe("no-login final-review page", () => {
     expect(host.textContent).toContain("Restored blocking draft");
     expect(button(host, "通过并归档")?.disabled).toBe(true);
     expect(button(host, "请求运营补充")?.disabled).toBe(true);
+  });
+
+  it("locks an existing draft to its original frame while its coordinates are being edited", async () => {
+    const restored = structuredClone(payload);
+    restored.share.reviewerName = "Fiona";
+    restored.frames.push({
+      id: "frame-secondary",
+      frameName: "Details",
+      width: 1200,
+      height: 800,
+      exportedImageUrl: "https://images.example/details.png",
+      sortOrder: 1
+    });
+    restored.finalAnnotations = [{
+      id: "annotation-draft",
+      frameId: "frame-current",
+      submissionRound: 2,
+      kind: "supplemental",
+      annotation: { type: "point", xPercent: 20, yPercent: 30 },
+      comment: "Existing draft",
+      reviewerName: "Fiona",
+      status: "active",
+      draft: true,
+      createdAt: "2026-08-11T10:00:00.000Z"
+    }];
+    const finalApi = api({ load: vi.fn(async () => restored) });
+    const host = await renderPage(finalApi);
+
+    await act(async () => button(host, "编辑草稿")!.click());
+    const secondaryFrame = button(host, "Details")!;
+    expect(secondaryFrame.disabled).toBe(true);
+    await act(async () => secondaryFrame.click());
+    expect(host.querySelector<HTMLSelectElement>('[name="annotation-frame"]')?.value).toBe("frame-current");
+
+    setValue(host.querySelector<HTMLInputElement>('[name="annotation-x"]')!, "42");
+    await act(async () => host.querySelector<HTMLFormElement>(".final-review-annotation-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    await act(async () => undefined);
+
+    expect(finalApi.updateAnnotation).toHaveBeenCalledWith("annotation-draft", expect.objectContaining({
+      annotation: { type: "point", xPercent: 42, yPercent: 30 }
+    }));
+  });
+
+  it("keeps must-fix reclassification on the dedicated reasoned path", async () => {
+    const restored = structuredClone(payload);
+    restored.share.reviewerName = "Fiona";
+    restored.finalAnnotations = [{
+      id: "annotation-must-fix",
+      frameId: "frame-current",
+      submissionRound: 2,
+      kind: "must_fix",
+      annotation: { type: "point", xPercent: 40, yPercent: 50 },
+      comment: "Reasoned reclassification only",
+      reviewerName: "Fiona",
+      status: "active",
+      draft: true,
+      createdAt: "2026-08-11T10:01:00.000Z"
+    }];
+    const host = await renderPage(api({ load: vi.fn(async () => restored) }));
+
+    await act(async () => button(host, "编辑草稿")!.click());
+    expect(host.querySelector<HTMLSelectElement>('[name="annotation-kind"]')?.disabled).toBe(true);
+  });
+
+  it("blocks final and reclassification actions while a draft edit is unsaved", async () => {
+    const restored = structuredClone(payload);
+    restored.share.reviewerName = "Fiona";
+    restored.finalAnnotations = [{
+      id: "annotation-draft",
+      frameId: "frame-current",
+      submissionRound: 2,
+      kind: "supplemental",
+      annotation: { type: "point", xPercent: 20, yPercent: 30 },
+      comment: "Pending local edit",
+      reviewerName: "Fiona",
+      status: "active",
+      draft: true,
+      createdAt: "2026-08-11T10:00:00.000Z"
+    }, {
+      id: "annotation-reclassified",
+      frameId: "frame-current",
+      submissionRound: 2,
+      kind: "supplemental",
+      annotation: { type: "point", xPercent: 40, yPercent: 50 },
+      comment: "Reclassified draft",
+      reviewerName: "Fiona",
+      status: "reclassified",
+      draft: true,
+      originalKind: "must_fix",
+      reclassificationReason: "No longer blocking",
+      createdAt: "2026-08-11T10:01:00.000Z"
+    }];
+    const finalApi = api({ load: vi.fn(async () => restored) });
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    const host = await renderPage(finalApi);
+
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.includes("编辑草稿"))!.click());
+
+    const submit = button(host, "提交评价")!;
+    const operations = button(host, "请求运营补充")!;
+    const approve = button(host, "通过并归档")!;
+    const reclassify = button(host, "改为必须修改")!;
+    expect(submit.disabled).toBe(true);
+    expect(operations.disabled).toBe(true);
+    expect(approve.disabled).toBe(true);
+    expect(reclassify.disabled).toBe(true);
+    expect(host.textContent).toContain("请先保存或取消当前草稿编辑");
+
+    await act(async () => {
+      submit.click();
+      submit.click();
+      operations.click();
+      approve.click();
+      reclassify.click();
+      for (const target of [submit, operations, approve, reclassify]) {
+        target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }));
+        target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: " " }));
+      }
+    });
+    expect(finalApi.submitFeedback).not.toHaveBeenCalled();
+    expect(finalApi.requestOperationsSupplement).not.toHaveBeenCalled();
+    expect(finalApi.approve).not.toHaveBeenCalled();
+    expect(finalApi.updateAnnotation).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+
+    await act(async () => button(host, "取消编辑")!.click());
+    expect(button(host, "提交评价")?.disabled).toBe(false);
+    expect(button(host, "请求运营补充")?.disabled).toBe(true);
+    expect(button(host, "通过并归档")?.disabled).toBe(false);
+    expect(button(host, "改为必须修改")?.disabled).toBe(false);
   });
 
   it("creates a point by click and an area by pointer drag, including touch pointer events", async () => {
@@ -569,12 +757,193 @@ describe("no-login final-review page", () => {
     else expect(finalApi.clearAccess).toHaveBeenCalled();
   });
 
+  it("turns a mutation-time 409 conflict into a cleared, read-only version-mismatch page", async () => {
+    const claimed = structuredClone(payload);
+    claimed.share.reviewerName = "Fiona";
+    const conflict = Object.assign(new Error("internal stage detail that must stay hidden"), { status: 409 });
+    const finalApi = api({
+      load: vi.fn()
+        .mockResolvedValueOnce(claimed)
+        .mockRejectedValueOnce(conflict),
+      createAnnotation: vi.fn(async () => { throw conflict; })
+    });
+    const host = await renderPage(finalApi);
+
+    setValue(host.querySelector<HTMLTextAreaElement>('[name="annotation-comment"]')!, "Concurrent feedback");
+    await act(async () => host.querySelector<HTMLFormElement>(".final-review-annotation-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    await act(async () => undefined);
+
+    expect(host.textContent).toContain("审核版本或阶段已变化");
+    expect(host.textContent).not.toContain("internal stage detail");
+    expect(host.querySelector(".final-review-annotation-form")).toBeNull();
+    expect(finalApi.clearAccess).toHaveBeenCalled();
+  });
+
+  it("refreshes and keeps the link active when a mutation-time 409 is a recoverable business conflict", async () => {
+    const claimed = structuredClone(payload);
+    claimed.share.reviewerName = "Fiona";
+    const refreshed = structuredClone(claimed);
+    refreshed.effectiveIssues[0].mustFix = true;
+    const conflict = Object.assign(new Error("must-fix conflict detail that must stay hidden"), { status: 409 });
+    const finalApi = api({
+      load: vi.fn()
+        .mockResolvedValueOnce(claimed)
+        .mockResolvedValueOnce(refreshed),
+      approve: vi.fn(async () => { throw conflict; })
+    });
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    const host = await renderPage(finalApi);
+
+    await act(async () => button(host, "通过并归档")!.click());
+    await act(async () => undefined);
+
+    expect(host.textContent).toContain("操作失败");
+    expect(host.textContent).not.toContain("must-fix conflict detail");
+    expect(host.querySelector(".final-review-annotation-form")).not.toBeNull();
+    expect(button(host, "通过并归档")?.disabled).toBe(true);
+    expect(finalApi.clearAccess).not.toHaveBeenCalled();
+  });
+
+  it("drops a stale local draft editor after a recoverable 409 refresh", async () => {
+    const claimed = structuredClone(payload);
+    claimed.share.reviewerName = "Fiona";
+    claimed.finalAnnotations = [{
+      id: "annotation-draft",
+      frameId: "frame-current",
+      submissionRound: 2,
+      kind: "supplemental",
+      annotation: { type: "point", xPercent: 20, yPercent: 30 },
+      comment: "Draft changed in another tab",
+      reviewerName: "Fiona",
+      status: "active",
+      draft: true,
+      createdAt: "2026-08-11T10:00:00.000Z"
+    }];
+    const refreshed = structuredClone(claimed);
+    refreshed.finalAnnotations = [];
+    const conflict = Object.assign(new Error("stale draft"), { status: 409 });
+    const finalApi = api({
+      load: vi.fn()
+        .mockResolvedValueOnce(claimed)
+        .mockResolvedValueOnce(refreshed),
+      updateAnnotation: vi.fn(async () => { throw conflict; })
+    });
+    const host = await renderPage(finalApi);
+
+    await act(async () => button(host, "编辑草稿")!.click());
+    setValue(host.querySelector<HTMLTextAreaElement>('[name="annotation-comment"]')!, "Stale local edit");
+    await act(async () => host.querySelector<HTMLFormElement>(".final-review-annotation-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    await act(async () => undefined);
+
+    expect(host.querySelector(".final-review-annotation-form h2")?.textContent).toContain("添加终审批注");
+    expect(host.querySelector<HTMLTextAreaElement>('[name="annotation-comment"]')?.value).toBe("");
+    expect(button(host, "Hero")?.disabled).toBe(false);
+  });
+
+  it.each([
+    [503, undefined, "终审内容暂时无法读取"],
+    [423, "paused", "等待运营补充"]
+  ] as const)("keeps the bearer but becomes read-only when a 409 refresh returns HTTP %s", async (status, state, expected) => {
+    const claimed = structuredClone(payload);
+    claimed.share.reviewerName = "Fiona";
+    const mutationConflict = Object.assign(new Error("mutation conflict"), { status: 409 });
+    const refreshError = Object.assign(new Error("refresh detail"), { status, state });
+    const finalApi = api({
+      load: vi.fn()
+        .mockResolvedValueOnce(claimed)
+        .mockRejectedValueOnce(refreshError),
+      createAnnotation: vi.fn(async () => { throw mutationConflict; })
+    });
+    const host = await renderPage(finalApi);
+
+    setValue(host.querySelector<HTMLTextAreaElement>('[name="annotation-comment"]')!, "Conflicting feedback");
+    await act(async () => host.querySelector<HTMLFormElement>(".final-review-annotation-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    await act(async () => undefined);
+
+    expect(host.textContent).toContain(expected);
+    expect(host.querySelector(".final-review-annotation-form")).toBeNull();
+    expect(finalApi.clearAccess).not.toHaveBeenCalled();
+    expect(finalApi.load).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not restore a stale editor after a failed 409 refresh is retried", async () => {
+    const claimed = structuredClone(payload);
+    claimed.share.reviewerName = "Fiona";
+    claimed.finalAnnotations = [{
+      id: "annotation-draft",
+      frameId: "frame-current",
+      submissionRound: 2,
+      kind: "supplemental",
+      annotation: { type: "point", xPercent: 20, yPercent: 30 },
+      comment: "Draft changed elsewhere",
+      reviewerName: "Fiona",
+      status: "active",
+      draft: true,
+      createdAt: "2026-08-11T10:00:00.000Z"
+    }];
+    const refreshed = structuredClone(claimed);
+    refreshed.finalAnnotations = [];
+    const conflict = Object.assign(new Error("stale draft"), { status: 409 });
+    const unavailable = Object.assign(new Error("temporary failure"), { status: 503 });
+    const finalApi = api({
+      load: vi.fn()
+        .mockResolvedValueOnce(claimed)
+        .mockRejectedValueOnce(unavailable)
+        .mockResolvedValueOnce(refreshed),
+      updateAnnotation: vi.fn(async () => { throw conflict; })
+    });
+    const host = await renderPage(finalApi);
+
+    await act(async () => button(host, "编辑草稿")!.click());
+    await act(async () => host.querySelector<HTMLFormElement>(".final-review-annotation-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    await act(async () => undefined);
+    expect(host.textContent).toContain("终审内容暂时无法读取");
+
+    await act(async () => button(host, "重新读取")!.click());
+    await act(async () => undefined);
+
+    expect(host.querySelector(".final-review-annotation-form h2")?.textContent).toContain("添加终审批注");
+    expect(host.querySelector<HTMLTextAreaElement>('[name="annotation-comment"]')?.value).toBe("");
+    expect(finalApi.clearAccess).not.toHaveBeenCalled();
+  });
+
+  it("allows only one in-flight final action from repeated clicks", async () => {
+    const claimed = structuredClone(payload);
+    claimed.share.reviewerName = "Fiona";
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const approveAction = vi.fn(async () => {
+      await gate;
+      return { state: "approved", outcome: "approved" };
+    });
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    const finalApi = api({ load: vi.fn(async () => claimed), approve: approveAction });
+    const host = await renderPage(finalApi);
+    const approveButton = button(host, "通过并归档")!;
+
+    await act(async () => {
+      approveButton.click();
+      approveButton.click();
+      await Promise.resolve();
+    });
+
+    expect(approveAction).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      release();
+      await gate;
+      await Promise.resolve();
+    });
+    expect(host.textContent).toContain("已通过并自动归档");
+  });
+
   it("defaults to Chinese and can switch the standalone page to English", async () => {
-    const host = await renderPage(api());
+    const finalApi = api();
+    const host = await renderPage(finalApi);
     expect(document.documentElement.lang).toBe("zh-CN");
     expect(host.textContent).toContain("终审");
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="English"]')!.click());
     expect(document.documentElement.lang).toBe("en");
     expect(host.textContent).toContain("Final review");
+    expect(finalApi.load).toHaveBeenCalledTimes(1);
   });
 });
