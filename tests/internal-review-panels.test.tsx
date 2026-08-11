@@ -73,6 +73,43 @@ async function render(element: React.ReactNode) {
   return host;
 }
 
+type WorkflowOpenReturn = NonNullable<Parameters<typeof WorkflowActionPanel>[0]["openReturn"]>;
+
+async function workflowDraftHarness(initialOpenReturn?: WorkflowOpenReturn) {
+  const panel = (openReturn?: WorkflowOpenReturn) => (
+    <WorkflowActionPanel
+      role="运营"
+      status="operation_review"
+      submissionRound={2}
+      selectedRound={2}
+      openReturn={openReturn}
+      actions={noOpActions}
+      onChanged={() => undefined}
+      t={interpolate}
+    />
+  );
+  const host = await render(panel(initialOpenReturn));
+  return {
+    host,
+    rerender: async (openReturn?: WorkflowOpenReturn) => {
+      await act(async () => root!.render(panel(openReturn)));
+    },
+    enter: async (value: string) => {
+      await act(async () => {
+        setValue(host.querySelector<HTMLInputElement>('[name="operation-focus"]')!, `${value} focus`);
+        setValue(host.querySelector<HTMLTextAreaElement>('[name="operation-comment"]')!, `${value} comment`);
+        const reason = host.querySelector<HTMLTextAreaElement>(".workflow-reason-field textarea");
+        if (reason) setValue(reason, `${value} reason`);
+      });
+    },
+    expectEmpty: () => {
+      expect(host.querySelector<HTMLInputElement>('[name="operation-focus"]')?.value).toBe("");
+      expect(host.querySelector<HTMLTextAreaElement>('[name="operation-comment"]')?.value).toBe("");
+      expect(host.querySelector<HTMLTextAreaElement>(".workflow-reason-field textarea")?.value ?? "").toBe("");
+    }
+  };
+}
+
 function setValue(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
   const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value");
   descriptor?.set?.call(element, value);
@@ -568,6 +605,57 @@ describe("internal staged-review role controls", () => {
     await enterDraft("round");
     await renderPanel({ submissionRound: 3, selectedRound: 3 });
     expectDraftsEmpty();
+  });
+
+  it("discards normal-review drafts when an operations supplement opens", async () => {
+    const harness = await workflowDraftHarness();
+    await harness.enter("normal");
+    await harness.rerender({
+      id: "return-shared",
+      kind: "review_supplement",
+      fromStage: "final_review",
+      targetStage: "operation_review",
+      resumeStage: "final_review",
+      reason: "Add channel evidence",
+      status: "open"
+    });
+    harness.expectEmpty();
+  });
+
+  it("discards supplement drafts when any open-return context field changes", async () => {
+    const first: WorkflowOpenReturn = {
+      id: "return-shared",
+      kind: "review_supplement",
+      fromStage: "final_review",
+      targetStage: "operation_review",
+      resumeStage: "final_review",
+      reason: "Add channel evidence",
+      status: "open"
+    };
+    const harness = await workflowDraftHarness(first);
+    await harness.enter("first supplement");
+    await harness.rerender({
+      ...first,
+      fromStage: "department_review",
+      resumeStage: "operation_review",
+      reason: "The supplement scope changed"
+    });
+    harness.expectEmpty();
+  });
+
+  it("discards supplement drafts when the open return is cleared", async () => {
+    const harness = await workflowDraftHarness({
+      id: "return-shared",
+      kind: "review_supplement",
+      fromStage: "final_review",
+      targetStage: "operation_review",
+      resumeStage: "final_review",
+      reason: "Add channel evidence",
+      status: "open"
+    });
+    await harness.enter("supplement");
+    await harness.rerender();
+    harness.expectEmpty();
   });
 
   it("dispatches department advancement and design return through the workflow action callback", async () => {

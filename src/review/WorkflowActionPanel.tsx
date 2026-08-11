@@ -36,16 +36,21 @@ export type WorkflowActionPanelProps = {
 
 export function WorkflowActionPanel(props: WorkflowActionPanelProps) {
   const { role, status, submissionRound, selectedRound, openReturn } = props;
-  const draftBoundary = [
+  const draftBoundary = JSON.stringify({
     role,
     status,
     submissionRound,
     selectedRound,
-    openReturn?.id,
-    openReturn?.status,
-    openReturn?.kind,
-    openReturn?.targetStage
-  ].join(":");
+    openReturn: openReturn ? {
+      id: openReturn.id,
+      kind: openReturn.kind,
+      fromStage: openReturn.fromStage,
+      targetStage: openReturn.targetStage,
+      resumeStage: openReturn.resumeStage ?? null,
+      reason: openReturn.reason,
+      status: openReturn.status
+    } : null
+  });
   return <WorkflowActionPanelState key={draftBoundary} {...props} />;
 }
 
