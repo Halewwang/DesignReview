@@ -1,4 +1,4 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 
 export default defineConfig({
@@ -6,7 +6,8 @@ export default defineConfig({
   test: {
     pool: "threads",
     maxWorkers: 1,
-    fileParallelism: false
+    fileParallelism: false,
+    exclude: [...configDefaults.exclude, "**/.worktrees/**"]
   },
   server: {
     port: 5173,
