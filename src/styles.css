@@ -6339,3 +6339,79 @@ textarea {
     padding: var(--space-4);
   }
 }
+
+/* Review evidence is content-sized; the issue column owns its scroll. */
+.workspace.detail .review-layout {
+  align-items: start !important;
+  align-content: start;
+}
+
+.workspace.detail .review-evidence-region {
+  grid-template-rows: max-content max-content;
+  align-content: start;
+  align-self: start;
+}
+
+.preview-toolbar {
+  height: max-content;
+  align-self: start;
+}
+
+.workspace.detail .review-issues-region {
+  align-self: start;
+  overflow: hidden;
+}
+
+.workspace.detail .review-list-panel {
+  height: auto !important;
+  max-height: calc(100vh - 36px);
+  background: var(--surface);
+}
+
+.workspace.detail .review-list-scroll {
+  flex: 1 1 auto !important;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+}
+
+.review-list-panel .issue {
+  background: color-mix(in oklch, var(--surface-secondary) 28%, var(--surface));
+}
+
+.review-list-panel .issue.active {
+  background: color-mix(in oklch, var(--accent) 12%, var(--surface));
+  border-color: var(--accent);
+}
+
+[data-theme="dark"] .review-list-panel .issue {
+  background: color-mix(in oklch, var(--surface-secondary) 78%, black);
+}
+
+[data-theme="dark"] .review-list-panel .issue.active {
+  background: color-mix(in oklch, var(--accent) 18%, var(--surface));
+  border-color: var(--accent);
+}
+
+.issue-top.no-title {
+  grid-template-columns: 28px minmax(0, 1fr);
+}
+
+.issue-top.no-title .severity {
+  justify-self: end;
+}
+
+.annotation-item {
+  display: contents;
+}
+
+@media (max-width: 1280px) {
+  .workspace.detail .review-issues-region {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .workspace.detail .review-list-panel {
+    max-height: none;
+  }
+}

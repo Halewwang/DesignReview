@@ -25,7 +25,7 @@ import { encodeHeaderValue } from "./shared/headerEncoding";
 import { defaultTaskFilters, filterIssues, filterTasks, IssueFilters, TaskFilters } from "./shared/filters";
 import { dashboardCommandCenter, locateReviewIssue, normalizeStoredReviewNavigation, reviewTimeline, reviewUiPermissions, runAiReviewJobIfAllowed, selectReviewRoundData, sortIssuesByPriority, submitOperationReviewDraft, type ReviewAppView, type ReviewTimelineStageKey, type ReviewTimelineStageState } from "./shared/reviewFlow";
 import { scoreTone } from "./shared/scoreDisplay";
-import { detectPreferredLanguage, hasHanText, languageLabel, localizeDynamicText, type Language } from "./shared/i18n";
+import { detectPreferredLanguage, languageLabel, localizeDynamicText, type Language } from "./shared/i18n";
 import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
 import { accessCodeForRoleSelection, normalizeStoredSession, type StoredSession } from "./shared/session";
 import { applyTheme, persistTheme, readStoredTheme, type Theme } from "./shared/theme";
@@ -33,6 +33,8 @@ import { partitionImageFiles, validateImageFiles } from "./shared/uploads";
 import { buildVisOutline, countVisOutlineNodes, filterVisOutline, findVisOutlineNode, hasVisOutlineNodes, resolveVisExpandedChapterKeys, type VisDisplaySection } from "./shared/visDisplay";
 import { clearUploadDraftState, validateFigmaReviewUrl } from "./shared/newTaskForm";
 import type { ClientRole as Role, ReviewStatus } from "./shared/reviewContracts";
+import { ReviewAuditDisclosure, ReviewCanvas, ReviewIssueCard } from "./review/ReviewCanvas";
+import { issueAccessibleName, issueLocationLabel, resolveIssueTitle } from "./review/issuePresentation";
 
 type ContentType = "电商页面" | "Amazon A+ 页面" | "官网 Banner";
 
@@ -1258,7 +1260,7 @@ function FrameSelection({ session, taskId, onBack, onDetail }: { session: Sessio
 }
 
 function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Session; taskId: string; onFrames: () => void; onDashboard: () => void }) {
-  const { t, label, dynamic } = useI18n();
+  const { t, label, dynamic, language } = useI18n();
   const { data, error: loadError, reload } = useApi<Detail>(`/api/reviews/${taskId}`, session, null as any);
   const { data: health } = useApi<any>("/api/health", session, null);
   const detailData = data?.task.id === taskId ? data : null;
@@ -1526,24 +1528,23 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
               <button className="zoom-reset" type="button" onClick={() => setZoom(100)} title={t("Reset to 100%")}><Maximize2 size={15} /><span>{zoom}%</span></button>
             </div>
           </div>
-          <div className="image-stage">
-            <div className="zoom-canvas" style={{ transform: `scale(${zoom / 100})` }}>
-              {activeFrame?.exportedImageUrl || activeFrame?.thumbnailUrl ? (
-                <div className="image-frame">
-                  <img src={activeFrame.exportedImageUrl || activeFrame.thumbnailUrl} alt={activeFrame.frameName} />
-                  <div className="annotation-layer">
-                    {visibleAnnotatedIssues.map((issue, index) => <AnnotationBox key={issue.id} issue={issue} index={index + 1} active={issue.id === activeIssueId} onFocus={() => setActiveIssueId(issue.id)} />)}
-                  </div>
-                </div>
-              ) : <div className="empty">{t("No exported image")}</div>}
-            </div>
-          </div>
+          <ReviewCanvas
+            frame={activeFrame}
+            issues={visibleAnnotatedIssues}
+            activeIssueId={activeIssueId}
+            zoom={zoom}
+            getIssueTitle={(issue) => displayIssueTitle(issue, language, dynamic)}
+            getIssueSuggestion={(issue) => localizedIssueText(issue, "suggestion", language, dynamic)}
+            getIssueAccessibleName={(_issue, index) => issueAccessibleName(index, language)}
+            onIssueFocus={(issue) => setActiveIssueId(issue.id)}
+            emptyImageLabel={t("No exported image")}
+          />
         </div>
         <section className="review-audit-region" aria-label={t("Supporting history")}>
-          <AuditDisclosure title={t("Dimension evidence")} count={Object.keys(result?.dimensionScores ?? {}).length}>
+          <ReviewAuditDisclosure title={t("Dimension evidence")} count={Object.keys(result?.dimensionScores ?? {}).length} defaultOpen>
             <ScorePanel result={result} status={detailData.task.status} issues={issues} />
-          </AuditDisclosure>
-          <AuditDisclosure title={t("Operations supplemental reviews")} count={detailData.operationReviews.length}>
+          </ReviewAuditDisclosure>
+          <ReviewAuditDisclosure title={t("Operations supplemental reviews")} count={detailData.operationReviews.length} defaultOpen>
             <section className="panel operation-review-panel">
               <div className="panel-head">
                 <div>
@@ -1574,27 +1575,18 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
                 </form>
               )}
             </section>
-          </AuditDisclosure>
-          <AuditDisclosure title={t("Supporting history")} count={detailData.logs.length}>
+          </ReviewAuditDisclosure>
+          <ReviewAuditDisclosure title={t("Supporting history")} count={detailData.logs.length}>
             <section className="panel log-panel review-log-panel">
               <div className="panel-head"><h3>{t("Supporting history")}</h3><span>{detailData.logs.length}</span></div>
               <div className="log-grid">
                 {detailData.logs.map((log) => <div className="log" key={log.id}>{dynamic(log.action)}<span>{new Date(log.createdAt).toLocaleString()}</span></div>)}
               </div>
             </section>
-          </AuditDisclosure>
+          </ReviewAuditDisclosure>
         </section>
       </section>
     </main>
-  );
-}
-
-function AuditDisclosure({ title, count, children, defaultOpen = false }: { title: string; count?: number; children: React.ReactNode; defaultOpen?: boolean }) {
-  return (
-    <details className="audit-disclosure" open={defaultOpen}>
-      <summary><span>{title}</span>{typeof count === "number" ? <strong>{count}</strong> : null}<ChevronDown size={16} /></summary>
-      <div className="audit-disclosure-body">{children}</div>
-    </details>
   );
 }
 
@@ -1790,7 +1782,7 @@ function ScorePanel({ result, status, issues = [] }: { result: any; status?: Rev
                     <strong>{t("Related revision items")}</strong>
                     {relatedIssues.map((issue) => (
                       <article key={issue.id}>
-                        <span>{displayIssueTitle(issue, language, dynamic)}</span>
+                        {displayIssueTitle(issue, language, dynamic) ? <span>{displayIssueTitle(issue, language, dynamic)}</span> : null}
                         <p>{localizedIssueText(issue, "description", language, dynamic)}</p>
                         <em>{localizedIssueText(issue, "suggestion", language, dynamic)}</em>
                       </article>
@@ -1808,69 +1800,42 @@ function ScorePanel({ result, status, issues = [] }: { result: any; status?: Rev
 
 function IssueCard({ issue, index, annotationIndex, active, onFocus, onLocate }: { issue: Issue; index: number; annotationIndex?: number; active?: boolean; onFocus?: () => void; onLocate: () => void }) {
   const { t, label, dynamic, language } = useI18n();
+  const title = displayIssueTitle(issue, language, dynamic);
   return (
-    <article className={`issue ${issue.mustFix ? "must" : ""} ${active ? "active" : ""}`} onMouseEnter={onFocus}>
-      <button className="issue-select" type="button" aria-pressed={Boolean(active)} onClick={onLocate}>
-        <span className="issue-top">
-          <span className="issue-index">{index}</span>
-          <strong>{displayIssueTitle(issue, language, dynamic)}</strong>
-          <span className={`severity ${issue.severity}`}>{label(issue.severity)}</span>
-        </span>
-        <span className="issue-tags"><span>{label(issue.type)}</span>{issue.mustFix ? <span>{t("AI marks must fix")}</span> : <span>{t("AI suggests optimization")}</span>}{annotationIndex ? <span className="annotation-link">{t("Canvas annotation #{index}", { index: annotationIndex })}</span> : <span>{t("No canvas annotation")}</span>}</span>
-        <span className="issue-details">
-          <span className="issue-detail"><span>{t("Location")}</span><span>{annotationIndex ? t("See canvas annotation #{index}", { index: annotationIndex }) : (issue.frameName || "--")} · {issue.locationDescription ? localizedIssueText(issue, "locationDescription", language, dynamic) : t("Unspecified area")}</span></span>
-          <span className="issue-detail"><span>{t("Judgment")}</span><span>{localizedIssueText(issue, "description", language, dynamic)}</span></span>
-          <span className="issue-detail"><span>{t("Revision suggestion")}</span><span>{localizedIssueText(issue, "suggestion", language, dynamic)}</span></span>
-          <span className="issue-detail"><span>{t("Basis")}</span><span>{localizedIssueText(issue, "relatedStandardSection", language, dynamic)}</span></span>
-        </span>
-      </button>
-      <button className="issue-locate" type="button" onClick={onLocate}><Maximize2 size={14} />{t("Locate on canvas")}</button>
-    </article>
+    <ReviewIssueCard
+      issue={issue}
+      index={index}
+      annotationIndex={annotationIndex}
+      title={title}
+      accessibleName={title || issueAccessibleName(annotationIndex ?? index, language)}
+      location={issueLocationLabel({
+        annotationIndex,
+        language,
+        frameName: issue.frameName,
+        locationDescription: localizedIssueText(issue, "locationDescription", language, dynamic)
+      })}
+      description={localizedIssueText(issue, "description", language, dynamic)}
+      suggestion={localizedIssueText(issue, "suggestion", language, dynamic)}
+      standard={localizedIssueText(issue, "relatedStandardSection", language, dynamic)}
+      active={active}
+      onFocus={onFocus}
+      onLocate={onLocate}
+      t={t}
+      label={label}
+    />
   );
 }
 
 function displayIssueTitle(issue: Issue, language: Language, dynamic: (value: unknown) => string) {
-  const title = localizedIssueText(issue, "title", language, dynamic);
-  if (title && title !== "未命名问题" && title !== "Untitled issue") return title;
-  const source = [localizedIssueText(issue, "description", language, dynamic), localizedIssueText(issue, "suggestion", language, dynamic), localizedIssueText(issue, "locationDescription", language, dynamic)].find((value) => String(value ?? "").trim());
-  const localized = dynamic(source ?? issue.title);
-  const sentence = localized.split(/[.。；;]/).find(Boolean)?.trim();
-  if (sentence && sentence !== "Untitled issue" && !hasHanText(sentence)) return sentence.slice(0, 96);
-  return dynamic("未命名问题");
+  return resolveIssueTitle({
+    title: localizedIssueText(issue, "title", language, dynamic),
+    description: localizedIssueText(issue, "description", language, dynamic)
+  }, language);
 }
 
 function localizedIssueText(issue: Issue, field: keyof NonNullable<Issue["i18n"]>, language: Language, dynamic: (value: unknown) => string) {
   const fallbackKey = field === "locationDescription" ? "locationDescription" : field === "relatedStandardSection" ? "relatedStandardSection" : field;
   return reviewText(language, issue.i18n?.[field], issue[fallbackKey as keyof Issue]);
-}
-
-function AnnotationBox({ issue, index, active, onFocus }: { issue: Issue; index: number; active?: boolean; onFocus?: () => void }) {
-  const { dynamic, language } = useI18n();
-  const a = issue.annotationSuggestion!;
-  const left = Math.min(98, Math.max(0, a.xPercent));
-  const top = Math.min(98, Math.max(0, a.yPercent));
-  const minimumSize = a.type === "point" ? 12 : 6;
-  const width = Math.min(100 - left, Math.max(a.widthPercent ?? minimumSize, minimumSize));
-  const height = Math.min(100 - top, Math.max(a.heightPercent ?? minimumSize, minimumSize));
-  const broad = width >= 88 && height >= 88;
-  const pinX = Math.min(96, Math.max(4, a.xPercent + width / 2));
-  const pinY = Math.min(96, Math.max(4, a.yPercent + height / 2));
-  const noteX = Math.min(72, Math.max(2, left));
-  const noteY = Math.max(2, top - 9);
-  const title = displayIssueTitle(issue, language, dynamic);
-  const suggestion = localizedIssueText(issue, "suggestion", language, dynamic);
-  return (
-    <>
-      <span aria-hidden="true" className={`annotation-region ${issue.severity} ${active ? "active" : ""} ${broad ? "broad" : ""}`} style={{ left: `${left}%`, top: `${top}%`, width: `${width}%`, height: `${height}%` }}>
-        <span>{index}</span>
-      </span>
-      <button data-issue-id={issue.id} title={title} className={`annotation-note ${issue.severity} ${active ? "active" : ""}`} type="button" onMouseEnter={onFocus} onFocus={onFocus} style={{ left: `${noteX}%`, top: `${noteY}%` }}>
-        <strong>{index}. {title}</strong>
-        <em>{suggestion}</em>
-      </button>
-      <button data-issue-id={issue.id} aria-label={title} title={title} className={`annotation-pin ${issue.severity} ${active ? "active" : ""}`} type="button" onMouseEnter={onFocus} onFocus={onFocus} style={{ left: `${pinX}%`, top: `${pinY}%` }}>{index}</button>
-    </>
-  );
 }
 
 function VisPage({ session }: { session: Session }) {

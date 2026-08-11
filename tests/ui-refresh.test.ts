@@ -262,15 +262,16 @@ describe("approved UI refresh contracts", () => {
     expect(toolbar.background).toBe(decision.background);
     expect(toolbar.border).toBe("1px solid var(--border)");
     expect(toolbar["border-radius"]).toBe("var(--section-radius)");
-    expect(issuePanel.background).toBe(toolbar.background);
+    expect(issuePanel.background).toBe("var(--surface)");
     expect(issuePanel["border-radius"]).toBe(toolbar["border-radius"]);
     expect(imageStage["border-radius"]).toBe(toolbar["border-radius"]);
 
-    expect(layout["align-items"]).toBe("stretch");
-    expect(issues["align-self"]).toBe("stretch");
-    expect(issues.height).toBe("100%");
-    expect(issuePanel.height).toBe("100%");
-    expect(issueScroll["max-height"]).toBe("none");
+    expect(layout["align-items"]).toBe("start");
+    expect(layout["align-content"]).toBe("start");
+    expect(issues["align-self"]).toBe("start");
+    expect(issues.overflow).toBe("hidden");
+    expect(issuePanel["max-height"]).toContain("100vh");
+    expect(issueScroll["overflow-y"]).toBe("auto");
   });
 
   it("centers every decision summary label inside its pill", () => {
@@ -296,14 +297,13 @@ describe("approved UI refresh contracts", () => {
   it("links issue checklist actions to matching canvas annotations", () => {
     const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function ReviewFlowRail"));
     const issueCard = mainSource.slice(mainSource.indexOf("function IssueCard"), mainSource.indexOf("function displayIssueTitle"));
-    const annotationBox = mainSource.slice(mainSource.indexOf("function AnnotationBox"), mainSource.indexOf("function VisPage"));
 
     expect(detail).toContain("<IssueCard issue={issue}");
     expect(detail).toContain("onLocate={() => locateIssue(issue)}");
-    expect(issueCard).toContain('t("Locate on canvas")');
-    expect(issueCard).not.toMatch(/<article[^>]*(?:tabIndex|onClick|onFocus)=/);
-    expect(issueCard).toMatch(/<button className="issue-select"[^>]*onClick=\{onLocate\}>[\s\S]*?<\/button>\s*<button className="issue-locate"[^>]*onClick=\{onLocate\}>/);
-    expect(annotationBox).toContain("data-issue-id={issue.id}");
+    expect(issueCard).toContain("<ReviewIssueCard");
+    expect(issueCard).toContain("onLocate={onLocate}");
+    expect(detail).toContain("<ReviewCanvas");
+    expect(detail).toContain("onIssueFocus={(issue) => setActiveIssueId(issue.id)}");
   });
 
   it("uses design tokens for issue details and reliably right-aligns locate", () => {
@@ -325,19 +325,18 @@ describe("approved UI refresh contracts", () => {
 
   it("groups secondary review evidence into accessible audit disclosures", () => {
     const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function ReviewFlowRail"));
-    const disclosure = detail.slice(detail.indexOf("function AuditDisclosure"), detail.indexOf("function WorkflowOverflowMenu"));
     const mobileDecisionActions = resolveCssDeclarations(stylesSource, ".decision-strip-actions", 390);
     const mobileWorkspace = resolveCssDeclarations(stylesSource, ".workspace.detail", 390);
     const narrowDecisionActions = resolveCssDeclarations(stylesSource, ".decision-strip-actions", 380);
     const narrowPrimary = resolveCssDeclarations(stylesSource, ".decision-strip-actions .primary", 380);
     const narrowOverflow = resolveCssDeclarations(stylesSource, ".workflow-overflow summary", 380);
 
-    expect(detail).toContain("function AuditDisclosure");
     expect(detail).toContain('className="review-issues-region"');
     expect(detail).toContain('className="review-evidence-region"');
     expect(detail).toContain('className="review-audit-region"');
-    expect(disclosure).toContain('<details className="audit-disclosure" open={defaultOpen}>');
-    expect(disclosure).toContain("<summary>");
+    expect(detail).toContain("<ReviewAuditDisclosure");
+    expect(detail).toContain('title={t("Dimension evidence")}');
+    expect(detail).toContain('title={t("Operations supplemental reviews")}');
     expect(stylesSource).toMatch(/@media \(max-width: 760px\)[\s\S]*?\.review-issues-region[\s\S]*?order:\s*2/);
     expect(stylesSource).toMatch(/@media \(max-width: 760px\)[\s\S]*?\.review-evidence-region[\s\S]*?order:\s*3/);
     expect(stylesSource).toMatch(/@media \(max-width: 760px\)[\s\S]*?\.review-audit-region[\s\S]*?order:\s*4/);
