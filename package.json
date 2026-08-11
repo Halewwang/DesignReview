@@ -15,6 +15,7 @@
   "license": "UNLICENSED",
   "type": "module",
   "dependencies": {
+    "@vercel/firewall": "1.2.4",
     "@vitejs/plugin-react": "^6.0.1",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",

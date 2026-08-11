@@ -108,7 +108,7 @@ export function regenerateFinalReviewShare(db: Database, taskId: string, submiss
   if (db.finalReviewAnnotations.some((item) => (
     item.taskId === task.id && item.submissionRound === task.submissionRound && item.draft
   ))) {
-    throw conflict("当前版本仍有终审批注草稿，不能重新生成分享");
+    throw conflict("当前版本仍有终审批注草稿，不能重新生成分享", expiration.changed);
   }
   const changedAt = now();
   for (const share of liveShares) retireShare(share, "revoked", changedAt);
@@ -126,11 +126,16 @@ export function renewFinalReviewShare(
   const task = currentFinalReviewTask(db, taskId, submissionRound);
   const reason = requiredText(reasonValue, "续期原因", 1000);
   const expiration = expireActiveSharesForRound(db, task.id, task.submissionRound);
+  if (expiration.changed) {
+    throw conflict("终审分享已更新为过期状态，请再次续期", true);
+  }
   const liveShares = currentLiveShares(db, task.id, task.submissionRound);
   if (liveShares.length > 1) {
     throw conflict("当前版本存在多个有效终审分享，请联系管理员处理", expiration.changed);
   }
-  if (liveShares[0]?.status === "paused") throw conflict("等待运营补充的终审分享不能手动续期");
+  if (liveShares.length > 0) {
+    throw conflict("只有已经过期的终审分享可以续期", expiration.changed);
+  }
   const expiredShares = db.finalReviewShares.filter((share) => (
     share.taskId === task.id && share.submissionRound === task.submissionRound && share.status === "expired"
   ));
@@ -139,11 +144,17 @@ export function renewFinalReviewShare(
     .map((item) => item.shareId));
   const expiredDraftShares = expiredShares.filter((share) => draftShareIds.has(share.id));
   if (expiredDraftShares.length > 1) {
-    throw conflict("当前版本存在多个带草稿的已过期终审分享，请先紧急停用");
+    throw conflict("当前版本存在多个带草稿的已过期终审分享，请先紧急停用", expiration.changed);
   }
-  const share = liveShares[0] ?? expiredDraftShares[0] ?? (expiredShares.length === 1 ? expiredShares[0] : undefined);
+  const share = expiredDraftShares[0] ?? (expiredShares.length === 1 ? expiredShares[0] : undefined);
   if (!share) {
-    if (expiredShares.length > 1) throw conflict("当前版本存在多个已过期终审分享，请联系管理员处理");
+    if (expiredShares.length > 1) {
+      throw conflict("当前版本存在多个已过期终审分享，请联系管理员处理", expiration.changed);
+    }
+    const roundShares = db.finalReviewShares.filter((item) => (
+      item.taskId === task.id && item.submissionRound === task.submissionRound
+    ));
+    if (roundShares.length > 0) throw conflict("只有已经过期的终审分享可以续期", expiration.changed);
     throw new FinalReviewRequestError("当前版本没有可续期的终审分享", 404);
   }
   const changedAt = now();
@@ -181,6 +192,25 @@ export function revokeFinalReviewShare(
   const sharesToRetire = [...new Map(
     [...currentRevocableShares, ...draftOwningShares].map((share) => [share.id, share])
   ).values()];
+  let openSupplementReturns: Database["reviewReturns"] = [];
+  if (task.status === "operation_review") {
+    const retiredShareIds = new Set(sharesToRetire.map((share) => share.id));
+    openSupplementReturns = db.reviewReturns.filter((item) => (
+      item.taskId === task.id &&
+      item.submissionRound === task.submissionRound &&
+      item.status === "open" &&
+      item.kind === "review_supplement" &&
+      item.fromStage === "final_review" &&
+      item.targetStage === "operation_review" &&
+      item.resumeStage === "final_review"
+    ));
+    const linkedReturns = openSupplementReturns.filter((item) => (
+      Boolean(item.finalReviewShareId && retiredShareIds.has(item.finalReviewShareId))
+    ));
+    if (linkedReturns.length === 0) {
+      throw conflict("暂停的终审分享与运营补充记录不一致", expiration.changed);
+    }
+  }
   if (sharesToRetire.length === 0 && drafts.length === 0) {
     if (expiration.error) throw expiration.error;
     throw new FinalReviewRequestError("当前版本没有有效终审分享", 404);
@@ -202,20 +232,6 @@ export function revokeFinalReviewShare(
   for (const share of sharesToRetire) retireShare(share, "revoked", changedAt);
   let resolvedSupplementCount = 0;
   if (task.status === "operation_review") {
-    const retiredShareIds = new Set(sharesToRetire.map((share) => share.id));
-    const openSupplementReturns = db.reviewReturns.filter((item) => (
-      item.taskId === task.id &&
-      item.submissionRound === task.submissionRound &&
-      item.status === "open" &&
-      item.kind === "review_supplement" &&
-      item.fromStage === "final_review" &&
-      item.targetStage === "operation_review" &&
-      item.resumeStage === "final_review"
-    ));
-    const linkedReturns = openSupplementReturns.filter((item) => (
-      Boolean(item.finalReviewShareId && retiredShareIds.has(item.finalReviewShareId))
-    ));
-    if (linkedReturns.length === 0) throw conflict("暂停的终审分享与运营补充记录不一致");
     for (const reviewReturn of openSupplementReturns) {
       reviewReturn.status = "resolved";
       reviewReturn.resolvedAt = changedAt;

@@ -1,12 +1,14 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import postgres from "postgres";
-import type { Sql } from "postgres";
+import type { Sql, TransactionSql } from "postgres";
 import { isClientRole } from "../src/shared/reviewContracts.js";
 import { AuditLog, DirectorDecision, FinalReviewAnnotation, FinalReviewShare, IssueModeration, OperationReview, ReviewFrame, ReviewIssue, ReviewJob, ReviewResult, ReviewReturn, ReviewSession, ReviewSubmission, ReviewTask } from "./types.js";
 
 export type Database = {
+  schemaVersion: number;
   tasks: ReviewTask[];
   submissions: ReviewSubmission[];
   frames: ReviewFrame[];
@@ -23,6 +25,7 @@ export type Database = {
   jobs: ReviewJob[];
 };
 
+export const CURRENT_DATABASE_SCHEMA_VERSION = 1;
 const storeKey = "reviews";
 const sessionStoreKey = "sessions";
 let schemaReadyForUrl: string | undefined;
@@ -32,6 +35,7 @@ let sessionMutationQueue: Promise<unknown> = Promise.resolve();
 const postgresTimeoutMs = 8000;
 
 export const createEmptyDb = (): Database => ({
+  schemaVersion: CURRENT_DATABASE_SCHEMA_VERSION,
   tasks: [],
   submissions: [],
   frames: [],
@@ -96,7 +100,7 @@ function bundledDbPath() {
 function initialJsonDb(targetPath: string) {
   const seedPath = bundledDbPath();
   if (path.resolve(seedPath) !== path.resolve(targetPath) && fs.existsSync(seedPath)) {
-    return normalizeDb(JSON.parse(fs.readFileSync(seedPath, "utf8")));
+    return migrateDatabaseForStorage(JSON.parse(fs.readFileSync(seedPath, "utf8"))).database;
   }
   return createEmptyDb();
 }
@@ -129,11 +133,44 @@ function getPostgresClient(url: string) {
 }
 
 export async function readDb(): Promise<Database> {
-  return normalizeDb((await readStoreValue(storeKey)) ?? undefined);
+  const url = databaseUrl();
+  if (url) return readPostgresDatabase(url);
+  const runRead = () => readJsonDatabase();
+  const result = mutationQueue.then(runRead, runRead);
+  mutationQueue = result.catch(() => undefined);
+  return result;
+}
+
+async function readJsonDatabase() {
+  const migration = migrateDatabaseForStorage((await readStoreValue(storeKey)) ?? undefined);
+  if (migration.changed && isDurableStorage()) await writeStoreValue(storeKey, migration.database);
+  return migration.database;
 }
 
 export async function writeDb(db: Database) {
-  await writeStoreValue(storeKey, normalizeDb(db));
+  await writeStoreValue(storeKey, migrateDatabaseForStorage(db).database);
+}
+
+async function readPostgresDatabase(url: string) {
+  await ensurePostgresSchema(url);
+  const sql = getPostgresClient(url);
+  const currentRows = await withPostgresTimeout(sql`select value from emke_design_review_store where key = ${storeKey} limit 1`);
+  const currentMigration = migrateDatabaseForStorage(currentRows[0]?.value);
+  if (!currentMigration.changed) return currentMigration.database;
+  const result = await runPostgresStorageTransaction(sql, async (transactionSql) => {
+    await transactionSql`select pg_advisory_xact_lock(hashtext(${storeKey}))`;
+    const rows = await transactionSql`select value from emke_design_review_store where key = ${storeKey} limit 1 for update`;
+    const migration = migrateDatabaseForStorage(rows[0]?.value);
+    if (migration.changed) {
+      await transactionSql`
+        insert into emke_design_review_store (key, value, updated_at)
+        values (${storeKey}, ${transactionSql.json(migration.database as postgres.JSONValue)}, now())
+        on conflict (key) do update set value = excluded.value, updated_at = now()
+      `;
+    }
+    return migration.database;
+  });
+  return result as Database;
 }
 
 export async function readSessions(): Promise<ReviewSession[]> {
@@ -175,7 +212,7 @@ export async function readStoreValue<T>(key: string): Promise<T | undefined> {
   const targetDir = path.dirname(targetPath);
   if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
   if (!fs.existsSync(targetPath)) {
-    fs.writeFileSync(targetPath, JSON.stringify(initialJsonDb(targetPath), null, 2));
+    writeJsonFileAtomic(targetPath, initialJsonDb(targetPath));
   }
   if (key !== storeKey) return undefined;
   return JSON.parse(fs.readFileSync(targetPath, "utf8")) as T;
@@ -187,11 +224,13 @@ export async function writeStoreValue(key: string, value: unknown) {
   if (url) {
     await ensurePostgresSchema(url);
     const sql = getPostgresClient(url);
-    await withPostgresTimeout(sql`
-      insert into emke_design_review_store (key, value, updated_at)
-      values (${key}, ${sql.json(value as postgres.JSONValue)}, now())
-      on conflict (key) do update set value = excluded.value, updated_at = now()
-    `);
+    await runPostgresStorageTransaction(sql, async (transactionSql) => {
+      await transactionSql`
+        insert into emke_design_review_store (key, value, updated_at)
+        values (${key}, ${transactionSql.json(value as postgres.JSONValue)}, now())
+        on conflict (key) do update set value = excluded.value, updated_at = now()
+      `;
+    });
     return;
   }
 
@@ -199,21 +238,66 @@ export async function writeStoreValue(key: string, value: unknown) {
   const targetPath = dbPath();
   const targetDir = path.dirname(targetPath);
   if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
-  fs.writeFileSync(targetPath, JSON.stringify(value, null, 2));
+  writeJsonFileAtomic(targetPath, value);
 }
 
-async function withPostgresTimeout<T>(operation: Promise<T>): Promise<T> {
+function writeJsonFileAtomic(targetPath: string, value: unknown) {
+  const tempPath = `${targetPath}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    fs.writeFileSync(tempPath, JSON.stringify(value, null, 2));
+    fs.renameSync(tempPath, targetPath);
+  } finally {
+    if (fs.existsSync(tempPath)) fs.rmSync(tempPath, { force: true });
+  }
+}
+
+type CancelablePostgresPromise<T> = Promise<T> & { cancel?: () => void };
+
+async function withPostgresTimeout<T>(operation: CancelablePostgresPromise<T>): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([
-      operation,
-      new Promise<T>((_, reject) => {
-        timeout = setTimeout(() => reject(new Error("数据库连接超时，请检查 Supabase DATABASE_URL 或连接池状态")), postgresTimeoutMs);
-      })
-    ]);
+    return await new Promise<T>((resolve, reject) => {
+      let settled = false;
+      operation.then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+        },
+        (error) => {
+          if (settled) return;
+          settled = true;
+          reject(error);
+        }
+      );
+      timeout = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          operation.cancel?.();
+        } catch {
+          // The request still fails closed even if the driver cannot send a cancellation packet.
+        }
+        reject(new Error("数据库连接超时，请检查 Supabase DATABASE_URL 或连接池状态"));
+      }, postgresTimeoutMs);
+    });
   } finally {
     if (timeout) clearTimeout(timeout);
   }
+}
+
+export async function runPostgresStorageTransaction<T>(
+  sql: Sql,
+  operation: (transactionSql: TransactionSql) => T | Promise<T>
+): Promise<T> {
+  const result = await sql.begin(async (transactionSql) => {
+    const timeoutValue = String(postgresTimeoutMs);
+    await transactionSql`select set_config('statement_timeout', ${timeoutValue}, true)`;
+    await transactionSql`select set_config('lock_timeout', ${timeoutValue}, true)`;
+    await transactionSql`select set_config('idle_in_transaction_session_timeout', ${timeoutValue}, true)`;
+    return operation(transactionSql);
+  });
+  return result as T;
 }
 
 export async function mutateDb<T>(mutator: (db: Database) => T | Promise<T>): Promise<T> {
@@ -222,22 +306,22 @@ export async function mutateDb<T>(mutator: (db: Database) => T | Promise<T>): Pr
   if (url) {
     await ensurePostgresSchema(url);
     const sql = getPostgresClient(url);
-    const transactionResult = await withPostgresTimeout(sql.begin(async (transactionSql) => {
+    const transactionResult = await runPostgresStorageTransaction(sql, async (transactionSql) => {
       await transactionSql`select pg_advisory_xact_lock(hashtext(${storeKey}))`;
       const rows = await transactionSql`select value from emke_design_review_store where key = ${storeKey} limit 1 for update`;
-      const db = normalizeDb(rows[0]?.value);
+      const db = migrateDatabaseForStorage(rows[0]?.value).database;
       const result = await mutator(db);
       await transactionSql`
         insert into emke_design_review_store (key, value, updated_at)
-        values (${storeKey}, ${transactionSql.json(normalizeDb(db) as postgres.JSONValue)}, now())
+        values (${storeKey}, ${transactionSql.json(migrateDatabaseForStorage(db).database as postgres.JSONValue)}, now())
         on conflict (key) do update set value = excluded.value, updated_at = now()
       `;
       return result;
-    }));
+    });
     return transactionResult as T;
   }
   const runMutation = async () => {
-    const db = await readDb();
+    const db = await readJsonDatabase();
     const result = await mutator(db);
     await writeDb(db);
     return result;
@@ -253,7 +337,7 @@ export async function mutateSessions<T>(mutator: (sessions: ReviewSession[]) => 
   if (url) {
     await ensurePostgresSchema(url);
     const sql = getPostgresClient(url);
-    const transactionResult = await withPostgresTimeout(sql.begin(async (transactionSql) => {
+    const transactionResult = await runPostgresStorageTransaction(sql, async (transactionSql) => {
       await transactionSql`select pg_advisory_xact_lock(hashtext(${sessionStoreKey}))`;
       const rows = await transactionSql`
         select value from emke_design_review_store where key = ${sessionStoreKey} limit 1 for update
@@ -271,7 +355,7 @@ export async function mutateSessions<T>(mutator: (sessions: ReviewSession[]) => 
         on conflict (key) do update set value = excluded.value, updated_at = now()
       `;
       return result;
-    }));
+    });
     return transactionResult as T;
   }
 
@@ -297,8 +381,36 @@ function assertDurableMutationStorage() {
   }
 }
 
-function normalizeDb(input: unknown): Database {
-  const db = (input && typeof input === "object" ? input : {}) as Partial<Database>;
+export function migrateDatabaseForStorage(input: unknown) {
+  const sanitized = stripLegacyFinalReviewSecrets(input);
+  const database = normalizeDatabase(sanitized.value);
+  if (sanitized.sensitiveDetected && !database.logs.some((item) => item.id === "log_final_review_secret_rotation_v1")) {
+    database.logs.unshift({
+      id: "log_final_review_secret_rotation_v1",
+      actorName: "系统",
+      actorRole: "管理员",
+      action: "检测到旧终审凭证资料；需要轮换终审链接签名密钥",
+      createdAt: now()
+    });
+  }
+  return {
+    database,
+    changed: !isDeepStrictEqual(storageComparable(input ?? {}), storageComparable(database)),
+    sensitiveDetected: sanitized.sensitiveDetected
+  };
+}
+
+function storageComparable(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(storageComparable);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value)
+    .filter(([, nested]) => nested !== undefined)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, nested]) => [key, storageComparable(nested)]));
+}
+
+function normalizeDatabase(input: unknown): Database {
+  const db = (input && typeof input === "object" && !Array.isArray(input) ? input : {}) as Partial<Database>;
   const tasks = (Array.isArray(db.tasks) ? db.tasks : []).map((task) => ({
     ...task,
     status: (task as { status: string }).status === "director_review"
@@ -314,8 +426,7 @@ function normalizeDb(input: unknown): Database {
     };
   });
   const normalized: Database = {
-    ...createEmptyDb(),
-    ...db,
+    schemaVersion: CURRENT_DATABASE_SCHEMA_VERSION,
     tasks,
     submissions: Array.isArray(db.submissions) ? db.submissions.map((submission) => ({ ...submission })) : [],
     frames,
@@ -335,6 +446,11 @@ function normalizeDb(input: unknown): Database {
   for (const share of normalized.finalReviewShares) {
     const task = tasksById.get(share.taskId);
     if (!task || (task.status !== "withdrawn" && task.status !== "voided")) continue;
+    if (share.status === "approved" || share.status === "revision_requested") continue;
+    if (share.status === "revoked" || share.status === "expired") {
+      delete share.outcome;
+      continue;
+    }
     if (share.status !== "active" && share.status !== "paused") continue;
     const retiredAt = validTimestamp(task.updatedAt)
       ? task.updatedAt
@@ -365,6 +481,33 @@ function normalizeDb(input: unknown): Database {
     }
   }
   return normalized;
+}
+
+function stripLegacyFinalReviewSecrets(input: unknown): { value: unknown; sensitiveDetected: boolean } {
+  let sensitiveDetected = false;
+  const finalReviewUrl = /(?:https?:\/\/[^\s"'<>]+)?\/final-review\/[A-Za-z0-9_-]{16,128}\.[A-Za-z0-9_-]{43}/g;
+  const finalReviewCredential = /[A-Za-z0-9_-]{16,128}\.[A-Za-z0-9_-]{43}/g;
+  const visit = (value: unknown): unknown => {
+    if (typeof value === "string") {
+      const cleaned = value
+        .replace(finalReviewUrl, "[已移除旧终审链接]")
+        .replace(finalReviewCredential, "[已移除旧终审凭证]");
+      if (cleaned !== value) sensitiveDetected = true;
+      return cleaned;
+    }
+    if (Array.isArray(value)) return value.map(visit);
+    if (!value || typeof value !== "object") return value;
+    const cleaned: Record<string, unknown> = {};
+    for (const [key, nested] of Object.entries(value)) {
+      if (/credential|signature/i.test(key)) {
+        sensitiveDetected = true;
+        continue;
+      }
+      cleaned[key] = visit(nested);
+    }
+    return cleaned;
+  };
+  return { value: visit(input), sensitiveDetected };
 }
 
 function normalizeFinalReviewShare(value: FinalReviewShare): FinalReviewShare {

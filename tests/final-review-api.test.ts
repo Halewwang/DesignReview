@@ -4,7 +4,20 @@ import os from "node:os";
 import path from "node:path";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { app, finalReviewRateLimitBucketCountsForTest } from "../server/index";
+
+const firewallMocks = vi.hoisted(() => ({
+  checkRateLimit: vi.fn<typeof import("@vercel/firewall").checkRateLimit>()
+}));
+
+vi.mock("@vercel/firewall", () => ({
+  checkRateLimit: firewallMocks.checkRateLimit
+}));
+
+import {
+  app,
+  finalReviewRateLimitBucketCountsForTest,
+  resetFinalReviewRateLimitsForTest
+} from "../server/index";
 import { createEmptyDb, mutateDb, readDb } from "../server/db";
 
 const DEV_FINAL_REVIEW_LINK_SECRET = "development-only-final-review-secret-change-me";
@@ -22,7 +35,9 @@ const TEST_ENV_KEYS = [
   "FINAL_REVIEW_RATE_LIMIT_MAX",
   "FINAL_REVIEW_RATE_LIMIT_WINDOW_MS",
   "FINAL_REVIEW_IP_RATE_LIMIT_MAX",
-  "FINAL_REVIEW_RATE_LIMIT_BUCKET_CAP"
+  "FINAL_REVIEW_RATE_LIMIT_BUCKET_CAP",
+  "FINAL_REVIEW_SOURCE_RATE_LIMIT_ID",
+  "FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID"
 ] as const;
 const ORIGINAL_TEST_ENV = Object.fromEntries(TEST_ENV_KEYS.map((key) => [key, process.env[key]]));
 const NOW = "2026-08-11T10:00:00.000Z";
@@ -340,6 +355,10 @@ beforeEach(async () => {
   delete process.env.POSTGRES_PRISMA_URL;
   delete process.env.VERCEL;
   delete process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH;
+  process.env.FINAL_REVIEW_SOURCE_RATE_LIMIT_ID = "final-review-source";
+  process.env.FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID = "final-review-source-credential";
+  firewallMocks.checkRateLimit.mockReset();
+  firewallMocks.checkRateLimit.mockResolvedValue({ rateLimited: false });
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(NOW));
   await seedFinalReview();
@@ -347,6 +366,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.useRealTimers();
+  resetFinalReviewRateLimitsForTest();
   for (const key of TEST_ENV_KEYS) {
     const original = ORIGINAL_TEST_ENV[key];
     if (original === undefined) delete process.env[key];
@@ -380,6 +400,152 @@ describe("secure final-review share credentials", () => {
     expect(normalized.finalReviewAnnotations).toEqual([]);
     expect(normalized.finalReviewShares[0]).not.toHaveProperty("credential");
     expect(normalized.finalReviewShares[0]).not.toHaveProperty("signature");
+  });
+
+  it("transactionally migrates legacy review storage, whitelists root fields, and writes secret cleanup back to JSON", async () => {
+    const legacy = createEmptyDb() as any;
+    delete legacy.schemaVersion;
+    legacy.tasks.push({
+      ...currentTask(),
+      legacyNested: {
+        credential: "nested-credential-must-disappear",
+        signature: "nested-signature-must-disappear"
+      }
+    });
+    legacy.operationReviews.push({
+      id: "legal-operation-history",
+      taskId: "final-task",
+      submissionRound: 2,
+      reviewerName: "Owen",
+      comment: `Keep this legal review history, but remove a bare legacy token ${expectedCredential()}.`,
+      focus: "渠道",
+      createdAt: NOW
+    });
+    legacy.logs.push({
+      id: "legal-log-history",
+      taskId: "final-task",
+      actorName: "Admin",
+      actorRole: "管理员",
+      action: `Legacy share https://example.com/final-review/${expectedCredential()} must be scrubbed, while this history remains.`,
+      createdAt: NOW
+    });
+    legacy.finalReviewShares.push({
+      id: "legacy-share",
+      taskId: "final-task",
+      submissionRound: 2,
+      publicId: "stable-public-id",
+      status: "active",
+      createdAt: NOW,
+      expiresAt: EXPIRES_AT,
+      credential: "stored-credential-must-disappear",
+      signature: "stored-signature-must-disappear"
+    });
+    legacy.credential = "root-credential-must-disappear";
+    legacy.signature = "root-signature-must-disappear";
+    legacy.unknownRoot = { keepMeBySpread: false };
+    fs.writeFileSync(process.env.REVIEWS_DB_PATH!, JSON.stringify(legacy, null, 2));
+
+    const normalized = await readDb() as any;
+    const rawAfterMigration = fs.readFileSync(process.env.REVIEWS_DB_PATH!, "utf8");
+
+    expect(normalized.schemaVersion).toEqual(expect.any(Number));
+    expect(normalized).not.toHaveProperty("unknownRoot");
+    expect(normalized.operationReviews).toEqual([expect.objectContaining({ id: "legal-operation-history" })]);
+    expect(normalized.logs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "legal-log-history", action: expect.stringContaining("while this history remains") }),
+      expect.objectContaining({ action: expect.stringContaining("需要轮换终审链接签名密钥") })
+    ]));
+    for (const forbidden of [
+      "root-credential-must-disappear",
+      "root-signature-must-disappear",
+      "nested-credential-must-disappear",
+      "nested-signature-must-disappear",
+      "stored-credential-must-disappear",
+      "stored-signature-must-disappear",
+      expectedCredential(),
+      `https://example.com/final-review/${expectedCredential()}`,
+      "unknownRoot"
+    ]) {
+      expect(rawAfterMigration).not.toContain(forbidden);
+    }
+    expect(rawAfterMigration).toContain("legal-operation-history");
+    expect(rawAfterMigration).toContain("while this history remains");
+  });
+
+  it("uses the same secret-stripping migration service before transactional storage writes", async () => {
+    const storage = await import("../server/db");
+    const legacy = {
+      ...createEmptyDb(),
+      schemaVersion: 0,
+      credential: "postgres-root-credential",
+      tasks: [{ ...currentTask(), signature: "postgres-nested-signature" }]
+    };
+
+    const migration = (storage as any).migrateDatabaseForStorage(legacy);
+
+    expect(migration.changed).toBe(true);
+    expect(migration.sensitiveDetected).toBe(true);
+    expect(migration.database.schemaVersion).toEqual(expect.any(Number));
+    expect(JSON.stringify(migration.database)).not.toContain("postgres-root-credential");
+    expect(JSON.stringify(migration.database)).not.toContain("postgres-nested-signature");
+
+    const cleanWithPostgresKeyOrder = Object.fromEntries(Object.entries(createEmptyDb()).reverse());
+    expect((storage as any).migrateDatabaseForStorage(cleanWithPostgresKeyOrder).changed).toBe(false);
+
+    const persistedShareDb = createEmptyDb();
+    persistedShareDb.finalReviewShares.push({
+      id: "idempotent-share",
+      taskId: "final-task",
+      submissionRound: 2,
+      publicId: "idempotent-public-id",
+      status: "active",
+      createdAt: NOW,
+      expiresAt: EXPIRES_AT
+    });
+    const firstPass = (storage as any).migrateDatabaseForStorage(persistedShareDb).database;
+    const storedJson = JSON.parse(JSON.stringify(firstPass));
+    expect((storage as any).migrateDatabaseForStorage(storedJson).changed).toBe(false);
+  });
+
+  it("applies database-side timeouts inside the Postgres transaction before storage work", async () => {
+    const storage = await import("../server/db");
+    const statements: Array<{ sql: string; values: unknown[] }> = [];
+    const events: string[] = [];
+    const transactionSql = ((strings: TemplateStringsArray, ...values: unknown[]) => {
+      statements.push({ sql: strings.join("?"), values });
+      return Promise.resolve([]);
+    }) as any;
+    const sql = {
+      begin: async (operation: (transaction: unknown) => Promise<unknown>) => {
+        events.push("begin");
+        try {
+          const result = await operation(transactionSql);
+          events.push("commit");
+          return result;
+        } catch (error) {
+          events.push("rollback");
+          throw error;
+        }
+      }
+    } as any;
+
+    const result = await (storage as any).runPostgresStorageTransaction(sql, async () => {
+      events.push("storage-work");
+      return "saved";
+    });
+
+    expect(result).toBe("saved");
+    expect(events).toEqual(["begin", "storage-work", "commit"]);
+    expect(statements).toEqual([
+      expect.objectContaining({ sql: expect.stringContaining("statement_timeout"), values: ["8000"] }),
+      expect.objectContaining({ sql: expect.stringContaining("lock_timeout"), values: ["8000"] }),
+      expect.objectContaining({ sql: expect.stringContaining("idle_in_transaction_session_timeout"), values: ["8000"] })
+    ]);
+
+    await expect((storage as any).runPostgresStorageTransaction(sql, async () => {
+      throw new Error("simulated statement timeout");
+    })).rejects.toThrow("simulated statement timeout");
+    expect(events.slice(-2)).toEqual(["begin", "rollback"]);
   });
 
   it("reproduces an HMAC-SHA-256 credential and never persists the signature, credential, or secret", async () => {
@@ -607,6 +773,169 @@ describe("secure final-review share credentials", () => {
     expect([first.status, sameIp.status, differentIp.status]).toEqual([404, 429, 404]);
   });
 
+  it("fails closed through the shared Vercel Firewall limiter before reading review storage", async () => {
+    process.env.VERCEL = "1";
+    const readSpy = vi.spyOn(fs, "readFileSync");
+
+    firewallMocks.checkRateLimit.mockResolvedValueOnce({ rateLimited: true });
+    const limited = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    expect(limited.status).toBe(429);
+    expect(limited.body).toEqual({ error: "终审请求过于频繁，请稍后重试" });
+    expect(readSpy).not.toHaveBeenCalled();
+
+    firewallMocks.checkRateLimit.mockResolvedValueOnce({ rateLimited: true, error: "blocked" });
+    const blocked = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    expect(blocked.status).toBe(429);
+    expect(readSpy).not.toHaveBeenCalled();
+
+    delete process.env.FINAL_REVIEW_SOURCE_RATE_LIMIT_ID;
+    const missingSourceRule = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    expect(missingSourceRule.status).toBe(503);
+    expect(missingSourceRule.body).toEqual({ error: "终审限流服务未配置" });
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(firewallMocks.checkRateLimit).toHaveBeenCalledTimes(2);
+
+    process.env.FINAL_REVIEW_SOURCE_RATE_LIMIT_ID = "final-review-source";
+    delete process.env.FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID;
+    const missingCredentialRule = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    expect(missingCredentialRule.status).toBe(503);
+    expect(missingCredentialRule.body).toEqual({ error: "终审限流服务未配置" });
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(firewallMocks.checkRateLimit).toHaveBeenCalledTimes(2);
+
+    process.env.FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID = "final-review-source";
+    const duplicateRuleIds = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    expect(duplicateRuleIds.status).toBe(503);
+    expect(duplicateRuleIds.body).toEqual({ error: "终审限流服务未配置" });
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(firewallMocks.checkRateLimit).toHaveBeenCalledTimes(2);
+
+    process.env.FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID = "final-review-source-credential";
+    firewallMocks.checkRateLimit.mockRejectedValueOnce(new Error("firewall unavailable"));
+    const unavailable = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.body).toEqual({ error: "终审限流服务暂时不可用" });
+    expect(readSpy).not.toHaveBeenCalled();
+
+    firewallMocks.checkRateLimit
+      .mockResolvedValueOnce({ rateLimited: false })
+      .mockResolvedValueOnce({ rateLimited: false, error: "not-found" });
+    const unpublished = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    expect(unpublished.status).toBe(503);
+    expect(unpublished.body).toEqual({ error: "终审限流服务暂时不可用" });
+    expect(readSpy).not.toHaveBeenCalled();
+
+    firewallMocks.checkRateLimit
+      .mockResolvedValueOnce({ rateLimited: false })
+      .mockResolvedValueOnce({ rateLimited: false });
+    const invalidCredential = `unknown-public-id.${"A".repeat(43)}`;
+    const allowed = await request(app)
+      .get(`/api/final-review/${invalidCredential}`)
+      .set("x-vercel-forwarded-for", "203.0.113.80")
+      .set("x-real-ip", "10.0.0.80")
+      .set("Authorization", "Bearer must-not-reach-firewall")
+      .set("Cookie", "private-session=must-not-reach-firewall")
+      .set("Referer", `https://example.com/final-review/${expectedCredential()}`);
+    expect(allowed.status).toBe(404);
+    expect(readSpy).toHaveBeenCalled();
+    const [sourceRuleId, sourceOptions] = firewallMocks.checkRateLimit.mock.calls.at(-2)!;
+    const [credentialRuleId, credentialOptions] = firewallMocks.checkRateLimit.mock.calls.at(-1)!;
+    expect(sourceRuleId).toBe("final-review-source");
+    expect(sourceOptions?.rateLimitKey).toMatch(/^[a-f0-9]{64}$/);
+    expect(credentialRuleId).toBe("final-review-source-credential");
+    expect(credentialOptions?.rateLimitKey).toMatch(/^[a-f0-9]{64}:[a-f0-9]{64}$/);
+    expect(credentialOptions?.rateLimitKey).not.toContain(invalidCredential);
+    for (const options of [sourceOptions, credentialOptions]) {
+      expect(options?.headers).toBeInstanceOf(Headers);
+      expect([...(options?.headers as Headers).keys()]).toEqual([
+        "host",
+        "x-real-ip",
+        "x-vercel-forwarded-for"
+      ]);
+      expect((options?.headers as Headers).has("authorization")).toBe(false);
+      expect((options?.headers as Headers).has("cookie")).toBe(false);
+      expect((options?.headers as Headers).has("referer")).toBe(false);
+      expect((options?.headers as Headers).has("x-forwarded-for")).toBe(false);
+    }
+    readSpy.mockRestore();
+  });
+
+  it("does not invoke the Vercel Firewall SDK outside Vercel, including production mode", async () => {
+    process.env.NODE_ENV = "production";
+    delete process.env.VERCEL;
+    const invalidCredential = `non-vercel-public-id.${"A".repeat(43)}`;
+
+    const response = await request(app).get(`/api/final-review/${invalidCredential}`);
+
+    expect(response.status).toBe(404);
+    expect(firewallMocks.checkRateLimit).not.toHaveBeenCalled();
+  });
+
+  it("never trusts ordinary forwarded-for when Vercel omits its platform IP header", async () => {
+    process.env.VERCEL = "1";
+    process.env.FINAL_REVIEW_RATE_LIMIT_MAX = "20";
+    process.env.FINAL_REVIEW_IP_RATE_LIMIT_MAX = "1";
+    process.env.FINAL_REVIEW_RATE_LIMIT_WINDOW_MS = "60000";
+    const unknownCredential = (index: number) => `vercel-fallback-id-${index}.${"A".repeat(43)}`;
+
+    const first = await request(app)
+      .get(`/api/final-review/${unknownCredential(1)}`)
+      .set("x-forwarded-for", "203.0.113.51");
+    const spoofed = await request(app)
+      .get(`/api/final-review/${unknownCredential(2)}`)
+      .set("x-forwarded-for", "203.0.113.52");
+
+    expect([first.status, spoofed.status]).toEqual([404, 429]);
+  });
+
+  it("accepts only UTF-8 application/json on every public write entry", async () => {
+    const before = structuredClone(await readDb());
+    const endpoint = `/api/final-review/${expectedCredential()}/claim`;
+    const text = await request(app)
+      .post(endpoint)
+      .set("Content-Type", "text/plain")
+      .send('{"reviewerName":"Fiona"}');
+    const multipart = await request(app)
+      .post(endpoint)
+      .field("reviewerName", "Fiona");
+    const badCharset = await request(app)
+      .post(endpoint)
+      .set("Content-Type", "application/json; charset=iso-8859-1")
+      .send('{"reviewerName":"Fiona"}');
+    const encoded = await request(app)
+      .post(endpoint)
+      .set("Content-Type", "application/json")
+      .set("Content-Encoding", "br")
+      .send('{"reviewerName":"Fiona"}');
+
+    for (const response of [text, multipart, badCharset, encoded]) {
+      expect(response.status).toBe(415);
+      expect(response.body).toEqual({ error: "终审请求内容类型不支持" });
+      expect(response.headers["cache-control"]).toContain("no-store");
+      expect(response.headers["referrer-policy"]).toBe("no-referrer");
+    }
+    expect(await readDb()).toEqual(before);
+  });
+
+  it("rejects lookalike final-review prefixes before the global large-body parser", async () => {
+    const before = structuredClone(await readDb());
+    const paths = [
+      `/api/final-reviewx/${expectedCredential()}`,
+      `/api/FINAL-REVIEWX/${expectedCredential()}`,
+      `/api/final%2Dreviewx/${expectedCredential()}`
+    ];
+
+    for (const candidate of paths) {
+      const response = await request(app)
+        .post(candidate)
+        .set("Content-Type", "application/json")
+        .send(`{"large":"${"x".repeat(40_000)}`);
+      expect(response.status, candidate).toBe(401);
+      expect(response.headers["referrer-policy"]).toBe("no-referrer");
+    }
+    expect(await readDb()).toEqual(before);
+  });
+
   it("sets private no-store and no-referrer headers on public and internal credential responses", async () => {
     const publicResponse = await request(app).get(`/api/final-review/${expectedCredential()}`);
     const internalResponse = await internalShare();
@@ -616,6 +945,34 @@ describe("secure final-review share credentials", () => {
       expect(response.headers["cache-control"]).toContain("no-cache");
       expect(response.headers["referrer-policy"]).toBe("no-referrer");
     }
+  });
+});
+
+describe("final-review page privacy configuration", () => {
+  it("places the no-referrer meta first in head and configures private non-indexed Vercel delivery", () => {
+    const html = fs.readFileSync(path.join(process.cwd(), "index.html"), "utf8");
+    const head = html.match(/<head>([\s\S]*?)<\/head>/i)?.[1].trim();
+    expect(head).toMatch(/^<meta\s+name=["']referrer["']\s+content=["']no-referrer["']\s*\/>/i);
+
+    const config = JSON.parse(fs.readFileSync(path.join(process.cwd(), "vercel.json"), "utf8"));
+    const routeHeaders = config.headers?.find((item: { source?: string }) => item.source === "/final-review/(.*)")?.headers;
+    expect(Object.fromEntries(routeHeaders.map((item: { key: string; value: string }) => [item.key, item.value]))).toEqual({
+      "Referrer-Policy": "no-referrer",
+      "Cache-Control": "private,no-store,max-age=0",
+      "X-Robots-Tag": "noindex,nofollow,noarchive"
+    });
+
+    const envExample = fs.readFileSync(path.join(process.cwd(), ".env.example"), "utf8");
+    const readme = fs.readFileSync(path.join(process.cwd(), "README.md"), "utf8");
+    expect(envExample).toContain("FINAL_REVIEW_SOURCE_RATE_LIMIT_ID=final-review-source");
+    expect(envExample).toContain("FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID=final-review-source-credential");
+    expect(readme).toContain("@vercel/firewall");
+    expect(readme).toContain("final-review-source");
+    expect(readme).toContain("final-review-source-credential");
+    expect(readme).toContain("600");
+    expect(readme).toContain("120");
+    expect(readme).toContain("Publish");
+    expect(readme).toContain("Task 10");
   });
 });
 
@@ -711,6 +1068,158 @@ describe("internal final-share lifecycle", () => {
 
     expect(response.status).toBe(409);
     expect(await readDb()).toEqual(before);
+  });
+
+  it("persists only elapsed-link expiry when regeneration is rejected by an existing draft", async () => {
+    const linkCredential = await credential();
+    await claim(linkCredential);
+    await addAnnotation(linkCredential, { kind: "must_fix", comment: "Keep the blocking draft." });
+    vi.setSystemTime(new Date("2026-08-19T10:00:00.000Z"));
+
+    const response = await request(app)
+      .post("/api/reviews/final-task/final-share/regenerate")
+      .set(designerHeaders)
+      .send({ submissionRound: 2 });
+    const db = await readDb();
+
+    expect(response.status).toBe(409);
+    expect(db.finalReviewShares).toEqual([
+      expect.objectContaining({ id: "share-current", status: "expired", completedAt: "2026-08-19T10:00:00.000Z" })
+    ]);
+    expect(db.finalReviewAnnotations).toEqual([
+      expect.objectContaining({ kind: "must_fix", draft: true, status: "active" })
+    ]);
+    expect(db.logs.some((item) => item.action === "重新生成终审分享")).toBe(false);
+  });
+
+  it("allows only the owning designer to manage active or expired final-review shares", async () => {
+    const roleCases = [
+      { name: "owner designer", headers: designerHeaders, expected: 200 },
+      { name: "department", headers: departmentHeaders, expected: 403 },
+      { name: "operations", headers: operationsHeaders, expected: 403 },
+      { name: "administrator", headers: adminHeaders, expected: 403 },
+      { name: "other designer", headers: otherDesignerHeaders, expected: 403 },
+      { name: "no session", headers: undefined, expected: 401 }
+    ];
+    const operations = [
+      { action: "regenerate", seed: {} },
+      { action: "renew", seed: { shareStatus: "expired" as const }, reason: "Resume the original expired review." },
+      { action: "revoke", seed: {}, reason: "Retire the active review link." }
+    ];
+
+    for (const operation of operations) {
+      for (const roleCase of roleCases) {
+        await seedFinalReview(operation.seed);
+        const before = structuredClone(await readDb());
+        const response = await request(app)
+          .post(`/api/reviews/final-task/final-share/${operation.action}`)
+          .set(roleCase.headers ?? {})
+          .send({ submissionRound: 2, ...(operation.reason ? { reason: operation.reason } : {}) });
+
+        expect(response.status, `${operation.action}: ${roleCase.name}`).toBe(roleCase.expected);
+        if (roleCase.expected !== 200) expect(await readDb()).toEqual(before);
+      }
+    }
+  });
+
+  it("renews only an expired target and rejects every non-expired share state without data or audit changes", async () => {
+    const rejectedStates = ["active", "approved", "revoked", "revision_requested"] as const;
+    for (const shareStatus of rejectedStates) {
+      await seedFinalReview({ shareStatus });
+      const before = structuredClone(await readDb());
+      const response = await request(app)
+        .post("/api/reviews/final-task/final-share/renew")
+        .set(designerHeaders)
+        .send({ submissionRound: 2, reason: `Do not renew ${shareStatus}.` });
+
+      expect(response.status, shareStatus).toBe(409);
+      expect(await readDb()).toEqual(before);
+    }
+
+    await seedFinalReview({ status: "operation_review", shareStatus: "paused" });
+    await mutateDb((db) => {
+      db.reviewReturns.push({
+        id: "paused-renew-return",
+        taskId: "final-task",
+        submissionRound: 2,
+        kind: "review_supplement",
+        fromStage: "final_review",
+        targetStage: "operation_review",
+        resumeStage: "final_review",
+        reason: "Waiting for operations.",
+        status: "open",
+        actorName: "Fiona",
+        actorRole: "终审人员",
+        finalReviewShareId: "share-current",
+        createdAt: NOW
+      });
+    });
+    const pausedBefore = structuredClone(await readDb());
+    const paused = await request(app)
+      .post("/api/reviews/final-task/final-share/renew")
+      .set(designerHeaders)
+      .send({ submissionRound: 2, reason: "Paused links cannot be renewed." });
+    expect(paused.status).toBe(409);
+    expect(await readDb()).toEqual(pausedBefore);
+  });
+
+  it("requires a second renew request after reconciling an elapsed active share to expired", async () => {
+    vi.setSystemTime(new Date("2026-08-19T10:15:00.000Z"));
+
+    const first = await request(app)
+      .post("/api/reviews/final-task/final-share/renew")
+      .set(designerHeaders)
+      .send({ submissionRound: 2, reason: "Resume after the stored active link is reconciled." });
+    let db = await readDb();
+
+    expect(first.status).toBe(409);
+    expect(db.finalReviewShares).toEqual([
+      expect.objectContaining({
+        id: "share-current",
+        status: "expired",
+        completedAt: "2026-08-19T10:15:00.000Z"
+      })
+    ]);
+    expect(db.logs.some((item) => item.action.includes("续期同一终审分享"))).toBe(false);
+
+    const second = await request(app)
+      .post("/api/reviews/final-task/final-share/renew")
+      .set(designerHeaders)
+      .send({ submissionRound: 2, reason: "Resume after the stored active link is reconciled." });
+    db = await readDb();
+
+    expect(second.status).toBe(200);
+    expect(db.finalReviewShares).toEqual([
+      expect.objectContaining({ id: "share-current", status: "active", expiresAt: "2026-08-26T10:15:00.000Z" })
+    ]);
+    expect(db.logs.filter((item) => item.action.includes("续期同一终审分享"))).toHaveLength(1);
+  });
+
+  it("keeps elapsed expiry but no renewal or audit when multiple expired targets conflict", async () => {
+    await mutateDb((db) => {
+      db.finalReviewShares.push({
+        id: "older-expired-share",
+        taskId: "final-task",
+        submissionRound: 2,
+        publicId: "older-expired-public-id",
+        status: "expired",
+        createdAt: "2026-08-01T10:00:00.000Z",
+        expiresAt: "2026-08-08T10:00:00.000Z",
+        completedAt: "2026-08-08T10:00:00.000Z"
+      });
+    });
+    vi.setSystemTime(new Date("2026-08-19T10:30:00.000Z"));
+
+    const response = await request(app)
+      .post("/api/reviews/final-task/final-share/renew")
+      .set(designerHeaders)
+      .send({ submissionRound: 2, reason: "This round is ambiguous." });
+    const db = await readDb();
+
+    expect(response.status).toBe(409);
+    expect(db.finalReviewShares.map((share) => share.status)).toEqual(["expired", "expired"]);
+    expect(db.finalReviewShares[0]).toMatchObject({ completedAt: "2026-08-19T10:30:00.000Z" });
+    expect(db.logs.some((item) => item.action.includes("续期同一终审分享"))).toBe(false);
   });
 
   it("renews the same expired claimed link with a supplemental draft and lets the original reviewer submit it", async () => {
@@ -893,7 +1402,7 @@ describe("internal final-share lifecycle", () => {
 
     const revoked = await request(app)
       .post("/api/reviews/final-task/final-share/revoke")
-      .set(adminHeaders)
+      .set(designerHeaders)
       .send({ submissionRound: 2, reason: "Emergency recovery from duplicate live links." });
     const db = await readDb();
 
@@ -907,7 +1416,7 @@ describe("internal final-share lifecycle", () => {
     expect(db.logs[0].action).toContain("3 条终审分享");
     expect((await request(app)
       .post("/api/reviews/final-task/final-share/regenerate")
-      .set(adminHeaders)
+      .set(designerHeaders)
       .send({ submissionRound: 2 })).status).toBe(200);
   });
 
@@ -993,7 +1502,7 @@ describe("internal final-share lifecycle", () => {
 
     const revoked = await request(app)
       .post("/api/reviews/final-task/final-share/revoke")
-      .set(adminHeaders)
+      .set(operationsHeaders)
       .send({ submissionRound: 2, reason: "The paused link was exposed; cancel the supplement request." });
     const db = await readDb();
 
@@ -1008,8 +1517,100 @@ describe("internal final-share lifecycle", () => {
     expect(db.logs[0].action).toContain("The paused link was exposed");
     expect((await request(app)
       .post("/api/reviews/final-task/final-share/regenerate")
-      .set(adminHeaders)
+      .set(designerHeaders)
       .send({ submissionRound: 2 })).status).toBe(200);
+  });
+
+  it("allows only operations to cancel a paused linked supplement and leaves every rejected role unchanged", async () => {
+    const roleCases = [
+      { name: "operations", headers: operationsHeaders, expected: 200 },
+      { name: "owner designer", headers: designerHeaders, expected: 403 },
+      { name: "department", headers: departmentHeaders, expected: 403 },
+      { name: "administrator", headers: adminHeaders, expected: 403 },
+      { name: "other designer", headers: otherDesignerHeaders, expected: 403 },
+      { name: "no session", headers: undefined, expected: 401 }
+    ];
+
+    for (const roleCase of roleCases) {
+      await seedFinalReview({ status: "operation_review", shareStatus: "paused", reviewerName: "Fiona" });
+      await mutateDb((db) => {
+        db.reviewReturns.push({
+          id: "paused-role-return",
+          taskId: "final-task",
+          submissionRound: 2,
+          kind: "review_supplement",
+          fromStage: "final_review",
+          targetStage: "operation_review",
+          resumeStage: "final_review",
+          reason: "Need operations evidence.",
+          status: "open",
+          actorName: "Fiona",
+          actorRole: "终审人员",
+          finalReviewShareId: "share-current",
+          createdAt: NOW
+        });
+      });
+      const before = structuredClone(await readDb());
+      const response = await request(app)
+        .post("/api/reviews/final-task/final-share/revoke")
+        .set(roleCase.headers ?? {})
+        .send({ submissionRound: 2, reason: "Cancel the paused supplement safely." });
+
+      expect(response.status, roleCase.name).toBe(roleCase.expected);
+      if (roleCase.expected !== 200) {
+        expect(await readDb()).toEqual(before);
+      } else {
+        const db = await readDb();
+        expect(db.tasks[0].status).toBe("final_review");
+        expect(db.finalReviewShares[0].status).toBe("revoked");
+        expect(db.reviewReturns[0].status).toBe("resolved");
+      }
+    }
+  });
+
+  it("persists only an unrelated elapsed expiry when anomalous paused cancellation is rejected", async () => {
+    await seedFinalReview({ status: "operation_review", shareStatus: "paused", reviewerName: "Fiona" });
+    await mutateDb((db) => {
+      db.finalReviewShares.push({
+        id: "elapsed-active-alongside-paused",
+        taskId: "final-task",
+        submissionRound: 2,
+        publicId: "elapsed-active-public-id",
+        status: "active",
+        createdAt: "2026-08-01T10:00:00.000Z",
+        expiresAt: "2026-08-08T10:00:00.000Z"
+      });
+      db.finalReviewAnnotations.push({
+        id: "paused-draft-preserved-on-conflict",
+        shareId: "share-current",
+        taskId: "final-task",
+        frameId: "frame-current",
+        submissionRound: 2,
+        kind: "supplemental",
+        annotation: { type: "point", xPercent: 10, yPercent: 20, source: "manual" },
+        comment: "Do not cancel this draft on an invalid paused state.",
+        reviewerName: "Fiona",
+        status: "active",
+        draft: true,
+        createdAt: NOW
+      });
+    });
+
+    const response = await request(app)
+      .post("/api/reviews/final-task/final-share/revoke")
+      .set(operationsHeaders)
+      .send({ submissionRound: 2, reason: "Attempt anomalous paused recovery." });
+    const db = await readDb();
+
+    expect(response.status).toBe(409);
+    expect(db.finalReviewShares).toEqual([
+      expect.objectContaining({ id: "share-current", status: "paused" }),
+      expect.objectContaining({ id: "elapsed-active-alongside-paused", status: "expired", completedAt: NOW })
+    ]);
+    expect(db.finalReviewAnnotations).toEqual([
+      expect.objectContaining({ id: "paused-draft-preserved-on-conflict", draft: true, status: "active" })
+    ]);
+    expect(db.logs.some((item) => item.action.includes("停用"))).toBe(false);
   });
 
   it("keeps submitted current-round feedback visible after a safe link regeneration", async () => {
@@ -2004,7 +2605,7 @@ describe("feedback, supplement, and approval mutations", () => {
     expect(db.finalReviewShares[0].outcome).toBeUndefined();
   });
 
-  it("safely normalizes legacy active or paused shares that belong to terminal tasks", async () => {
+  it("clears stale outcomes from withdrawn or voided live, revoked, and expired shares while preserving true terminal history", async () => {
     const legacy = createEmptyDb();
     legacy.tasks.push(
       currentTask("withdrawn"),
@@ -2030,17 +2631,68 @@ describe("feedback, supplement, and approval mutations", () => {
         outcome: "revision_requested",
         createdAt: "2026-08-10T10:00:00.000Z",
         expiresAt: EXPIRES_AT
+      },
+      {
+        id: "withdrawn-revoked-share",
+        taskId: "final-task",
+        submissionRound: 2,
+        publicId: "withdrawn-revoked-public-id",
+        status: "revoked",
+        outcome: "approved",
+        createdAt: "2026-08-09T10:00:00.000Z",
+        expiresAt: "2026-08-10T10:00:00.000Z",
+        completedAt: "2026-08-10T10:00:00.000Z"
+      },
+      {
+        id: "voided-expired-share",
+        taskId: "voided-task",
+        submissionRound: 2,
+        publicId: "voided-expired-public-id",
+        status: "expired",
+        outcome: "revision_requested",
+        createdAt: "2026-08-09T10:00:00.000Z",
+        expiresAt: "2026-08-10T10:00:00.000Z",
+        completedAt: "2026-08-10T10:00:00.000Z"
+      },
+      {
+        id: "withdrawn-approved-history",
+        taskId: "final-task",
+        submissionRound: 2,
+        publicId: "withdrawn-approved-public-id",
+        status: "approved",
+        outcome: "approved",
+        createdAt: "2026-08-08T10:00:00.000Z",
+        expiresAt: "2026-08-09T10:00:00.000Z",
+        completedAt: "2026-08-09T10:00:00.000Z"
+      },
+      {
+        id: "voided-revision-history",
+        taskId: "voided-task",
+        submissionRound: 2,
+        publicId: "voided-revision-public-id",
+        status: "revision_requested",
+        outcome: "revision_requested",
+        createdAt: "2026-08-08T10:00:00.000Z",
+        expiresAt: "2026-08-09T10:00:00.000Z",
+        completedAt: "2026-08-09T10:00:00.000Z"
       }
     );
     fs.writeFileSync(process.env.REVIEWS_DB_PATH!, JSON.stringify(legacy, null, 2));
 
     const normalized = await readDb();
+    const retiredPublic = await request(app).get(`/api/final-review/${expectedCredential("withdrawn-revoked-public-id")}`);
 
-    expect(normalized.finalReviewShares).toEqual([
+    expect(normalized.finalReviewShares.slice(0, 4)).toEqual([
       expect.objectContaining({ status: "revoked", lastActionAt: NOW, completedAt: NOW }),
-      expect.objectContaining({ status: "revoked", lastActionAt: NOW, completedAt: NOW })
+      expect.objectContaining({ status: "revoked", lastActionAt: NOW, completedAt: NOW }),
+      expect.objectContaining({ status: "revoked" }),
+      expect.objectContaining({ status: "expired" })
     ]);
-    expect(normalized.finalReviewShares[0]).not.toHaveProperty("outcome");
-    expect(normalized.finalReviewShares[1]).not.toHaveProperty("outcome");
+    for (const share of normalized.finalReviewShares.slice(0, 4)) expect(share).not.toHaveProperty("outcome");
+    expect(normalized.finalReviewShares[4]).toMatchObject({ status: "approved", outcome: "approved" });
+    expect(normalized.finalReviewShares[5]).toMatchObject({ status: "revision_requested", outcome: "revision_requested" });
+    expect(retiredPublic.status).toBe(410);
+    expect(retiredPublic.body).not.toHaveProperty("outcome");
+    expect(JSON.stringify(retiredPublic.body)).not.toContain("approved");
   });
 });

@@ -1,4 +1,5 @@
 import cors from "cors";
+import { checkRateLimit } from "@vercel/firewall";
 import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import dotenv from "dotenv";
@@ -131,6 +132,8 @@ async function guardFinalReviewPublicRequest(req: express.Request, res: express.
   setFinalReviewPrivacyHeaders(res);
   try {
     assertFinalReviewCredentialFormat(finalReviewCredentialParam(req));
+    const sharedLimitError = await finalReviewSharedRateLimit(req);
+    if (sharedLimitError) return sendFinalReviewError(res, sharedLimitError);
     const limitError = finalReviewRateLimit(req);
     if (limitError) return sendFinalReviewError(res, limitError);
     const db = await readDb();
@@ -139,6 +142,43 @@ async function guardFinalReviewPublicRequest(req: express.Request, res: express.
   } catch (error) {
     return sendFinalReviewError(res, asFinalReviewError(error));
   }
+}
+
+async function finalReviewSharedRateLimit(req: express.Request) {
+  if (process.env.VERCEL !== "1") return undefined;
+  const sourceRateLimitId = process.env.FINAL_REVIEW_SOURCE_RATE_LIMIT_ID?.trim();
+  const credentialRateLimitId = process.env.FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID?.trim();
+  if (!sourceRateLimitId || !credentialRateLimitId || sourceRateLimitId === credentialRateLimitId) {
+    return new FinalReviewRequestError("终审限流服务未配置", 503);
+  }
+  const { sourceHash, credentialHash } = finalReviewRateLimitHashes(req);
+  try {
+    const headers = requestHeadersForFirewall(req);
+    for (const [rateLimitId, rateLimitKey] of [
+      [sourceRateLimitId, sourceHash],
+      [credentialRateLimitId, `${sourceHash}:${credentialHash}`]
+    ] as const) {
+      const result = await checkRateLimit(rateLimitId, { headers, rateLimitKey });
+      if (result.rateLimited) {
+        return new FinalReviewRequestError("终审请求过于频繁，请稍后重试", 429);
+      }
+      if (result.error) {
+        return new FinalReviewRequestError("终审限流服务暂时不可用", 503);
+      }
+    }
+    return undefined;
+  } catch {
+    return new FinalReviewRequestError("终审限流服务暂时不可用", 503);
+  }
+}
+
+function requestHeadersForFirewall(req: express.Request) {
+  const headers = new Headers();
+  for (const name of ["host", "x-vercel-forwarded-for", "x-real-ip"]) {
+    const value = req.header(name);
+    if (value) headers.set(name, value);
+  }
+  return headers;
 }
 
 function finalReviewRateLimit(req: express.Request) {
@@ -152,11 +192,7 @@ function finalReviewRateLimit(req: express.Request) {
     finalReviewIpRateLimits.clear();
     finalReviewRateLimitConfig = config;
   }
-  const credentialHash = crypto.createHash("sha256").update(finalReviewCredentialParam(req)).digest("hex");
-  const sourceIp = process.env.VERCEL === "1"
-    ? req.header("x-vercel-forwarded-for") || req.header("x-forwarded-for") || req.ip || req.socket.remoteAddress || "unknown"
-    : req.ip || req.socket.remoteAddress || "unknown";
-  const sourceHash = crypto.createHash("sha256").update(sourceIp).digest("hex");
+  const { sourceHash, credentialHash } = finalReviewRateLimitHashes(req);
   const currentTime = Date.now();
   if (!consumeFinalReviewRateBucket(finalReviewIpRateLimits, sourceHash, ipMax, windowMs, bucketCap, currentTime)) {
     return new FinalReviewRequestError("终审请求过于频繁，请稍后重试", 429);
@@ -172,6 +208,15 @@ function finalReviewRateLimit(req: express.Request) {
     return new FinalReviewRequestError("终审请求过于频繁，请稍后重试", 429);
   }
   return undefined;
+}
+
+function finalReviewRateLimitHashes(req: express.Request) {
+  const credentialHash = crypto.createHash("sha256").update(finalReviewCredentialParam(req)).digest("hex");
+  const sourceIp = process.env.VERCEL === "1"
+    ? req.header("x-vercel-forwarded-for") || req.ip || req.socket.remoteAddress || "unknown"
+    : req.ip || req.socket.remoteAddress || "unknown";
+  const sourceHash = crypto.createHash("sha256").update(sourceIp).digest("hex");
+  return { sourceHash, credentialHash };
 }
 
 function consumeFinalReviewRateBucket(
@@ -208,9 +253,37 @@ export function finalReviewRateLimitBucketCountsForTest() {
   return { credential: finalReviewRateLimits.size, ip: finalReviewIpRateLimits.size };
 }
 
+export function resetFinalReviewRateLimitsForTest() {
+  finalReviewRateLimits.clear();
+  finalReviewIpRateLimits.clear();
+  finalReviewRateLimitConfig = "";
+}
+
 function positiveIntegerSetting(value: string | undefined, fallback: number) {
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function resemblesFinalReviewPrefix(originalUrl: string) {
+  const rawPath = originalUrl.split("?", 1)[0];
+  try {
+    return decodeURIComponent(rawPath).toLowerCase().startsWith("/api/final-review");
+  } catch {
+    return rawPath.toLowerCase().startsWith("/api/final-review");
+  }
+}
+
+function finalReviewPublicJsonOnly(req: express.Request, res: express.Response, next: express.NextFunction) {
+  setFinalReviewPrivacyHeaders(res);
+  const contentType = req.header("content-type")?.trim() ?? "";
+  const contentEncoding = req.header("content-encoding")?.trim().toLowerCase();
+  if (
+    !/^application\/json(?:\s*;\s*charset\s*=\s*utf-8)?$/i.test(contentType) ||
+    (contentEncoding && contentEncoding !== "identity")
+  ) {
+    return res.status(415).json({ error: "终审请求内容类型不支持" });
+  }
+  return finalReviewPublicJson(req, res, next);
 }
 
 finalReviewPublicRouter.get("/:credential", guardFinalReviewPublicRequest, async (req, res) => {
@@ -223,15 +296,15 @@ finalReviewPublicRouter.get("/:credential", guardFinalReviewPublicRequest, async
   }
 });
 
-finalReviewPublicRouter.post("/:credential/claim", guardFinalReviewPublicRequest, finalReviewPublicJson, async (req, res) => {
+finalReviewPublicRouter.post("/:credential/claim", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
   return runFinalReviewMutation(res, (db) => claimFinalReviewShare(db, finalReviewCredentialParam(req), req.body));
 });
 
-finalReviewPublicRouter.post("/:credential/annotations", guardFinalReviewPublicRequest, finalReviewPublicJson, async (req, res) => {
+finalReviewPublicRouter.post("/:credential/annotations", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
   return runFinalReviewMutation(res, (db) => createFinalReviewAnnotation(db, finalReviewCredentialParam(req), req.body), 201);
 });
 
-finalReviewPublicRouter.patch("/:credential/annotations/:annotationId", guardFinalReviewPublicRequest, finalReviewPublicJson, async (req, res) => {
+finalReviewPublicRouter.patch("/:credential/annotations/:annotationId", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
   return runFinalReviewMutation(res, (db) => updateFinalReviewAnnotation(
     db,
     finalReviewCredentialParam(req),
@@ -240,19 +313,24 @@ finalReviewPublicRouter.patch("/:credential/annotations/:annotationId", guardFin
   ));
 });
 
-finalReviewPublicRouter.post("/:credential/submit-feedback", guardFinalReviewPublicRequest, finalReviewPublicJson, async (req, res) => {
+finalReviewPublicRouter.post("/:credential/submit-feedback", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
   return runFinalReviewMutation(res, (db) => submitFinalReviewFeedback(db, finalReviewCredentialParam(req), req.body));
 });
 
-finalReviewPublicRouter.post("/:credential/request-operations-supplement", guardFinalReviewPublicRequest, finalReviewPublicJson, async (req, res) => {
+finalReviewPublicRouter.post("/:credential/request-operations-supplement", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
   return runFinalReviewMutation(res, (db) => requestFinalReviewOperationsSupplement(db, finalReviewCredentialParam(req), req.body));
 });
 
-finalReviewPublicRouter.post("/:credential/approve", guardFinalReviewPublicRequest, finalReviewPublicJson, async (req, res) => {
+finalReviewPublicRouter.post("/:credential/approve", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
   return runFinalReviewMutation(res, (db) => approveFinalReview(db, finalReviewCredentialParam(req), req.body));
 });
 
 finalReviewPublicRouter.use(requireAccess);
+
+finalReviewPublicRouter.use((_req, res) => {
+  setFinalReviewPrivacyHeaders(res);
+  return res.status(404).json({ error: "终审接口不存在" });
+});
 
 finalReviewPublicRouter.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   const requestError = error as { status?: number; type?: string };
@@ -269,6 +347,13 @@ finalReviewPublicRouter.use((error: unknown, _req: express.Request, res: express
 });
 
 app.use("/api/final-review", finalReviewPublicRouter);
+app.use((req, res, next) => {
+  if (!resemblesFinalReviewPrefix(req.originalUrl)) return next();
+  setFinalReviewPrivacyHeaders(res);
+  void requireAccess(req, res, () => {
+    res.status(404).json({ error: "终审接口不存在" });
+  }).catch(next);
+});
 app.use(express.json({ limit: process.env.API_JSON_LIMIT ?? "240mb" }));
 app.use(requireAccess);
 
@@ -499,11 +584,11 @@ app.post("/api/reviews/:id/final-share/regenerate", async (req, res) => {
     assertOnlyKeys(req.body, ["submissionRound"], "终审分享参数不合法");
     const submissionRound = parseSubmissionRound(req.body?.submissionRound, "body");
     const currentActor = actor(req);
-    assertRole(currentActor.actorRole, ["设计师", "部门负责人", "运营", "管理员"], "重新生成终审分享");
+    assertRole(currentActor.actorRole, ["设计师"], "重新生成终审分享");
     const outcome = await mutateDb((db) => persistFinalReviewStateError(() => {
       const task = db.tasks.find((item) => item.id === req.params.id);
       if (!task) throw new FinalReviewRequestError("任务不存在", 404);
-      assertTaskViewPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName);
+      assertTaskPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName, "重新生成终审分享");
       const regenerated = regenerateFinalReviewShare(db, task.id, submissionRound);
       db.logs.unshift({
         id: uid("log"),
@@ -528,11 +613,14 @@ app.post("/api/reviews/:id/final-share/revoke", async (req, res) => {
     assertOnlyKeys(req.body, ["submissionRound", "reason"], "终审分享参数不合法");
     const submissionRound = parseSubmissionRound(req.body?.submissionRound, "body");
     const currentActor = actor(req);
-    assertRole(currentActor.actorRole, ["设计师", "部门负责人", "运营", "管理员"], "停用终审分享");
     const outcome = await mutateDb((db) => persistFinalReviewStateError(() => {
       const task = db.tasks.find((item) => item.id === req.params.id);
       if (!task) throw new FinalReviewRequestError("任务不存在", 404);
-      assertTaskViewPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName);
+      if (task.status === "operation_review") {
+        assertRole(currentActor.actorRole, ["运营"], "取消暂停的终审运营补充");
+      } else {
+        assertTaskPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName, "停用终审分享");
+      }
       const revoked = revokeFinalReviewShare(db, task.id, submissionRound, currentActor, req.body?.reason);
       const auditParts = [
         `${revoked.retiredShareCount} 条终审分享`,
@@ -563,11 +651,11 @@ app.post("/api/reviews/:id/final-share/renew", async (req, res) => {
     assertOnlyKeys(req.body, ["submissionRound", "reason"], "终审分享参数不合法");
     const submissionRound = parseSubmissionRound(req.body?.submissionRound, "body");
     const currentActor = actor(req);
-    assertRole(currentActor.actorRole, ["设计师", "部门负责人", "运营", "管理员"], "续期终审分享");
+    assertRole(currentActor.actorRole, ["设计师"], "续期终审分享");
     const outcome = await mutateDb((db) => persistFinalReviewStateError(() => {
       const task = db.tasks.find((item) => item.id === req.params.id);
       if (!task) throw new FinalReviewRequestError("任务不存在", 404);
-      assertTaskViewPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName);
+      assertTaskPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName, "续期终审分享");
       const renewed = renewFinalReviewShare(db, task.id, submissionRound, req.body?.reason);
       db.logs.unshift({
         id: uid("log"),
