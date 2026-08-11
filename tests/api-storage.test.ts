@@ -103,6 +103,52 @@ describe("API validation and health", () => {
     expect((await request(app).get("/api/reviews").set(authorization)).status).toBe(401);
   });
 
+  it("keeps session writes out of the review document", async () => {
+    process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "0";
+    fs.writeFileSync(process.env.REVIEWS_DB_PATH!, JSON.stringify(createEmptyDb(), null, 2));
+    await mutateDb((db) => {
+      db.logs.push({
+        id: "log_review_payload",
+        actorName: "Hale",
+        actorRole: "设计师",
+        action: "review payload must not be rewritten by login",
+        createdAt: "2026-08-05T00:00:00.000Z"
+      });
+    });
+    const reviewPath = process.env.REVIEWS_DB_PATH!;
+    const beforeLogin = fileSnapshot(reviewPath);
+
+    const access = await request(app)
+      .post("/api/access")
+      .send({ accessCode: "emke.de", role: "设计师", name: "Hale" });
+
+    expect(access.status).toBe(200);
+    expect(fileSnapshot(reviewPath)).toBe(beforeLogin);
+
+    const authorization = { Authorization: `Bearer ${access.body.session.token}` };
+    expect((await request(app).delete("/api/session").set(authorization)).status).toBe(200);
+    expect(fileSnapshot(reviewPath)).toBe(beforeLogin);
+  });
+
+  it("initializes session storage without reading the legacy review document", async () => {
+    process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "0";
+    const reviewPath = process.env.REVIEWS_DB_PATH!;
+    const legacyPayload = "legacy review payload must not be read during login";
+    fs.writeFileSync(reviewPath, legacyPayload);
+
+    try {
+      const access = await request(app)
+        .post("/api/access")
+        .send({ accessCode: "emke.de", role: "运营", name: "Ops" });
+
+      expect(access.status).toBe(200);
+      expect(access.body.session).toMatchObject({ role: "运营", name: "Ops" });
+      expect(fileSnapshot(reviewPath)).toBe(legacyPayload);
+    } finally {
+      fs.writeFileSync(reviewPath, JSON.stringify(createEmptyDb(), null, 2));
+    }
+  });
+
   it("issues an operations session with the standard access code", async () => {
     const response = await request(app)
       .post("/api/access")

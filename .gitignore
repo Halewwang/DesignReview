@@ -1,8 +1,11 @@
 node_modules
 dist
 data/reviews.json
+data/sessions.json
 data/ai-provider.json
 .env
+.env.local
+.env.*.local
 .vercel
 .DS_Store
 

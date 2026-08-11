@@ -2,7 +2,7 @@ import cors from "cors";
 import crypto from "node:crypto";
 import dotenv from "dotenv";
 import express from "express";
-import { getStorageMode, isDurableStorage, mutateDb, now, readDb, uid, type Database } from "./db.js";
+import { getStorageMode, isDurableStorage, mutateDb, mutateSessions, now, readDb, readSessions, uid, type Database } from "./db.js";
 import { getFrameImages, parseFigmaUrl, readFileStructure } from "./services/figma.js";
 import { loadBrandStandardAsync, parseMarkdownSections, saveUploadedBrandStandardAsync } from "./services/vis.js";
 import { getAiProviderConfig, getAiProviderConfigAsync, getDefaultAiModel, getDefaultAiModelAsync, runAiReview, saveAiProviderConfigAsync, toReviewIssue } from "./services/aiReview.js";
@@ -69,8 +69,8 @@ async function requireAccess(req: express.Request, res: express.Response, next: 
   if (req.path === "/api/access" || req.path === "/api/health") return next();
   const token = bearerToken(req);
   if (token) {
-    const db = await readDb();
-    const session = db.sessions.find((item) => item.tokenHash === hashSessionToken(token) && Date.parse(item.expiresAt) > Date.now());
+    const sessions = await readSessions();
+    const session = sessions.find((item) => item.tokenHash === hashSessionToken(token) && Date.parse(item.expiresAt) > Date.now());
     if (session) {
       requestActors.set(req, { actorName: session.name, actorRole: session.role, actorId: session.userId });
       return next();
@@ -104,9 +104,10 @@ app.post("/api/access", async (req, res) => {
   const expiresAt = new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString();
   const userId = name;
   try {
-    await mutateDb((db) => {
-      db.sessions = db.sessions.filter((item) => Date.parse(item.expiresAt) > Date.now());
-      db.sessions.push({
+    await mutateSessions((sessions) => {
+      const activeSessions = sessions.filter((item) => Date.parse(item.expiresAt) > Date.now());
+      sessions.splice(0, sessions.length, ...activeSessions);
+      sessions.push({
         id: uid("session"),
         tokenHash: hashSessionToken(token),
         role,
@@ -126,8 +127,9 @@ app.delete("/api/session", async (req, res) => {
   const token = bearerToken(req);
   if (token) {
     const tokenHash = hashSessionToken(token);
-    await mutateDb((db) => {
-      db.sessions = db.sessions.filter((item) => item.tokenHash !== tokenHash);
+    await mutateSessions((sessions) => {
+      const remainingSessions = sessions.filter((item) => item.tokenHash !== tokenHash);
+      sessions.splice(0, sessions.length, ...remainingSessions);
     });
   }
   res.json({ ok: true });

@@ -103,7 +103,7 @@ describe("AppShell account settings integration", () => {
   });
 
   it("keeps the real mobile account trigger 44 by 44 pixels and centers its avatar", async () => {
-    (window as Window & { happyDOM: { setInnerWidth: (width: number) => void } }).happyDOM.setInnerWidth(390);
+    (window as unknown as Window & { happyDOM: { setInnerWidth: (width: number) => void } }).happyDOM.setInnerWidth(390);
     const style = document.createElement("style");
     style.textContent = stylesSource;
     document.head.append(style);

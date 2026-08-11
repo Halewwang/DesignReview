@@ -37,7 +37,7 @@ describe("theme preference", () => {
       classList: {
         add: (value: string) => classes.add(value),
         remove: (...values: string[]) => values.forEach((value) => classes.delete(value))
-      },
+      } as unknown as DOMTokenList,
       setAttribute: vi.fn()
     };
 

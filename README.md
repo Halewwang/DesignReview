@@ -5,7 +5,7 @@
 ## Run
 
 ```bash
-npm install
+npm ci
 cp .env.example .env
 npm run dev
 ```
@@ -26,7 +26,8 @@ npm run dev
 - `AI_PROVIDER_BASE_URL`: 兼容 OpenAI Chat Completions 的 Provider Base URL。未配置时预设为 `https://api.derouter.ai/openai/v1`。
 - `AI_MODEL`: 默认视觉模型。未配置时预设为 `claude-sonnet-4-6`。
 - `BRAND_STANDARD_PATH`: EMKE VIS 标准源。未配置时优先读取管理员上传的 `data/brand-standard.md`，再读取项目根目录 `品牌设计规范.md`。
-- `DATABASE_URL` / `POSTGRES_URL`: Postgres 连接串，推荐使用 Supabase Transaction Pooler 或 Vercel Marketplace 数据库。配置后 API 使用 Postgres 持久化任务、结果、日志、运行时 AI 配置和线上上传的 VIS 标准源；未配置时本地 fallback 到 `data/reviews.json`。
+- `DATABASE_URL` / `POSTGRES_URL` / `POSTGRES_PRISMA_URL`: Postgres 连接串，读取优先级依次为 `DATABASE_URL`、`POSTGRES_URL`、`POSTGRES_PRISMA_URL`。只配置一个入口，避免旧值遮蔽正确连接。配置后 API 使用 Postgres 持久化任务、结果、日志、会话、运行时 AI 配置和线上上传的 VIS 标准源；未配置时本地 fallback 到 `data/reviews.json`。
+- `REVIEWS_SESSIONS_PATH`: 仅用于本地 JSON 模式覆盖会话文件路径；未配置时使用审核数据同目录下的 `sessions.json`。Vercel Production 仍必须使用 Postgres。
 
 未配置 AI Key 时，系统会返回开发占位审核结果，用于本地验证流程；接入真实审核必须配置视觉模型 API Key。未配置 Figma Token 时，Figma 读取会明确报错。
 
@@ -34,10 +35,11 @@ npm run dev
 
 项目包含 `vercel.json` 和 `api/index.ts`，同一个 Vercel 项目会部署 Vite 前端和 `/api/*` Serverless Function。
 
-1. 在 Supabase 创建项目，复制 Transaction Pooler 连接串，或使用任意 Vercel 可访问的 Postgres，把连接串配置到 Vercel 的 `DATABASE_URL`。
-2. 在 Vercel 环境变量中配置 `REVIEW_ACCESS_CODE`、`FIGMA_TOKEN`、`AI_PROVIDER_API_KEY`、`AI_PROVIDER_BASE_URL`、`AI_MODEL`、`MAX_UPLOAD_IMAGES_PER_TASK`、`MAX_FRAMES_PER_TASK`。
-3. 推送到 GitHub 后通过 Vercel Git 集成部署，或运行 `vercel deploy --prod`。
-4. 部署后访问 `/api/health`，确认 `storageMode` 为 `postgres` 且 Figma/AI 配置状态符合预期。
+1. 在 Supabase 创建项目，复制 **Transaction Pooler** 连接串。Shared Pooler 应使用 pooler 主机和 `6543` 端口；不要把默认依赖 IPv6 的 Direct 连接用于 Vercel Function。
+2. 在 Vercel 的 **Production** 环境只配置一个数据库入口，推荐使用 `DATABASE_URL`。环境变量新增或修改后必须重新部署，旧部署不会自动获得新值。
+3. 在 Vercel 环境变量中配置 `REVIEW_ACCESS_CODE`、`FIGMA_TOKEN`、`AI_PROVIDER_API_KEY`、`AI_PROVIDER_BASE_URL`、`AI_MODEL`、`MAX_UPLOAD_IMAGES_PER_TASK`、`MAX_FRAMES_PER_TASK`。
+4. 推送到 GitHub 后通过项目现有 GitHub Actions 部署；如果改用 Vercel Git 集成，应关闭其中一条 Production 自动部署路径，避免同一提交重复部署。
+5. 部署后访问 `/api/health`，确认 HTTP 状态为 `200`、`storageMode` 为 `postgres`、`durableStorage` 为 `true`，再实际登录一次确认会话写入正常。
 
 ## MVP Scope
 

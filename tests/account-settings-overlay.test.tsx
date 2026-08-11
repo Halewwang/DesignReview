@@ -125,9 +125,9 @@ afterEach(() => {
   document.body.replaceChildren();
   geometry = null;
   if (initialInnerWidth) Object.defineProperty(window, "innerWidth", initialInnerWidth);
-  else delete (window as Window & { innerWidth?: number }).innerWidth;
+  else Reflect.deleteProperty(window, "innerWidth");
   if (initialInnerHeight) Object.defineProperty(window, "innerHeight", initialInnerHeight);
-  else delete (window as Window & { innerHeight?: number }).innerHeight;
+  else Reflect.deleteProperty(window, "innerHeight");
 });
 
 async function renderHarness() {
@@ -181,7 +181,7 @@ describe("useAccountSettingsOverlay", () => {
     const { host, root } = await renderHarness();
     const trigger = host.querySelector("button")!;
     await act(async () => trigger.click());
-    const closeWithoutFocus = [...host.querySelectorAll('[role="dialog"] button')]
+    const closeWithoutFocus = [...host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
       .find((button) => button.textContent === "Close without restoring focus")!;
     closeWithoutFocus.focus();
 
@@ -225,7 +225,7 @@ describe("useAccountSettingsOverlay", () => {
   });
 
   it("switches positioning, trigger containment, and focus restoration to the visible trigger across the mobile breakpoint", async () => {
-    (window as Window & { happyDOM: { setInnerWidth: (width: number) => void } }).happyDOM.setInnerWidth(1000);
+    (window as unknown as { happyDOM: { setInnerWidth: (width: number) => void } }).happyDOM.setInnerWidth(1000);
     setViewport(1000, 800);
     installResponsiveTriggerStyles();
     const host = document.createElement("div");
@@ -239,7 +239,7 @@ describe("useAccountSettingsOverlay", () => {
     const panel = host.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(panel.style.getPropertyValue("--account-settings-left")).toBe("112px");
 
-    (window as Window & { happyDOM: { setInnerWidth: (width: number) => void } }).happyDOM.setInnerWidth(390);
+    (window as unknown as { happyDOM: { setInnerWidth: (width: number) => void } }).happyDOM.setInnerWidth(390);
     setViewport(390, 800);
     document.head.replaceChildren();
     installResponsiveTriggerStyles();

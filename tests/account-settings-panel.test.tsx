@@ -24,7 +24,7 @@ const labels = {
 };
 
 function installStyles(width: number) {
-  (window as Window & { happyDOM: { setInnerWidth: (width: number) => void } }).happyDOM.setInnerWidth(width);
+  (window as unknown as Window & { happyDOM: { setInnerWidth: (width: number) => void } }).happyDOM.setInnerWidth(width);
   const style = document.createElement("style");
   style.textContent = stylesSource;
   document.head.append(style);

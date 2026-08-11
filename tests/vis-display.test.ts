@@ -96,7 +96,7 @@ describe("VIS display", () => {
     expect(countVisOutlineNodes(filtered)).toBe(1);
 
     const match = findVisOutlineNode(filtered, filtered.chapters[0].children[0].key);
-    expect(match?.chapter.root?.section.title).toBe("1. Style Essence");
+    expect(match?.chapter?.root?.section.title).toBe("1. Style Essence");
     expect(match?.node.section.title).toBe("Evidence");
   });
 

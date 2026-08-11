@@ -18,9 +18,11 @@ export type Database = {
 };
 
 const storeKey = "reviews";
+const sessionStoreKey = "sessions";
 let schemaReadyForUrl: string | undefined;
 let cachedSql: { url: string; sql: Sql } | undefined;
 let mutationQueue: Promise<unknown> = Promise.resolve();
+let sessionMutationQueue: Promise<unknown> = Promise.resolve();
 const postgresTimeoutMs = 8000;
 
 export const createEmptyDb = (): Database => ({
@@ -71,6 +73,11 @@ function dbPath() {
   return bundledDbPath();
 }
 
+function sessionsPath() {
+  if (process.env.REVIEWS_SESSIONS_PATH) return process.env.REVIEWS_SESSIONS_PATH;
+  return path.join(path.dirname(dbPath()), "sessions.json");
+}
+
 function bundledDbPath() {
   return path.join(dataDir(), "reviews.json");
 }
@@ -116,6 +123,32 @@ export async function readDb(): Promise<Database> {
 
 export async function writeDb(db: Database) {
   await writeStoreValue(storeKey, normalizeDb(db));
+}
+
+export async function readSessions(): Promise<ReviewSession[]> {
+  const url = databaseUrl();
+  if (url) {
+    await ensurePostgresSchema(url);
+    const sql = getPostgresClient(url);
+    const rows = await withPostgresTimeout(sql`
+      select value from emke_design_review_store where key = ${sessionStoreKey} limit 1
+    `);
+    if (rows[0]?.value !== undefined) return normalizeSessions(rows[0].value);
+
+    const legacyRows = await withPostgresTimeout(sql`
+      select value -> 'sessions' as sessions
+      from emke_design_review_store
+      where key = ${storeKey}
+      limit 1
+    `);
+    return normalizeSessions(legacyRows[0]?.sessions);
+  }
+
+  const targetPath = sessionsPath();
+  if (fs.existsSync(targetPath)) {
+    return normalizeSessions(JSON.parse(fs.readFileSync(targetPath, "utf8")));
+  }
+  return (await readDb()).sessions;
 }
 
 export async function readStoreValue<T>(key: string): Promise<T | undefined> {
@@ -203,6 +236,50 @@ export async function mutateDb<T>(mutator: (db: Database) => T | Promise<T>): Pr
   return result;
 }
 
+export async function mutateSessions<T>(mutator: (sessions: ReviewSession[]) => T | Promise<T>): Promise<T> {
+  assertDurableMutationStorage();
+  const url = databaseUrl();
+  if (url) {
+    await ensurePostgresSchema(url);
+    const sql = getPostgresClient(url);
+    const transactionResult = await withPostgresTimeout(sql.begin(async (transactionSql) => {
+      await transactionSql`select pg_advisory_xact_lock(hashtext(${sessionStoreKey}))`;
+      const rows = await transactionSql`
+        select value from emke_design_review_store where key = ${sessionStoreKey} limit 1 for update
+      `;
+      let sessions: ReviewSession[];
+      if (rows[0]?.value !== undefined) {
+        sessions = normalizeSessions(rows[0].value);
+      } else {
+        sessions = [];
+      }
+      const result = await mutator(sessions);
+      await transactionSql`
+        insert into emke_design_review_store (key, value, updated_at)
+        values (${sessionStoreKey}, ${transactionSql.json(sessions as postgres.JSONValue)}, now())
+        on conflict (key) do update set value = excluded.value, updated_at = now()
+      `;
+      return result;
+    }));
+    return transactionResult as T;
+  }
+
+  const runMutation = async () => {
+    const targetPath = sessionsPath();
+    const sessions = fs.existsSync(targetPath)
+      ? normalizeSessions(JSON.parse(fs.readFileSync(targetPath, "utf8")))
+      : [];
+    const result = await mutator(sessions);
+    const targetDir = path.dirname(targetPath);
+    if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+    fs.writeFileSync(targetPath, JSON.stringify(normalizeSessions(sessions), null, 2));
+    return result;
+  };
+  const result = sessionMutationQueue.then(runMutation, runMutation);
+  sessionMutationQueue = result.catch(() => undefined);
+  return result;
+}
+
 function assertDurableMutationStorage() {
   if (!isDurableStorage()) {
     throw new Error("生产环境未配置持久数据库，已拒绝写入以避免审核任务丢失");
@@ -224,4 +301,8 @@ function normalizeDb(input: unknown): Database {
     sessions: Array.isArray(db.sessions) ? db.sessions : [],
     jobs: Array.isArray(db.jobs) ? db.jobs : []
   };
+}
+
+function normalizeSessions(input: unknown): ReviewSession[] {
+  return Array.isArray(input) ? input as ReviewSession[] : [];
 }
