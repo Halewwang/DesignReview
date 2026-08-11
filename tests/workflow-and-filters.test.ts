@@ -2,12 +2,13 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getAiDecisionStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "../server/services/workflow";
 import { aiImageDetail, normalizeAiReview, reviewRubric, runAiReview, toReviewIssue } from "../server/services/aiReview";
-import { dashboardLanes, defaultTaskFilters, filterIssues, filterTasks } from "../src/shared/filters";
+import { defaultTaskFilters, filterIssues, filterTasks } from "../src/shared/filters";
 import { dashboardCommandCenter, locateReviewIssue, mobileBackTarget, normalizeStoredReviewNavigation, resolveIssueFrameId, reviewTimeline, selectReviewRoundData, sortIssuesByPriority } from "../src/shared/reviewFlow";
 import { clearUploadDraftState, validateFigmaReviewUrl } from "../src/shared/newTaskForm";
 import { partitionImageFiles, validateImageFiles } from "../src/shared/uploads";
 
 const mainSource = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
+const filtersSource = readFileSync(new URL("../src/shared/filters.ts", import.meta.url), "utf8");
 const stylesSource = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
 
 const baseTask = {
@@ -430,6 +431,10 @@ describe("AI schema validation", () => {
 });
 
 describe("front-end filters", () => {
+  it("keeps role queues in one shared command-center policy", () => {
+    expect(filtersSource).not.toContain("dashboardLanes");
+  });
+
   it("defaults designers to their own tasks while privileged readers see the whole queue", () => {
     expect(defaultTaskFilters("设计师")).toMatchObject({ onlyMine: true });
     expect(defaultTaskFilters("运营")).toMatchObject({ onlyMine: false });
@@ -453,28 +458,6 @@ describe("front-end filters", () => {
     });
 
     expect(result.map((task) => task.id)).toEqual(["task_1"]);
-  });
-
-  it("groups dashboard lanes by the user's next action in the AI-only workflow", () => {
-    const tasks = [
-      { ...baseTask, id: "task_frame", status: "frame_selection", submitterId: "EMKE-Hale" },
-      { ...baseTask, id: "task_failed", status: "ai_review_failed", submitterId: "Other", submitterName: "Other" },
-      { ...baseTask, id: "task_mine_revision", status: "needs_revision", submitterId: "EMKE-Hale" },
-      { ...baseTask, id: "task_other_revision", status: "needs_revision", submitterId: "Other", submitterName: "Other" },
-      { ...baseTask, id: "task_reviewing", status: "ai_reviewing", submitterId: "Other", submitterName: "Other" },
-      { ...baseTask, id: "task_approved", status: "approved", submitterId: "Other", submitterName: "Other" },
-      { ...baseTask, id: "task_archived", status: "archived", submitterId: "Other", submitterName: "Other" },
-      { ...baseTask, id: "task_withdrawn", status: "withdrawn", submitterId: "Other", submitterName: "Other" },
-      { ...baseTask, id: "task_voided", status: "voided", submitterId: "Other", submitterName: "Other" }
-    ] as any[];
-
-    const lanes = dashboardLanes(tasks, { currentUserId: "EMKE-Hale", currentUserName: "Hale" });
-
-    expect(lanes.find((lane) => lane.key === "action_required")?.tasks.map((task) => task.id)).toEqual(["task_frame", "task_failed", "task_mine_revision"]);
-    expect(lanes.find((lane) => lane.key === "needs_revision")?.tasks.map((task) => task.id)).toEqual(["task_other_revision"]);
-    expect(lanes.find((lane) => lane.key === "reviewing")?.tasks.map((task) => task.id)).toEqual(["task_reviewing"]);
-    expect(lanes.find((lane) => lane.key === "approved")?.tasks.map((task) => task.id)).toEqual(["task_approved"]);
-    expect(lanes.find((lane) => lane.key === "closed")?.tasks.map((task) => task.id)).toEqual(["task_archived", "task_withdrawn", "task_voided"]);
   });
 
   it("prioritizes the dashboard command center around next actions and live review state", () => {
@@ -697,6 +680,16 @@ describe("front-end filters", () => {
 });
 
 describe("operations UI contracts", () => {
+  it("labels the full staged pipeline as live review and describes each role's primary queue", () => {
+    expect(mainSource).not.toContain('"Live AI review"');
+    expect(mainSource).toContain('"Live review": "进行中审核"');
+    expect(mainSource).toContain('"Designer maintenance queue": "设计维护：选择 Frame、重试、撤回、作废或重新提交本人任务。"');
+    expect(mainSource).toContain('"Department review queue": "部门待审：处理部门审核阶段的任务。"');
+    expect(mainSource).toContain('"Operations review queue": "运营待审：处理运营审核阶段的任务。"');
+    expect(mainSource).toContain('"No administrator business tasks": "管理员无业务待办；可查看全部任务并管理系统设置。"');
+    expect(mainSource).toContain("description={t(primaryQueueDescription[session.role])}");
+  });
+
   it("offers all four roles in workflow order at login", () => {
     expect(mainSource).toMatch(/<option value="设计师">[\s\S]*<option value="部门负责人">[\s\S]*<option value="运营">[\s\S]*<option value="管理员">/);
   });

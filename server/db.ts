@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import postgres from "postgres";
 import type { Sql } from "postgres";
+import { isClientRole } from "../src/shared/reviewContracts.js";
 import { AuditLog, DirectorDecision, OperationReview, ReviewFrame, ReviewIssue, ReviewJob, ReviewResult, ReviewSession, ReviewTask } from "./types.js";
 
 export type Database = {
@@ -148,7 +149,7 @@ export async function readSessions(): Promise<ReviewSession[]> {
   if (fs.existsSync(targetPath)) {
     return normalizeSessions(JSON.parse(fs.readFileSync(targetPath, "utf8")));
   }
-  return (await readDb()).sessions;
+  return normalizeSessions((await readDb()).sessions);
 }
 
 export async function readStoreValue<T>(key: string): Promise<T | undefined> {
@@ -256,7 +257,7 @@ export async function mutateSessions<T>(mutator: (sessions: ReviewSession[]) => 
       const result = await mutator(sessions);
       await transactionSql`
         insert into emke_design_review_store (key, value, updated_at)
-        values (${sessionStoreKey}, ${transactionSql.json(sessions as postgres.JSONValue)}, now())
+        values (${sessionStoreKey}, ${transactionSql.json(normalizeSessions(sessions) as postgres.JSONValue)}, now())
         on conflict (key) do update set value = excluded.value, updated_at = now()
       `;
       return result;
@@ -298,11 +299,20 @@ function normalizeDb(input: unknown): Database {
     operationReviews: Array.isArray(db.operationReviews) ? db.operationReviews : [],
     directorDecisions: Array.isArray(db.directorDecisions) ? db.directorDecisions : [],
     logs: Array.isArray(db.logs) ? db.logs : [],
-    sessions: Array.isArray(db.sessions) ? db.sessions : [],
+    sessions: normalizeSessions(db.sessions),
     jobs: Array.isArray(db.jobs) ? db.jobs : []
   };
 }
 
 function normalizeSessions(input: unknown): ReviewSession[] {
-  return Array.isArray(input) ? input as ReviewSession[] : [];
+  if (!Array.isArray(input)) return [];
+  return input.filter((value): value is ReviewSession => {
+    if (!value || typeof value !== "object") return false;
+    const session = value as Partial<Record<keyof ReviewSession, unknown>>;
+    if (!isClientRole(session.role)) return false;
+    if (![session.id, session.tokenHash, session.name, session.userId, session.createdAt, session.expiresAt]
+      .every((field) => typeof field === "string" && field.trim())) return false;
+    return Number.isFinite(Date.parse(session.createdAt as string))
+      && Number.isFinite(Date.parse(session.expiresAt as string));
+  });
 }

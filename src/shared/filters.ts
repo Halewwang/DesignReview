@@ -25,13 +25,6 @@ export type TaskFilters = {
   currentUserName?: string;
 };
 
-export type DashboardLaneKey = "action_required" | "reviewing" | "needs_revision" | "approved" | "closed";
-
-export type DashboardLane<T extends TaskLike> = {
-  key: DashboardLaneKey;
-  tasks: T[];
-};
-
 export type IssueFilters = {
   frameName?: string;
   type?: string;
@@ -87,27 +80,6 @@ export function filterIssues<T extends IssueLike>(issues: T[], filters: IssueFil
     if (filters.mustFixOnly && !issue.mustFix) return false;
     return true;
   });
-}
-
-export function dashboardLanes<T extends TaskLike>(tasks: T[], currentUser: Pick<TaskFilters, "currentUserId" | "currentUserName">): DashboardLane<T>[] {
-  const isCurrentUserTask = (task: T) => {
-    const taskUserId = normalize(task.submitterId);
-    const taskUserName = normalize(task.submitterName);
-    return Boolean(
-      (currentUser.currentUserId && taskUserId === normalize(currentUser.currentUserId)) ||
-      (currentUser.currentUserName && taskUserName === normalize(currentUser.currentUserName))
-    );
-  };
-  const actionStatuses = new Set(["draft", "frame_selection", "figma_read_failed", "ai_review_failed"]);
-  const actionRequired = tasks.filter((task) => actionStatuses.has(task.status ?? "") || (task.status === "needs_revision" && isCurrentUserTask(task)));
-
-  return [
-    { key: "action_required", tasks: actionRequired },
-    { key: "reviewing", tasks: tasks.filter((task) => ["figma_reading", "ai_reviewing", "resubmitted"].includes(task.status ?? "")) },
-    { key: "needs_revision", tasks: tasks.filter((task) => task.status === "needs_revision" && !isCurrentUserTask(task)) },
-    { key: "approved", tasks: tasks.filter((task) => task.status === "approved") },
-    { key: "closed", tasks: tasks.filter((task) => ["archived", "withdrawn", "voided"].includes(task.status ?? "")) }
-  ];
 }
 
 function normalize(value?: string) {

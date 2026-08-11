@@ -147,6 +147,12 @@ const reviewFlowStateLabels: Record<ReviewTimelineStageState, string> = {
   idle: "Pending",
   blocked: "Blocked"
 };
+const primaryQueueDescription: Record<Role, string> = {
+  设计师: "Designer maintenance queue",
+  部门负责人: "Department review queue",
+  运营: "Operations review queue",
+  管理员: "No administrator business tasks"
+};
 
 const uiCopy: Record<Language, Record<string, string>> = {
   zh: {
@@ -195,14 +201,17 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Review Queue": "Review Queue",
     "Command center": "审核指挥台",
     "Decision required": "待决策",
-    "Live AI review": "AI 审核中",
+    "Live review": "进行中审核",
     "Revision risk": "返修风险",
     "Primary workflow": "主流程",
     "Next action": "下一步",
     "Watching": "观察中",
     "Reference": "参考",
     "Priority work": "优先处理",
-    "Tasks that need Frame selection, retry, withdrawal, deletion, or resubmission.": "需要选择 Frame、重试、撤回、删除或重新提交的任务。",
+    "Designer maintenance queue": "设计维护：选择 Frame、重试、撤回、作废或重新提交本人任务。",
+    "Department review queue": "部门待审：处理部门审核阶段的任务。",
+    "Operations review queue": "运营待审：处理运营审核阶段的任务。",
+    "No administrator business tasks": "管理员无业务待办；可查看全部任务并管理系统设置。",
     "Pipeline": "流程状态",
     "Reviews currently reading Figma, running AI, or comparing resubmissions.": "正在读取 Figma、运行 AI 或比对重新提交的审核。",
     "Outcome watch": "结果观察",
@@ -734,7 +743,7 @@ function Dashboard({ session, onNew, onOpen }: { session: Session; onNew: () => 
           <TaskLanePanel
             className="priority-panel"
             title={t("Priority work")}
-            description={t("Tasks that need Frame selection, retry, withdrawal, deletion, or resubmission.")}
+            description={t(primaryQueueDescription[session.role])}
             tasks={commandCenter.primaryAction}
             emptyText={error ? t("Unable to load tasks. Existing results are retained; retry to refresh.") : loading ? t("Loading tasks...") : t("Empty")}
             onOpen={onOpen}
@@ -772,7 +781,7 @@ function StatusSummary({ commandCenter }: { commandCenter: ReturnType<typeof das
   const { t } = useI18n();
   const items = [
     { label: t("Decision required"), value: commandCenter.metrics.primaryAction, tone: "action" },
-    { label: t("Live AI review"), value: commandCenter.metrics.liveReview, tone: "live" },
+    { label: t("Live review"), value: commandCenter.metrics.liveReview, tone: "live" },
     { label: t("Revision risk"), value: commandCenter.metrics.revisionRisk, tone: "revision" },
     { label: t("Average AI score"), value: commandCenter.metrics.averageScore, tone: "score", suffix: "/100" }
   ];

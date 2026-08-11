@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { app, drainAiReviewJobsForTest } from "../server/index";
-import { createEmptyDb, getStorageMode, isDurableStorage, mutateDb, readDb } from "../server/db";
+import { createEmptyDb, getStorageMode, isDurableStorage, mutateDb, readDb, readSessions } from "../server/db";
 
 const designerHeaders = {
   "x-access-code": "emke.de",
@@ -170,6 +170,70 @@ describe("API validation and health", () => {
     expect(department.status).toBe(200);
     expect(department.body.session).toMatchObject({ role: "部门负责人", name: "Department Lead", userId: "Department Lead" });
     expect(unknown.status).toBe(401);
+  });
+
+  it.each(["设计总监", "未知角色"])("rejects a persisted bearer session with the unsupported %s role", async (role) => {
+    process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "0";
+    const token = await issueSession("设计师", "Legacy User");
+    const sessionsPath = path.join(path.dirname(process.env.REVIEWS_DB_PATH!), "sessions.json");
+    const sessions = JSON.parse(fs.readFileSync(sessionsPath, "utf8"));
+    sessions[0].role = role;
+    fs.writeFileSync(sessionsPath, JSON.stringify(sessions, null, 2));
+
+    const response = await request(app)
+      .get("/api/reviews")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(response.status).toBe(401);
+  });
+
+  it("filters malformed legacy sessions while preserving a valid legacy session", async () => {
+    const validSession = {
+      id: "session-valid",
+      tokenHash: "valid-token-hash",
+      role: "部门负责人" as const,
+      name: "Department Lead",
+      userId: "department-lead",
+      createdAt: "2026-08-11T00:00:00.000Z",
+      expiresAt: "2026-08-12T00:00:00.000Z"
+    };
+    await mutateDb((db) => {
+      db.sessions.push(
+        validSession,
+        { ...validSession, id: "session-retired", role: "设计总监" } as any,
+        { ...validSession, id: "session-unknown", role: "未知角色" } as any,
+        { ...validSession, id: "session-missing-token", tokenHash: "" }
+      );
+    });
+
+    expect(await readSessions()).toEqual([validSession]);
+  });
+
+  it("requires the role-specific administrator code for legacy header access", async () => {
+    process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "1";
+    process.env.REVIEW_ADMIN_ACCESS_CODE = "admin-secret";
+    const ordinaryCodeAdminHeaders = { ...adminHeaders, "x-access-code": "emke.de" };
+    const dedicatedCodeAdminHeaders = { ...adminHeaders, "x-access-code": "admin-secret" };
+
+    const rejectedRead = await request(app).get("/api/settings").set(ordinaryCodeAdminHeaders);
+    const rejectedWrite = await request(app)
+      .post("/api/settings/ai-config")
+      .set(ordinaryCodeAdminHeaders)
+      .send({ providerName: "Denied", baseURL: "https://example.com/v1", model: "denied", apiKey: "denied" });
+    const acceptedRead = await request(app).get("/api/settings").set(dedicatedCodeAdminHeaders);
+
+    expect(rejectedRead.status).toBe(401);
+    expect(rejectedWrite.status).toBe(401);
+    expect(acceptedRead.status).toBe(200);
+  });
+
+  it.each(["设计总监", "未知角色"])("rejects legacy header access with the unsupported %s role", async (role) => {
+    process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "1";
+    const response = await request(app)
+      .get("/api/reviews")
+      .set({ ...designerHeaders, "x-actor-role": encodeURIComponent(role) });
+
+    expect(response.status).toBe(401);
   });
 
   it("limits task reads by the authenticated session role and identity", async () => {

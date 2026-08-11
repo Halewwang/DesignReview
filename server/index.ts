@@ -25,10 +25,16 @@ app.use(express.json({ limit: process.env.API_JSON_LIMIT ?? "240mb" }));
 function actor(req: express.Request): RequestActor {
   const sessionActor = requestActors.get(req);
   if (sessionActor) return sessionActor;
+  throw new Error("请求身份尚未通过验证");
+}
+
+function legacyHeaderActor(req: express.Request): RequestActor | undefined {
+  const actorRole = decodeHeaderValue(req.header("x-actor-role"));
+  if (!isClientRole(actorRole)) return undefined;
   const actorName = decodeHeaderValue(req.header("x-actor-name"), "未命名");
   return {
     actorName,
-    actorRole: decodeHeaderValue(req.header("x-actor-role"), "设计师") as Role,
+    actorRole,
     actorId: decodeHeaderValue(req.header("x-actor-id"), actorName)
   };
 }
@@ -65,12 +71,20 @@ async function requireAccess(req: express.Request, res: express.Response, next: 
   if (token) {
     const sessions = await readSessions();
     const session = sessions.find((item) => item.tokenHash === hashSessionToken(token) && Date.parse(item.expiresAt) > Date.now());
-    if (session) {
+    if (session && isClientRole(session.role)) {
       requestActors.set(req, { actorName: session.name, actorRole: session.role, actorId: session.userId });
       return next();
     }
   }
-  if (legacyHeaderAuthAllowed() && req.header("x-access-code") === accessCode) return next();
+  if (legacyHeaderAuthAllowed()) {
+    const requestActor = legacyHeaderActor(req);
+    const roleAccessCode = requestActor ? expectedAccessCode(requestActor.actorRole) : undefined;
+    const providedAccessCode = decodeHeaderValue(req.header("x-access-code"));
+    if (requestActor && roleAccessCode && providedAccessCode === roleAccessCode) {
+      requestActors.set(req, requestActor);
+      return next();
+    }
+  }
   return res.status(401).json({ error: "会话已失效，请重新登录" });
 }
 
