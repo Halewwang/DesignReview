@@ -4,7 +4,7 @@ import path from "node:path";
 import postgres from "postgres";
 import type { Sql } from "postgres";
 import { isClientRole } from "../src/shared/reviewContracts.js";
-import { AuditLog, DirectorDecision, OperationReview, ReviewFrame, ReviewIssue, ReviewJob, ReviewResult, ReviewSession, ReviewSubmission, ReviewTask } from "./types.js";
+import { AuditLog, DirectorDecision, IssueModeration, OperationReview, ReviewFrame, ReviewIssue, ReviewJob, ReviewResult, ReviewSession, ReviewSubmission, ReviewTask } from "./types.js";
 
 export type Database = {
   tasks: ReviewTask[];
@@ -12,6 +12,7 @@ export type Database = {
   frames: ReviewFrame[];
   results: ReviewResult[];
   issues: ReviewIssue[];
+  issueModerations: IssueModeration[];
   operationReviews: OperationReview[];
   directorDecisions: DirectorDecision[];
   logs: AuditLog[];
@@ -33,6 +34,7 @@ export const createEmptyDb = (): Database => ({
   frames: [],
   results: [],
   issues: [],
+  issueModerations: [],
   operationReviews: [],
   directorDecisions: [],
   logs: [],
@@ -308,6 +310,7 @@ function normalizeDb(input: unknown): Database {
     frames,
     results,
     issues: Array.isArray(db.issues) ? db.issues : [],
+    issueModerations: Array.isArray(db.issueModerations) ? db.issueModerations : [],
     operationReviews: Array.isArray(db.operationReviews) ? db.operationReviews : [],
     directorDecisions: Array.isArray(db.directorDecisions) ? db.directorDecisions : [],
     logs: Array.isArray(db.logs) ? db.logs : [],

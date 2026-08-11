@@ -6,10 +6,11 @@ import { ensureReviewSubmission, getStorageMode, isDurableStorage, mutateDb, mut
 import { getFrameImages, parseFigmaUrl, readFileStructure } from "./services/figma.js";
 import { loadBrandStandardAsync, parseMarkdownSections, saveUploadedBrandStandardAsync } from "./services/vis.js";
 import { getAiProviderConfig, getAiProviderConfigAsync, getDefaultAiModel, getDefaultAiModelAsync, runAiReview, saveAiProviderConfigAsync, toReviewIssue } from "./services/aiReview.js";
-import { ContentType, ReviewFrame, ReviewIssue, ReviewJob, ReviewTask, Role } from "./types.js";
+import { ContentType, IssueModeration, ReviewFrame, ReviewIssue, ReviewJob, ReviewTask, Role } from "./types.js";
 import { decodeHeaderValue } from "../src/shared/headerEncoding.js";
 import { isClientRole } from "../src/shared/reviewContracts.js";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
+import { parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
 
 dotenv.config();
 
@@ -227,11 +228,16 @@ app.get("/api/reviews", async (req, res) => {
   const identity = requestActor.actorId ?? requestActor.actorName;
   const tasks = db.tasks
     .filter((task) => canViewTask(requestActor.actorRole, task, identity))
-    .map((task) => ({
-      ...normalizeAiOnlyTask(task),
-      frameCount: db.frames.filter((frame) => frame.taskId === task.id && frame.submissionRound === task.submissionRound).length,
-      issueCount: db.issues.filter((issue) => issue.taskId === task.id && (issue.submissionRound ?? 1) === task.submissionRound).length
-    }));
+    .map((task) => {
+      const activeIssues = effectiveIssuesForTask(db, task)
+        .filter((issue) => issue.submissionRound === task.submissionRound && !issue.excluded);
+      return {
+        ...normalizeAiOnlyTask(task),
+        frameCount: db.frames.filter((frame) => frame.taskId === task.id && frame.submissionRound === task.submissionRound).length,
+        issueCount: activeIssues.length,
+        mustFixCount: activeIssues.filter((issue) => issue.mustFix).length
+      };
+    });
   res.json(tasks);
 });
 
@@ -258,7 +264,8 @@ app.get("/api/reviews/:id", async (req, res) => {
   const db = await reconcileStaleAiReviews();
   const task = db.tasks.find((item) => item.id === req.params.id);
   if (!task) return res.status(404).json({ error: "任务不存在" });
-  const taskIssues = db.issues.filter((issue) => issue.taskId === task.id).map((issue) => {
+  const baseIssues = baseIssuesForTask(db, task);
+  const effectiveIssues = effectiveIssuesForTask(db, task).map((issue) => {
     const issueWithRound = { ...issue, submissionRound: issue.submissionRound ?? task.submissionRound ?? 1 };
     if (issue.relatedStandardSection === "Design Principles" && issue.locationDescription?.includes("主视觉右侧卖点区域")) {
       return normalizeAnnotationForResponse({
@@ -279,18 +286,125 @@ app.get("/api/reviews/:id", async (req, res) => {
   });
   const rounds = reviewRounds(db, task);
   const detailRound = requestedRound ?? task.submissionRound;
+  const activeRoundIssues = effectiveIssues.filter((issue) => issue.submissionRound === detailRound && !issue.excluded);
   res.json({
     task: normalizeAiOnlyTask(task),
     submissions: db.submissions.filter((submission) => submission.taskId === task.id).sort((a, b) => a.submissionRound - b.submissionRound),
     frames: db.frames.filter((frame) => frame.taskId === task.id && frame.submissionRound === detailRound).sort((a, b) => a.sortOrder - b.sortOrder),
     results: db.results.filter((result) => result.taskId === task.id),
-    issues: taskIssues,
+    baseIssues,
+    effectiveIssues,
+    issues: effectiveIssues.filter((issue) => !issue.excluded),
+    issueModerations: taskIssueModerations(db, task.id),
+    issueCount: activeRoundIssues.length,
+    mustFixCount: activeRoundIssues.filter((issue) => issue.mustFix).length,
     operationReviews: db.operationReviews.filter((review) => review.taskId === task.id).map((review) => ({ ...review, submissionRound: review.submissionRound ?? task.submissionRound ?? 1 })),
     directorDecisions: db.directorDecisions.filter((decision) => decision.taskId === task.id).map((decision) => ({ ...decision, submissionRound: decision.submissionRound ?? task.submissionRound ?? 1 })),
     rounds,
     logs: db.logs.filter((item) => item.taskId === task.id),
     job: latestReviewJob(db.jobs.filter((job) => job.taskId === task.id && job.submissionRound === task.submissionRound))
   });
+});
+
+app.post("/api/reviews/:id/department-issues", async (req, res) => {
+  try {
+    const requestActor = actor(req);
+    assertRole(requestActor.actorRole, ["部门负责人"], "新增部门审核问题");
+    const input = parseDepartmentIssueInput(req.body);
+    const issue = await mutateDb((db) => {
+      const task = departmentReviewTask(db, req.params.id, input.submissionRound);
+      const frame = input.frameId
+        ? db.frames.find((item) => item.id === input.frameId && item.taskId === task.id && item.submissionRound === task.submissionRound)
+        : undefined;
+      if (input.frameId && !frame) throw new ReviewIssueRequestError("当前版本 Frame 不存在", 400);
+      const createdAt = now();
+      const createdIssue: ReviewIssue = {
+        id: uid("issue"),
+        taskId: task.id,
+        frameId: frame?.id,
+        reviewResultId: currentResultId(db, task),
+        submissionRound: task.submissionRound,
+        title: input.title,
+        type: input.type,
+        severity: input.severity,
+        frameName: frame?.frameName,
+        description: input.description,
+        suggestion: input.suggestion,
+        relatedStandardSource: "部门审核",
+        relatedStandardSection: "",
+        mustFix: input.mustFix,
+        resolutionStatus: "新增问题",
+        annotationSuggestion: input.annotationSuggestion ? {
+          ...input.annotationSuggestion,
+          issueId: undefined,
+          frameId: frame?.id,
+          source: "manual"
+        } : undefined,
+        origin: "department",
+        authorName: requestActor.actorName,
+        authorRole: "部门负责人",
+        createdAt
+      };
+      if (createdIssue.annotationSuggestion) createdIssue.annotationSuggestion.issueId = createdIssue.id;
+      db.issues.push(createdIssue);
+      db.logs.unshift({
+        id: uid("log"),
+        taskId: task.id,
+        ...requestActor,
+        action: `新增部门审核问题：${input.reason}`,
+        createdAt
+      });
+      return createdIssue;
+    });
+    res.status(201).json({ issue });
+  } catch (error) {
+    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+  }
+});
+
+app.post("/api/reviews/:id/issues/:issueId/moderations", async (req, res) => {
+  try {
+    const requestActor = actor(req);
+    assertRole(requestActor.actorRole, ["部门负责人"], "调整部门审核问题");
+    const input = parseIssueModerationInput(req.body);
+    const created = await mutateDb((db) => {
+      const task = departmentReviewTask(db, req.params.id, input.submissionRound);
+      const baseIssue = db.issues.find((issue) => (
+        issue.id === req.params.issueId && issue.taskId === task.id && issue.submissionRound === task.submissionRound
+      ));
+      if (!baseIssue) throw new ReviewIssueRequestError("当前版本问题不存在", 404);
+      const existingModerations = taskIssueModerations(db, task.id);
+      const effectiveBefore = resolveEffectiveIssues([baseIssue], existingModerations)[0];
+      const changes = input.changes ? withIssueAnnotationIdentity(input.changes, baseIssue) : undefined;
+      const changedFields = changes ? Object.keys(changes) : [];
+      const moderation: IssueModeration = {
+        id: uid("issue-moderation"),
+        taskId: task.id,
+        issueId: baseIssue.id,
+        submissionRound: task.submissionRound,
+        action: input.action,
+        reason: input.reason,
+        before: changes ? snapshotApprovedFields(effectiveBefore, changedFields) : {},
+        after: changes ? structuredClone(changes) : {},
+        actorName: requestActor.actorName,
+        actorRole: "部门负责人",
+        createdAt: now()
+      };
+      db.issueModerations.push(moderation);
+      db.logs.unshift({
+        id: uid("log"),
+        taskId: task.id,
+        ...requestActor,
+        action: `部门问题调整 ${input.action}：${input.reason}`,
+        createdAt: moderation.createdAt
+      });
+      const effectiveIssue = resolveEffectiveIssues([baseIssue], [...existingModerations, moderation])[0];
+      return { moderation, effectiveIssue };
+    });
+    res.status(201).json(created);
+  } catch (error) {
+    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+  }
 });
 
 app.post("/api/reviews", async (req, res) => {
@@ -797,7 +911,7 @@ async function completeAiReview(taskId: string, submissionRound: number, request
     const frames = currentDb.frames.filter((frame) => frame.taskId === taskId && frame.submissionRound === submissionRound && frame.selected);
     const issues = review.issues.map((issue: any) => {
       const frame = frames.find((item) => item.frameName === (issue.frame_name ?? issue.frameName));
-      return toReviewIssue(issue, taskId, resultId, frame, submissionRound);
+      return { ...toReviewIssue(issue, taskId, resultId, frame, submissionRound), origin: "ai" as const };
     });
     currentDb.issues.push(...issues);
     currentDb.logs.unshift({ id: uid("log"), taskId, ...requestActor, action: "完成 AI 初审", createdAt: now() });
@@ -989,6 +1103,63 @@ function reviewRounds(db: Database, task: ReviewTask) {
   ])).filter(Boolean).sort((left, right) => left - right);
 }
 
+function baseIssuesForTask(db: Database, task: ReviewTask) {
+  return db.issues
+    .filter((issue) => issue.taskId === task.id)
+    .map((issue) => ({
+      ...structuredClone(issue),
+      submissionRound: issue.submissionRound ?? task.submissionRound ?? 1,
+      origin: issue.origin ?? "ai" as const
+    }));
+}
+
+function taskIssueModerations(db: Database, taskId: string) {
+  return db.issueModerations
+    .filter((moderation) => moderation.taskId === taskId)
+    .map((moderation, index) => ({ moderation, index }))
+    .sort((left, right) => {
+      const leftTime = Date.parse(left.moderation.createdAt);
+      const rightTime = Date.parse(right.moderation.createdAt);
+      const timeDifference = (Number.isFinite(leftTime) ? leftTime : 0) - (Number.isFinite(rightTime) ? rightTime : 0);
+      return timeDifference || left.index - right.index;
+    })
+    .map(({ moderation }) => structuredClone(moderation));
+}
+
+function effectiveIssuesForTask(db: Database, task: ReviewTask) {
+  return resolveEffectiveIssues(baseIssuesForTask(db, task), taskIssueModerations(db, task.id));
+}
+
+function departmentReviewTask(db: Database, taskId: string, submissionRound: number) {
+  const task = db.tasks.find((item) => item.id === taskId);
+  if (!task) throw new ReviewIssueRequestError("任务不存在", 404);
+  if (normalizeAiOnlyStatus(task.status, task.aiTotalScore) !== "department_review") {
+    throw new ReviewIssueRequestError("审核阶段已变化，请刷新后重试", 409);
+  }
+  if (task.submissionRound !== submissionRound) {
+    throw new ReviewIssueRequestError("审核版本已变化，请刷新后重试", 409);
+  }
+  return task;
+}
+
+function currentResultId(db: Database, task: ReviewTask) {
+  return db.results.find((result) => result.taskId === task.id && result.submissionRound === task.submissionRound)?.id
+    ?? `department_${task.id}_${task.submissionRound}`;
+}
+
+function withIssueAnnotationIdentity(changes: Partial<ReviewIssue>, issue: ReviewIssue) {
+  if (!changes.annotationSuggestion) return structuredClone(changes);
+  return {
+    ...structuredClone(changes),
+    annotationSuggestion: {
+      ...structuredClone(changes.annotationSuggestion),
+      issueId: issue.id,
+      frameId: issue.frameId,
+      source: "manual" as const
+    }
+  };
+}
+
 const OM03_UPLOAD_FRAME_NAME = "iwEcAqNqcGcDAQTRM6wF0RStBrABj6hVj31bTgnPcqKdlGkAB9IP2gviCAAJomltCgAL0gBZbx8.jpg";
 const OM03_TEXT_MODULE_ANNOTATION: NonNullable<ReviewIssue["annotationSuggestion"]> = {
   type: "rect",
@@ -1035,6 +1206,7 @@ function approximately(value: number, expected: number) {
 }
 
 function errorStatus(error: unknown) {
+  if (error instanceof ReviewIssueRequestError) return error.status;
   const message = errorMessage(error);
   if (message.includes("持久数据库")) return 503;
   if (message.includes("Figma API 限流") || message.includes("Rate limit")) return 429;

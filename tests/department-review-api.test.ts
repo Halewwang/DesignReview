@@ -1,0 +1,422 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import request from "supertest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { app, drainAiReviewJobsForTest } from "../server/index";
+import { createEmptyDb, mutateDb, readDb } from "../server/db";
+
+const departmentHeaders = headers("部门负责人", "Mina");
+const designerHeaders = headers("设计师", "Hale");
+const operationHeaders = headers("运营", "Owen");
+const adminHeaders = headers("管理员", "Admin");
+
+function headers(role: "设计师" | "部门负责人" | "运营" | "管理员", name: string) {
+  return {
+    "x-access-code": "emke.de",
+    "x-actor-name": encodeURIComponent(name),
+    "x-actor-role": encodeURIComponent(role)
+  };
+}
+
+function issue(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "issue-ai-current",
+    taskId: "department-task",
+    frameId: "frame-v2",
+    reviewResultId: "result-v2",
+    submissionRound: 2,
+    title: "AI original title",
+    type: "品牌一致性",
+    severity: "严重",
+    frameName: "v2.png",
+    locationDescription: "Hero",
+    description: "AI original description",
+    suggestion: "AI original suggestion",
+    relatedStandardSource: "VIS",
+    relatedStandardSection: "Brand",
+    mustFix: true,
+    resolutionStatus: "待解决",
+    annotationSuggestion: {
+      type: "rect",
+      xPercent: 10,
+      yPercent: 20,
+      widthPercent: 30,
+      heightPercent: 40,
+      source: "ai"
+    },
+    createdAt: "2026-08-11T01:00:00.000Z",
+    ...overrides
+  };
+}
+
+async function seedDepartmentTask(status = "department_review") {
+  await mutateDb((db) => {
+    Object.assign(db, createEmptyDb());
+    db.tasks.push({
+      id: "department-task",
+      title: "Department moderation",
+      contentType: "官网 Banner",
+      description: "",
+      source: "upload",
+      status: status as any,
+      priority: "普通",
+      submitterName: "Hale",
+      submitterId: "Hale",
+      submitterRole: "设计师",
+      aiTotalScore: 70,
+      createdAt: "2026-08-10T00:00:00.000Z",
+      updatedAt: "2026-08-11T00:00:00.000Z",
+      submissionRound: 2
+    });
+    db.submissions.push(
+      { id: "submission-v1", taskId: "department-task", submissionRound: 1, createdAt: "2026-08-10T00:00:00.000Z" },
+      { id: "submission-v2", taskId: "department-task", submissionRound: 2, createdAt: "2026-08-11T00:00:00.000Z" }
+    );
+    db.frames.push(
+      { id: "frame-v1", taskId: "department-task", submissionRound: 1, figmaNodeId: "upload_1", pageName: "上传图片", frameName: "v1.png", width: 100, height: 100, selected: true, sortOrder: 0 },
+      { id: "frame-v2", taskId: "department-task", submissionRound: 2, figmaNodeId: "upload_2", pageName: "上传图片", frameName: "v2.png", width: 100, height: 100, selected: true, sortOrder: 0 }
+    );
+    db.results.push({
+      id: "result-v2",
+      taskId: "department-task",
+      submissionRound: 2,
+      totalScore: 70,
+      conclusion: "AI evidence",
+      dimensionScores: {} as any,
+      rawAiResponse: { immutable: true },
+      createdAt: "2026-08-11T00:30:00.000Z"
+    });
+    db.issues.push(
+      issue() as any,
+      issue({ id: "issue-ai-secondary", severity: "轻微", mustFix: false, title: "Secondary AI issue" }) as any,
+      issue({ id: "issue-ai-v1", submissionRound: 1, frameId: "frame-v1", frameName: "v1.png", title: "Historical AI issue" }) as any
+    );
+  });
+}
+
+beforeEach(async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "emke-department-review-"));
+  process.env.REVIEWS_DB_PATH = path.join(tempDir, "reviews.json");
+  process.env.AI_CONFIG_PATH = path.join(tempDir, "ai-config.json");
+  process.env.BRAND_STANDARD_UPLOAD_PATH = path.join(tempDir, "brand-standard.md");
+  process.env.AI_REVIEW_DISABLE_BACKGROUND = "1";
+  delete process.env.DATABASE_URL;
+  delete process.env.POSTGRES_URL;
+  delete process.env.POSTGRES_PRISMA_URL;
+  delete process.env.VERCEL;
+  delete process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH;
+  await seedDepartmentTask();
+});
+
+afterEach(async () => {
+  await drainAiReviewJobsForTest();
+  delete process.env.AI_REVIEW_DISABLE_BACKGROUND;
+  delete process.env.BRAND_STANDARD_UPLOAD_PATH;
+});
+
+describe("department issue creation", () => {
+  it("adds a distinguishable, auditable department issue and clamps its annotation to the canvas", async () => {
+    const aiEvidenceBefore = structuredClone((await readDb()).issues.find((item) => item.id === "issue-ai-current"));
+
+    const response = await request(app)
+      .post("/api/reviews/department-task/department-issues")
+      .set(departmentHeaders)
+      .send({
+        submissionRound: 2,
+        reason: "补充人工检查发现的问题",
+        frameId: "frame-v2",
+        title: "Department issue",
+        type: "排版规范",
+        severity: "中等",
+        description: "人工复核说明",
+        suggestion: "调整字号层级",
+        mustFix: false,
+        annotationSuggestion: {
+          type: "rect",
+          xPercent: 90,
+          yPercent: 95,
+          widthPercent: 30,
+          heightPercent: 20
+        }
+      });
+
+    expect(response.status).toBe(201);
+    expect(response.body.issue).toMatchObject({
+      taskId: "department-task",
+      submissionRound: 2,
+      origin: "department",
+      authorName: "Mina",
+      authorRole: "部门负责人",
+      annotationSuggestion: {
+        type: "rect",
+        xPercent: 90,
+        yPercent: 95,
+        widthPercent: 10,
+        heightPercent: 5,
+        source: "manual"
+      }
+    });
+
+    const db = await readDb();
+    expect(db.issues.find((item) => item.id === "issue-ai-current")).toEqual(aiEvidenceBefore);
+    expect(db.logs).toContainEqual(expect.objectContaining({
+      taskId: "department-task",
+      actorName: "Mina",
+      actorRole: "部门负责人",
+      action: expect.stringContaining("补充人工检查发现的问题")
+    }));
+
+    const detail = await request(app).get("/api/reviews/department-task").set(departmentHeaders);
+    expect(detail.body.baseIssues.find((item: any) => item.id === response.body.issue.id)).toMatchObject({ origin: "department" });
+    expect(detail.body.baseIssues.find((item: any) => item.id === "issue-ai-current")).toMatchObject({ origin: "ai", title: "AI original title" });
+    expect(detail.body.issues.find((item: any) => item.id === response.body.issue.id)).toMatchObject({ excluded: false });
+    expect(detail.body.issueCount).toBe(3);
+    expect(detail.body.mustFixCount).toBe(1);
+  });
+});
+
+describe("department moderation history", () => {
+  it("updates, excludes, and restores chronologically without changing raw AI evidence", async () => {
+    const aiEvidenceBefore = structuredClone((await readDb()).issues.find((item) => item.id === "issue-ai-current"));
+    const update = await moderate("issue-ai-current", {
+      action: "update",
+      reason: "确认问题内容与范围",
+      changes: {
+        title: "Confirmed title",
+        severity: "中等",
+        mustFix: false,
+        description: "Confirmed description",
+        suggestion: "Confirmed suggestion",
+        annotationSuggestion: {
+          type: "point",
+          xPercent: -5,
+          yPercent: 140
+        }
+      }
+    });
+    const excluded = await moderate("issue-ai-current", { action: "exclude", reason: "当前版本不再适用" });
+    const restored = await moderate("issue-ai-current", { action: "restore", reason: "复核后恢复为有效问题" });
+
+    expect([update.status, excluded.status, restored.status]).toEqual([201, 201, 201]);
+    expect(update.body.moderation).toMatchObject({
+      action: "update",
+      before: { title: "AI original title", severity: "严重", mustFix: true },
+      after: {
+        title: "Confirmed title",
+        severity: "中等",
+        mustFix: false,
+        annotationSuggestion: { type: "point", xPercent: 0, yPercent: 100, source: "manual" }
+      },
+      actorName: "Mina",
+      actorRole: "部门负责人"
+    });
+
+    const db = await readDb();
+    expect(db.issues.find((item) => item.id === "issue-ai-current")).toEqual(aiEvidenceBefore);
+    expect(db.issueModerations.map((item) => item.action)).toEqual(["update", "exclude", "restore"]);
+
+    const detail = await request(app).get("/api/reviews/department-task").set(departmentHeaders);
+    expect(detail.status).toBe(200);
+    expect(detail.body.baseIssues.find((item: any) => item.id === "issue-ai-current")).toMatchObject({
+      title: "AI original title",
+      severity: "严重",
+      mustFix: true
+    });
+    expect(detail.body.effectiveIssues.find((item: any) => item.id === "issue-ai-current")).toMatchObject({
+      title: "Confirmed title",
+      severity: "中等",
+      mustFix: false,
+      excluded: false,
+      annotationSuggestion: { type: "point", xPercent: 0, yPercent: 100 }
+    });
+    expect(detail.body.issueModerations.map((item: any) => item.action)).toEqual(["update", "exclude", "restore"]);
+    expect(detail.body.issues.some((item: any) => item.id === "issue-ai-current")).toBe(true);
+  });
+
+  it("uses active effective issues for list and detail counts", async () => {
+    const response = await moderate("issue-ai-current", { action: "exclude", reason: "排除误报" });
+    expect(response.status).toBe(201);
+
+    const list = await request(app).get("/api/reviews").set(departmentHeaders);
+    expect(list.body.find((item: any) => item.id === "department-task")).toMatchObject({ issueCount: 1, mustFixCount: 0 });
+
+    const detail = await request(app).get("/api/reviews/department-task").set(departmentHeaders);
+    expect(detail.body.issueCount).toBe(1);
+    expect(detail.body.mustFixCount).toBe(0);
+    expect(detail.body.issues.filter((item: any) => item.submissionRound === 2).map((item: any) => item.id)).toEqual(["issue-ai-secondary"]);
+    expect(detail.body.effectiveIssues.find((item: any) => item.id === "issue-ai-current")).toMatchObject({ excluded: true });
+    expect(detail.body.baseIssues.map((item: any) => item.id)).toContain("issue-ai-current");
+  });
+});
+
+describe("department moderation boundaries", () => {
+  it("allows only department reviewers during department review", async () => {
+    for (const roleHeaders of [designerHeaders, operationHeaders, adminHeaders]) {
+      const add = await request(app)
+        .post("/api/reviews/department-task/department-issues")
+        .set(roleHeaders)
+        .send(validDepartmentIssue());
+      const moderation = await request(app)
+        .post("/api/reviews/department-task/issues/issue-ai-current/moderations")
+        .set(roleHeaders)
+        .send({ submissionRound: 2, action: "exclude", reason: "not allowed" });
+      expect(add.status).toBe(403);
+      expect(moderation.status).toBe(403);
+    }
+
+    await seedDepartmentTask("operation_review");
+    expect((await request(app)
+      .post("/api/reviews/department-task/department-issues")
+      .set(departmentHeaders)
+      .send(validDepartmentIssue())).status).toBe(409);
+    expect((await moderate("issue-ai-current", { action: "exclude", reason: "stale stage" })).status).toBe(409);
+  });
+
+  it("rejects stale rounds, historical issues, other tasks, and foreign frames", async () => {
+    expect((await request(app)
+      .post("/api/reviews/department-task/department-issues")
+      .set(departmentHeaders)
+      .send({ ...validDepartmentIssue(), submissionRound: 1 })).status).toBe(409);
+    expect((await request(app)
+      .post("/api/reviews/department-task/department-issues")
+      .set(departmentHeaders)
+      .send({ ...validDepartmentIssue(), frameId: "frame-v1" })).status).toBe(400);
+    expect((await moderate("issue-ai-v1", { action: "exclude", reason: "historical" })).status).toBe(404);
+
+    await mutateDb((db) => {
+      db.issues.push(issue({ id: "issue-other-task", taskId: "other-task" }) as any);
+    });
+    expect((await moderate("issue-other-task", { action: "exclude", reason: "cross task" })).status).toBe(404);
+    expect((await readDb()).issueModerations).toHaveLength(0);
+  });
+
+  it("rejects unknown fields and invalid values without appending records", async () => {
+    const invalidCreates = [
+      { ...validDepartmentIssue(), reason: "" },
+      { ...validDepartmentIssue(), reason: "x".repeat(501) },
+      { ...validDepartmentIssue(), title: "x".repeat(121) },
+      { ...validDepartmentIssue(), description: "x".repeat(2001) },
+      { ...validDepartmentIssue(), suggestion: "x".repeat(2001) },
+      { ...validDepartmentIssue(), severity: "高" },
+      { ...validDepartmentIssue(), mustFix: "false" },
+      { ...validDepartmentIssue(), annotationSuggestion: { type: "point", xPercent: null, yPercent: 50 } },
+      { ...validDepartmentIssue(), id: "client-controlled" }
+    ];
+    for (const body of invalidCreates) {
+      const response = await request(app)
+        .post("/api/reviews/department-task/department-issues")
+        .set(departmentHeaders)
+        .send(body);
+      expect(response.status).toBe(400);
+    }
+
+    const invalidModerations = [
+      { submissionRound: 2, action: "delete", reason: "unsupported" },
+      { submissionRound: 2, action: "exclude", reason: "" },
+      { submissionRound: 2, action: "restore", reason: "x".repeat(501) },
+      { submissionRound: 2, action: "exclude", reason: "extra", changes: { title: "not allowed" } },
+      { submissionRound: 2, action: "update", reason: "unknown", changes: { taskId: "other-task" } },
+      { submissionRound: 2, action: "update", reason: "bad severity", changes: { severity: "高" } },
+      { submissionRound: 2, action: "update", reason: "bad flag", changes: { mustFix: 1 } },
+      { submissionRound: 2, action: "update", reason: "empty patch", changes: {} },
+      { submissionRound: 2, action: "update", reason: "extra root", changes: { title: "ok" }, actorName: "forged" }
+    ];
+    for (const body of invalidModerations) {
+      const response = await moderate("issue-ai-current", body);
+      expect(response.status).toBe(400);
+    }
+
+    const db = await readDb();
+    expect(db.issues.filter((item) => item.origin === "department")).toHaveLength(0);
+    expect(db.issueModerations).toHaveLength(0);
+  });
+});
+
+describe("effective issue resolver", () => {
+  it("applies only matching task, round, and issue adjustments in chronological order without mutation", async () => {
+    const reviewIssues = await import("../server/services/reviewIssues").catch(() => ({} as any));
+    expect(reviewIssues.resolveEffectiveIssues).toEqual(expect.any(Function));
+
+    const baseIssues = [issue()] as any[];
+    const moderations = [
+      moderation({ id: "late", action: "restore", createdAt: "2026-08-11T03:00:00.000Z" }),
+      moderation({ id: "cross-round", submissionRound: 1, action: "update", after: { title: "Wrong round" }, createdAt: "2026-08-11T01:30:00.000Z" }),
+      moderation({ id: "early", action: "update", after: { title: "Chronological title", mustFix: false }, createdAt: "2026-08-11T01:00:00.000Z" }),
+      moderation({ id: "middle", action: "exclude", createdAt: "2026-08-11T02:00:00.000Z" }),
+      moderation({ id: "cross-task", taskId: "other-task", action: "update", after: { title: "Wrong task" }, createdAt: "2026-08-11T02:30:00.000Z" }),
+      moderation({ id: "cross-issue", issueId: "other-issue", action: "update", after: { title: "Wrong issue" }, createdAt: "2026-08-11T02:45:00.000Z" })
+    ] as any[];
+    const baseSnapshot = structuredClone(baseIssues);
+    const moderationSnapshot = structuredClone(moderations);
+
+    expect(reviewIssues.resolveEffectiveIssues(baseIssues, moderations)).toEqual([
+      expect.objectContaining({ id: "issue-ai-current", title: "Chronological title", mustFix: false, excluded: false })
+    ]);
+    expect(baseIssues).toEqual(baseSnapshot);
+    expect(moderations).toEqual(moderationSnapshot);
+  });
+
+  it("provides a reusable must-fix gate for the next lifecycle task", async () => {
+    const reviewIssues = await import("../server/services/reviewIssues").catch(() => ({} as any));
+    expect(reviewIssues.assertCanSubmitDepartmentReview).toEqual(expect.any(Function));
+    const baseIssues = [issue()] as any[];
+    expect(() => reviewIssues.assertCanSubmitDepartmentReview(baseIssues, [])).toThrow("必须修改");
+    expect(() => reviewIssues.assertCanSubmitDepartmentReview(baseIssues, [
+      moderation({ action: "exclude", createdAt: "2026-08-11T02:00:00.000Z" })
+    ])).not.toThrow();
+  });
+
+  it("treats a legacy issue with no stored round as V1 without discarding its evidence", async () => {
+    const reviewIssues = await import("../server/services/reviewIssues");
+    const legacyIssue = issue({ id: "legacy-issue" }) as any;
+    delete legacyIssue.submissionRound;
+    const resolved = reviewIssues.resolveEffectiveIssues([legacyIssue], [
+      moderation({ issueId: "legacy-issue", submissionRound: 1, action: "update", after: { title: "Legacy V1 update" } }) as any
+    ]);
+
+    expect(resolved).toEqual([
+      expect.objectContaining({ id: "legacy-issue", submissionRound: 1, title: "Legacy V1 update", excluded: false })
+    ]);
+    expect(legacyIssue).not.toHaveProperty("submissionRound");
+  });
+});
+
+function validDepartmentIssue() {
+  return {
+    submissionRound: 2,
+    reason: "人工复核新增",
+    frameId: "frame-v2",
+    title: "Department issue",
+    type: "排版规范",
+    severity: "中等",
+    description: "人工复核说明",
+    suggestion: "调整字号层级",
+    mustFix: false,
+    annotationSuggestion: { type: "point", xPercent: 50, yPercent: 50 }
+  };
+}
+
+function moderate(issueId: string, body: Record<string, unknown>) {
+  return request(app)
+    .post(`/api/reviews/department-task/issues/${issueId}/moderations`)
+    .set(departmentHeaders)
+    .send({ submissionRound: 2, ...body });
+}
+
+function moderation(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "moderation",
+    taskId: "department-task",
+    issueId: "issue-ai-current",
+    submissionRound: 2,
+    action: "exclude",
+    reason: "audit",
+    before: {},
+    after: {},
+    actorName: "Mina",
+    actorRole: "部门负责人",
+    createdAt: "2026-08-11T02:00:00.000Z",
+    ...overrides
+  };
+}

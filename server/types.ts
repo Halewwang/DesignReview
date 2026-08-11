@@ -87,6 +87,23 @@ export type ReviewIssue = {
   mustFix: boolean;
   resolutionStatus: "待解决" | "疑似已解决" | "仍未解决" | "新增问题" | "无法判断";
   annotationSuggestion?: Annotation;
+  origin?: "ai" | "department" | "final";
+  authorName?: string;
+  authorRole?: Role | "终审人员";
+  createdAt: string;
+};
+
+export type IssueModeration = {
+  id: string;
+  taskId: string;
+  issueId: string;
+  submissionRound: number;
+  action: "exclude" | "restore" | "update";
+  reason: string;
+  before: Partial<ReviewIssue>;
+  after: Partial<ReviewIssue>;
+  actorName: string;
+  actorRole: "部门负责人";
   createdAt: string;
 };
 
