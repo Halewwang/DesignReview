@@ -168,6 +168,7 @@ describe("AI schema validation", () => {
           {
             id: "frame_fallback_annotation",
             taskId: "task_fallback_annotation",
+            submissionRound: 1,
             figmaNodeId: "upload_1",
             pageName: "上传图片",
             frameName: "hero.jpg",

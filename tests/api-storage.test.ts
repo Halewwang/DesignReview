@@ -366,8 +366,8 @@ describe("API validation and health", () => {
         submissionRound: 1
       });
       db.frames.push(
-        { id: "f1", taskId, figmaNodeId: "1:1", pageName: "Page", frameName: "A", width: 100, height: 100, selected: false, sortOrder: 0 },
-        { id: "f2", taskId, figmaNodeId: "1:2", pageName: "Page", frameName: "B", width: 100, height: 100, selected: false, sortOrder: 1 }
+        { id: "f1", taskId, submissionRound: 1, figmaNodeId: "1:1", pageName: "Page", frameName: "A", width: 100, height: 100, selected: false, sortOrder: 0 },
+        { id: "f2", taskId, submissionRound: 1, figmaNodeId: "1:2", pageName: "Page", frameName: "B", width: 100, height: 100, selected: false, sortOrder: 1 }
       );
     });
 
@@ -466,6 +466,7 @@ describe("API validation and health", () => {
       db.frames.push({
         id: "frame_async_review",
         taskId: "task_async_frame",
+        submissionRound: 1,
         figmaNodeId: "upload_1",
         pageName: "上传图片",
         frameName: "hero.png",
@@ -606,6 +607,7 @@ describe("API validation and health", () => {
       db.frames.push({
         id: "frame_upload_retry",
         taskId: "task_upload_retry",
+        submissionRound: 1,
         figmaNodeId: "upload_1",
         pageName: "上传图片",
         frameName: "upload.png",
@@ -629,7 +631,7 @@ describe("API validation and health", () => {
 
     await drainAiReviewJobsForTest();
     const detail = await request(app).get("/api/reviews/task_upload_retry").set(designerHeaders);
-    expect(detail.body.task.status).toEqual(expect.stringMatching(/approved|needs_revision/));
+    expect(detail.body.task.status).toBe("department_review");
     expect(detail.body.results.at(-1).totalScore).toEqual(expect.any(Number));
   });
 
@@ -674,7 +676,12 @@ describe("API validation and health", () => {
     expect(createResponse.body.task.status).toBe("ai_reviewing");
     await drainAiReviewJobsForTest();
     const createdDetail = await request(app).get(`/api/reviews/${taskId}`).set(designerHeaders);
-    expect(createdDetail.body.task.status).toBe("needs_revision");
+    expect(createdDetail.body.task.status).toBe("department_review");
+    await mutateDb((db) => {
+      const task = db.tasks.find((item) => item.id === taskId)!;
+      task.status = "needs_revision";
+      task.updatedAt = new Date().toISOString();
+    });
 
     const response = await request(app)
       .post(`/api/reviews/${taskId}/resubmit`)
@@ -708,7 +715,7 @@ describe("API validation and health", () => {
     await drainAiReviewJobsForTest();
     const db = await readDb();
     expect(db.results.filter((result) => result.taskId === taskId).map((result) => result.submissionRound)).toEqual([1, 2]);
-    expect(db.frames.filter((frame) => frame.taskId === taskId).map((frame) => frame.frameName)).toEqual(["round-2.jpg"]);
+    expect(db.frames.filter((frame) => frame.taskId === taskId).map((frame) => frame.frameName)).toEqual(["round-1.png", "round-2.jpg"]);
   });
 
   it("does not advance the round when upload resubmit validation fails", async () => {
@@ -828,6 +835,7 @@ describe("API validation and health", () => {
       db.frames.push({
         id: "frame_ops_guard",
         taskId: "task_ops_review",
+        submissionRound: 2,
         figmaNodeId: "1:1",
         pageName: "Page",
         frameName: "Hero",

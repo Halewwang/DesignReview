@@ -26,9 +26,17 @@ export type ReviewTask = {
   submissionRound: number;
 };
 
+export type ReviewSubmission = {
+  id: string;
+  taskId: string;
+  submissionRound: number;
+  createdAt: string;
+};
+
 export type ReviewFrame = {
   id: string;
   taskId: string;
+  submissionRound: number;
   figmaNodeId: string;
   pageName: string;
   frameName: string;

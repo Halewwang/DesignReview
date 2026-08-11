@@ -4,10 +4,11 @@ import path from "node:path";
 import postgres from "postgres";
 import type { Sql } from "postgres";
 import { isClientRole } from "../src/shared/reviewContracts.js";
-import { AuditLog, DirectorDecision, OperationReview, ReviewFrame, ReviewIssue, ReviewJob, ReviewResult, ReviewSession, ReviewTask } from "./types.js";
+import { AuditLog, DirectorDecision, OperationReview, ReviewFrame, ReviewIssue, ReviewJob, ReviewResult, ReviewSession, ReviewSubmission, ReviewTask } from "./types.js";
 
 export type Database = {
   tasks: ReviewTask[];
+  submissions: ReviewSubmission[];
   frames: ReviewFrame[];
   results: ReviewResult[];
   issues: ReviewIssue[];
@@ -28,6 +29,7 @@ const postgresTimeoutMs = 8000;
 
 export const createEmptyDb = (): Database => ({
   tasks: [],
+  submissions: [],
   frames: [],
   results: [],
   issues: [],
@@ -289,12 +291,22 @@ function assertDurableMutationStorage() {
 
 function normalizeDb(input: unknown): Database {
   const db = (input && typeof input === "object" ? input : {}) as Partial<Database>;
-  return {
+  const tasks = Array.isArray(db.tasks) ? db.tasks : [];
+  const results = Array.isArray(db.results) ? db.results : [];
+  const frames = (Array.isArray(db.frames) ? db.frames : []).map((frame) => {
+    const task = tasks.find((item) => item.id === frame.taskId);
+    return {
+      ...frame,
+      submissionRound: positiveRound(frame.submissionRound, task?.submissionRound)
+    };
+  });
+  const normalized: Database = {
     ...createEmptyDb(),
     ...db,
-    tasks: Array.isArray(db.tasks) ? db.tasks : [],
-    frames: Array.isArray(db.frames) ? db.frames : [],
-    results: Array.isArray(db.results) ? db.results : [],
+    tasks,
+    submissions: Array.isArray(db.submissions) ? db.submissions.map((submission) => ({ ...submission })) : [],
+    frames,
+    results,
     issues: Array.isArray(db.issues) ? db.issues : [],
     operationReviews: Array.isArray(db.operationReviews) ? db.operationReviews : [],
     directorDecisions: Array.isArray(db.directorDecisions) ? db.directorDecisions : [],
@@ -302,6 +314,79 @@ function normalizeDb(input: unknown): Database {
     sessions: normalizeSessions(db.sessions),
     jobs: Array.isArray(db.jobs) ? db.jobs : []
   };
+  for (const task of tasks) {
+    const taskRound = positiveRound(task.submissionRound);
+    const recordedRounds = normalized.submissions
+      .filter((submission) => submission.taskId === task.id)
+      .map((submission) => positiveRound(submission.submissionRound));
+    const resultRounds = results
+      .filter((result) => result.taskId === task.id)
+      .map((result) => positiveRound(result.submissionRound));
+    const rounds = new Set([...recordedRounds, ...resultRounds]);
+    if (hasStartedSubmission(task, taskRound, resultRounds)) rounds.add(taskRound);
+    for (const submissionRound of [...rounds].sort((left, right) => left - right)) {
+      ensureReviewSubmission(normalized, task, inferredSubmissionTime(task, submissionRound, results), submissionRound);
+    }
+  }
+  return normalized;
+}
+
+export function ensureReviewSubmission(
+  db: Database,
+  task: ReviewTask,
+  createdAt = now(),
+  submissionRound = positiveRound(task.submissionRound)
+) {
+  const existing = db.submissions.find((submission) => (
+    submission.taskId === task.id && positiveRound(submission.submissionRound) === submissionRound
+  ));
+  if (existing) return existing;
+  const submission: ReviewSubmission = {
+    id: `submission_${task.id}_${submissionRound}`,
+    taskId: task.id,
+    submissionRound,
+    createdAt
+  };
+  db.submissions.push(submission);
+  return submission;
+}
+
+function positiveRound(value: unknown, fallback = 1) {
+  const round = Number(value);
+  return Number.isInteger(round) && round > 0 ? round : fallback;
+}
+
+function hasStartedSubmission(task: ReviewTask, taskRound: number, resultRounds: number[]) {
+  if (resultRounds.includes(taskRound)) return true;
+  if (task.source === "upload") return true;
+  if (taskRound > 1) return true;
+  return [
+    "ai_reviewing",
+    "ai_review_failed",
+    "department_review",
+    "operation_review",
+    "final_review",
+    "needs_revision",
+    "resubmitted",
+    "approved",
+    "archived"
+  ].includes(task.status);
+}
+
+function inferredSubmissionTime(task: ReviewTask, submissionRound: number, results: ReviewResult[]) {
+  const resultTime = results.find((result) => (
+    result.taskId === task.id && positiveRound(result.submissionRound) === submissionRound && validTimestamp(result.createdAt)
+  ))?.createdAt;
+  if (resultTime) return resultTime;
+  if (submissionRound === positiveRound(task.submissionRound) && validTimestamp(task.updatedAt)) return task.updatedAt;
+  if (submissionRound === 1 && validTimestamp(task.createdAt)) return task.createdAt;
+  if (validTimestamp(task.updatedAt)) return task.updatedAt;
+  if (validTimestamp(task.createdAt)) return task.createdAt;
+  return new Date(0).toISOString();
+}
+
+function validTimestamp(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
 }
 
 function normalizeSessions(input: unknown): ReviewSession[] {

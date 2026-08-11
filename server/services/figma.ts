@@ -44,7 +44,7 @@ async function figmaFetch(path: string) {
   return response.json();
 }
 
-export async function readFileStructure(fileKey: string, taskId: string): Promise<{ fileName: string; frames: ReviewFrame[] }> {
+export async function readFileStructure(fileKey: string, taskId: string, submissionRound = 1): Promise<{ fileName: string; frames: ReviewFrame[] }> {
   const file = await figmaFetch(`/files/${fileKey}`);
   const pages: FigmaNode[] = file.document?.children ?? [];
   const frames: ReviewFrame[] = [];
@@ -54,8 +54,9 @@ export async function readFileStructure(fileKey: string, taskId: string): Promis
     for (const node of topFrames) {
       const box = node.absoluteBoundingBox;
       frames.push({
-        id: `${taskId}_${node.id.replace(/[:;]/g, "_")}`,
+        id: `${taskId}_${node.id.replace(/[:;]/g, "_")}_round_${submissionRound}`,
         taskId,
+        submissionRound,
         figmaNodeId: node.id,
         pageName: page.name,
         frameName: node.name,

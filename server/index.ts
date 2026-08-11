@@ -2,14 +2,14 @@ import cors from "cors";
 import crypto from "node:crypto";
 import dotenv from "dotenv";
 import express from "express";
-import { getStorageMode, isDurableStorage, mutateDb, mutateSessions, now, readDb, readSessions, uid, type Database } from "./db.js";
+import { ensureReviewSubmission, getStorageMode, isDurableStorage, mutateDb, mutateSessions, now, readDb, readSessions, uid, type Database } from "./db.js";
 import { getFrameImages, parseFigmaUrl, readFileStructure } from "./services/figma.js";
 import { loadBrandStandardAsync, parseMarkdownSections, saveUploadedBrandStandardAsync } from "./services/vis.js";
 import { getAiProviderConfig, getAiProviderConfigAsync, getDefaultAiModel, getDefaultAiModelAsync, runAiReview, saveAiProviderConfigAsync, toReviewIssue } from "./services/aiReview.js";
 import { ContentType, ReviewFrame, ReviewIssue, ReviewJob, ReviewTask, Role } from "./types.js";
 import { decodeHeaderValue } from "../src/shared/headerEncoding.js";
 import { isClientRole } from "../src/shared/reviewContracts.js";
-import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getAiDecisionStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
+import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
 
 dotenv.config();
 
@@ -229,8 +229,8 @@ app.get("/api/reviews", async (req, res) => {
     .filter((task) => canViewTask(requestActor.actorRole, task, identity))
     .map((task) => ({
       ...normalizeAiOnlyTask(task),
-      frameCount: db.frames.filter((frame) => frame.taskId === task.id).length,
-      issueCount: db.issues.filter((issue) => issue.taskId === task.id).length
+      frameCount: db.frames.filter((frame) => frame.taskId === task.id && frame.submissionRound === task.submissionRound).length,
+      issueCount: db.issues.filter((issue) => issue.taskId === task.id && (issue.submissionRound ?? 1) === task.submissionRound).length
     }));
   res.json(tasks);
 });
@@ -264,10 +264,18 @@ app.get("/api/reviews/:id", async (req, res) => {
     }
     return normalizeAnnotationForResponse(issueWithRound);
   });
-  const rounds = Array.from(new Set([task.submissionRound, ...db.results.filter((result) => result.taskId === task.id).map((result) => result.submissionRound)])).filter(Boolean).sort((a, b) => a - b);
+  const rounds = Array.from(new Set([
+    task.submissionRound,
+    ...db.submissions.filter((submission) => submission.taskId === task.id).map((submission) => submission.submissionRound),
+    ...db.frames.filter((frame) => frame.taskId === task.id).map((frame) => frame.submissionRound),
+    ...db.results.filter((result) => result.taskId === task.id).map((result) => result.submissionRound)
+  ])).filter(Boolean).sort((a, b) => a - b);
+  const requestedRound = Number(req.query.round);
+  const detailRound = Number.isInteger(requestedRound) && requestedRound > 0 ? requestedRound : task.submissionRound;
   res.json({
     task: normalizeAiOnlyTask(task),
-    frames: db.frames.filter((frame) => frame.taskId === task.id).sort((a, b) => a.sortOrder - b.sortOrder),
+    submissions: db.submissions.filter((submission) => submission.taskId === task.id).sort((a, b) => a.submissionRound - b.submissionRound),
+    frames: db.frames.filter((frame) => frame.taskId === task.id && frame.submissionRound === detailRound).sort((a, b) => a.sortOrder - b.sortOrder),
     results: db.results.filter((result) => result.taskId === task.id),
     issues: taskIssues,
     operationReviews: db.operationReviews.filter((review) => review.taskId === task.id).map((review) => ({ ...review, submissionRound: review.submissionRound ?? task.submissionRound ?? 1 })),
@@ -336,6 +344,7 @@ app.post("/api/reviews/upload-images", async (req, res) => {
       const frames: ReviewFrame[] = images.map((image, index) => ({
         id: `${task.id}_upload_${index + 1}`,
         taskId: task.id,
+        submissionRound: 1,
         figmaNodeId: `upload_${index + 1}`,
         pageName: "上传图片",
         frameName: image.fileName,
@@ -428,14 +437,14 @@ app.post("/api/reviews/:id/read-figma", async (req, res) => {
     startedReading = true;
     if (!task.figmaUrl) throw new Error("任务没有 Figma 项目链接");
     const parsed = parseFigmaUrl(task.figmaUrl);
-    const structure = await readFileStructure(parsed.fileKey, task.id);
+    const structure = await readFileStructure(parsed.fileKey, task.id, task.submissionRound);
     const updated = await mutateDb((db) => {
       const current = db.tasks.find((item) => item.id === task.id)!;
       current.status = "frame_selection";
       current.figmaFileKey = parsed.fileKey;
       current.figmaFileName = structure.fileName;
       current.updatedAt = now();
-      db.frames = db.frames.filter((frame) => frame.taskId !== task.id);
+      db.frames = db.frames.filter((frame) => !(frame.taskId === task.id && frame.submissionRound === task.submissionRound));
       db.frames.push(...structure.frames);
       return current;
     });
@@ -458,11 +467,11 @@ app.post("/api/reviews/:id/select-frames", async (req, res) => {
     if (selectedIds.length > maxFrames) throw new Error(`单次最多审核 ${maxFrames} 个 Frame`);
     const frames = await mutateDb((db) => {
       db.frames.forEach((frame) => {
-        if (frame.taskId === req.params.id) frame.selected = selectedIds.includes(frame.id);
+        if (frame.taskId === req.params.id && frame.submissionRound === task.submissionRound) frame.selected = selectedIds.includes(frame.id);
       });
       const current = db.tasks.find((item) => item.id === req.params.id);
       if (current) current.updatedAt = now();
-      return db.frames.filter((frame) => frame.taskId === req.params.id);
+      return db.frames.filter((frame) => frame.taskId === req.params.id && frame.submissionRound === task.submissionRound);
     });
     await log(req.params.id, req, `选择 ${selectedIds.length} 个 Frame`);
     res.json(frames);
@@ -482,7 +491,7 @@ app.post("/api/reviews/:id/start-ai-review", async (req, res) => {
     if (!task) return res.status(404).json({ error: "任务不存在" });
     assertTaskActorPermission(req, task, "审核");
     assertTransition(task.status, ["frame_selection", "ai_review_failed"], "开始 AI 初审");
-    const selectedFrames = db.frames.filter((frame) => frame.taskId === task.id && frame.selected);
+    const selectedFrames = db.frames.filter((frame) => frame.taskId === task.id && frame.submissionRound === task.submissionRound && frame.selected);
     if (selectedFrames.length === 0) return res.status(400).json({ error: "请先选择需要审核的 Frame" });
     if (selectedFrames.length > maxFrames) return res.status(400).json({ error: `单次最多审核 ${maxFrames} 个 Frame` });
     if (task.source === "upload") {
@@ -578,10 +587,11 @@ app.post("/api/reviews/:id/resubmit", async (req, res) => {
         current.submissionRound += 1;
         current.status = "ai_reviewing";
         current.updatedAt = now();
-        db.frames = db.frames.filter((frame) => frame.taskId !== current.id);
+        db.frames = db.frames.filter((frame) => !(frame.taskId === current.id && frame.submissionRound === current.submissionRound));
         const frames: ReviewFrame[] = images.map((image, index) => ({
           id: `${current.id}_upload_${current.submissionRound}_${index + 1}`,
           taskId: current.id,
+          submissionRound: current.submissionRound,
           figmaNodeId: `upload_${index + 1}`,
           pageName: "上传图片",
           frameName: image.fileName,
@@ -604,7 +614,8 @@ app.post("/api/reviews/:id/resubmit", async (req, res) => {
     const figmaUrl = typeof req.body.figmaUrl === "string" && req.body.figmaUrl.trim() ? req.body.figmaUrl.trim() : existing.figmaUrl;
     if (!figmaUrl) throw new Error("任务没有 Figma 项目链接");
     const parsed = parseFigmaUrl(figmaUrl);
-    const structure = await readFileStructure(parsed.fileKey, existing.id);
+    const nextSubmissionRound = existing.submissionRound + 1;
+    const structure = await readFileStructure(parsed.fileKey, existing.id, nextSubmissionRound);
     const updated = await mutateDb((db) => {
       const current = db.tasks.find((item) => item.id === existing.id);
       if (!current) throw new Error("任务不存在");
@@ -615,8 +626,9 @@ app.post("/api/reviews/:id/resubmit", async (req, res) => {
       current.figmaFileKey = parsed.fileKey;
       current.figmaFileName = structure.fileName;
       current.updatedAt = now();
-      db.frames = db.frames.filter((frame) => frame.taskId !== current.id);
+      db.frames = db.frames.filter((frame) => !(frame.taskId === current.id && frame.submissionRound === current.submissionRound));
       db.frames.push(...structure.frames);
+      ensureReviewSubmission(db, current);
       db.logs.unshift({ id: uid("log"), taskId: current.id, ...requestActor, action: "重新提交", createdAt: now() });
       return current;
     });
@@ -643,6 +655,7 @@ app.post("/api/reviews/:id/run-ai-review", async (req, res) => {
 
 function enqueueAiReviewJob(db: Database, task: ReviewTask, requestActor: RequestActor) {
   const createdAt = now();
+  ensureReviewSubmission(db, task, createdAt);
   db.jobs.forEach((job) => {
     if (job.taskId === task.id && job.submissionRound === task.submissionRound && (job.status === "queued" || job.status === "running")) {
       job.status = "cancelled";
@@ -717,7 +730,7 @@ async function completeAiReview(taskId: string, submissionRound: number, request
   let task = db.tasks.find((item) => item.id === taskId);
   if (!task || task.status !== "ai_reviewing" || task.submissionRound !== submissionRound) throw new Error("任务已不在当前 AI 审核轮次");
   const currentTask = task;
-  let selectedFrames = db.frames.filter((frame) => frame.taskId === currentTask.id && frame.selected);
+  let selectedFrames = db.frames.filter((frame) => frame.taskId === currentTask.id && frame.submissionRound === submissionRound && frame.selected);
   if (selectedFrames.length === 0) throw new Error("请先选择需要审核的 Frame");
 
   if (currentTask.source === "upload") {
@@ -736,9 +749,9 @@ async function completeAiReview(taskId: string, submissionRound: number, request
     const exports = await getFrameImages(currentTask.figmaFileKey, selectedFrames.map((frame) => frame.figmaNodeId), "png", 2);
     selectedFrames = await mutateDb((currentDb) => {
       currentDb.frames.forEach((frame) => {
-        if (frame.taskId === taskId && exports[frame.figmaNodeId]) frame.exportedImageUrl = exports[frame.figmaNodeId];
+        if (frame.taskId === taskId && frame.submissionRound === submissionRound && exports[frame.figmaNodeId]) frame.exportedImageUrl = exports[frame.figmaNodeId];
       });
-      return currentDb.frames.filter((frame) => frame.taskId === taskId && frame.selected);
+      return currentDb.frames.filter((frame) => frame.taskId === taskId && frame.submissionRound === submissionRound && frame.selected);
     });
     await updateReviewJobStage(jobId, "analyzing");
   }
@@ -758,7 +771,7 @@ async function completeAiReview(taskId: string, submissionRound: number, request
   await mutateDb((currentDb) => {
     const currentTask = currentDb.tasks.find((item) => item.id === taskId);
     if (!currentTask || currentTask.status !== "ai_reviewing" || currentTask.submissionRound !== submissionRound) return;
-    currentTask.status = getAiDecisionStatus(review.total_score, review.veto_issues);
+    currentTask.status = "department_review";
     currentTask.aiTotalScore = review.total_score;
     currentTask.updatedAt = now();
     currentDb.results = currentDb.results.filter((result) => !(result.taskId === taskId && result.submissionRound === submissionRound));
@@ -774,7 +787,7 @@ async function completeAiReview(taskId: string, submissionRound: number, request
       createdAt: now()
     };
     currentDb.results.push(result);
-    const frames = currentDb.frames.filter((frame) => frame.taskId === taskId && frame.selected);
+    const frames = currentDb.frames.filter((frame) => frame.taskId === taskId && frame.submissionRound === submissionRound && frame.selected);
     const issues = review.issues.map((issue: any) => {
       const frame = frames.find((item) => item.frameName === (issue.frame_name ?? issue.frameName));
       return toReviewIssue(issue, taskId, resultId, frame, submissionRound);
