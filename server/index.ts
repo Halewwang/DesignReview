@@ -236,15 +236,28 @@ app.get("/api/reviews", async (req, res) => {
 });
 
 app.get("/api/reviews/:id", async (req, res) => {
-  const db = await reconcileStaleAiReviews();
-  const task = db.tasks.find((item) => item.id === req.params.id);
-  if (!task) return res.status(404).json({ error: "任务不存在" });
+  let requestedRound: number | undefined;
+  try {
+    requestedRound = parseOptionalReviewRound(req.query.round);
+  } catch (error) {
+    return res.status(400).json({ error: errorMessage(error) });
+  }
+  const snapshot = await readDb();
+  const snapshotTask = snapshot.tasks.find((item) => item.id === req.params.id);
+  if (!snapshotTask) return res.status(404).json({ error: "任务不存在" });
   try {
     const requestActor = actor(req);
-    assertTaskViewPermission(requestActor.actorRole, task, requestActor.actorId ?? requestActor.actorName);
+    assertTaskViewPermission(requestActor.actorRole, snapshotTask, requestActor.actorId ?? requestActor.actorName);
   } catch (error) {
     return res.status(403).json({ error: errorMessage(error) });
   }
+  const snapshotRounds = reviewRounds(snapshot, snapshotTask);
+  if (requestedRound !== undefined && !snapshotRounds.includes(requestedRound)) {
+    return res.status(404).json({ error: "审核版本不存在" });
+  }
+  const db = await reconcileStaleAiReviews();
+  const task = db.tasks.find((item) => item.id === req.params.id);
+  if (!task) return res.status(404).json({ error: "任务不存在" });
   const taskIssues = db.issues.filter((issue) => issue.taskId === task.id).map((issue) => {
     const issueWithRound = { ...issue, submissionRound: issue.submissionRound ?? task.submissionRound ?? 1 };
     if (issue.relatedStandardSection === "Design Principles" && issue.locationDescription?.includes("主视觉右侧卖点区域")) {
@@ -264,14 +277,8 @@ app.get("/api/reviews/:id", async (req, res) => {
     }
     return normalizeAnnotationForResponse(issueWithRound);
   });
-  const rounds = Array.from(new Set([
-    task.submissionRound,
-    ...db.submissions.filter((submission) => submission.taskId === task.id).map((submission) => submission.submissionRound),
-    ...db.frames.filter((frame) => frame.taskId === task.id).map((frame) => frame.submissionRound),
-    ...db.results.filter((result) => result.taskId === task.id).map((result) => result.submissionRound)
-  ])).filter(Boolean).sort((a, b) => a - b);
-  const requestedRound = Number(req.query.round);
-  const detailRound = Number.isInteger(requestedRound) && requestedRound > 0 ? requestedRound : task.submissionRound;
+  const rounds = reviewRounds(db, task);
+  const detailRound = requestedRound ?? task.submissionRound;
   res.json({
     task: normalizeAiOnlyTask(task),
     submissions: db.submissions.filter((submission) => submission.taskId === task.id).sort((a, b) => a.submissionRound - b.submissionRound),
@@ -959,6 +966,27 @@ function normalizeUploadedImages(images: any[]) {
 
 function normalizeAiOnlyTask(task: ReviewTask): ReviewTask {
   return { ...task, status: normalizeAiOnlyStatus(task.status, task.aiTotalScore) };
+}
+
+function parseOptionalReviewRound(value: unknown) {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !/^[1-9]\d*$/.test(value)) {
+    throw new Error("round 必须是十进制正的安全整数，且只能提供一次");
+  }
+  const round = Number(value);
+  if (!Number.isSafeInteger(round)) {
+    throw new Error("round 必须是十进制正的安全整数，且只能提供一次");
+  }
+  return round;
+}
+
+function reviewRounds(db: Database, task: ReviewTask) {
+  return Array.from(new Set([
+    task.submissionRound,
+    ...db.submissions.filter((submission) => submission.taskId === task.id).map((submission) => submission.submissionRound),
+    ...db.frames.filter((frame) => frame.taskId === task.id).map((frame) => frame.submissionRound),
+    ...db.results.filter((result) => result.taskId === task.id).map((result) => result.submissionRound)
+  ])).filter(Boolean).sort((left, right) => left - right);
 }
 
 const OM03_UPLOAD_FRAME_NAME = "iwEcAqNqcGcDAQTRM6wF0RStBrABj6hVj31bTgnPcqKdlGkAB9IP2gviCAAJomltCgAL0gBZbx8.jpg";

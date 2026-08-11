@@ -58,6 +58,86 @@ async function createUpload(title = "Versioned upload", fileName = "round-1.png"
     });
 }
 
+async function seedRoundQueryTask(currentRound = 2, readableRounds = [1, 2]) {
+  await mutateDb((db) => {
+    Object.assign(db, createEmptyDb());
+    db.tasks.push({
+      id: "round-query-task",
+      title: "Round query validation",
+      contentType: "官网 Banner",
+      description: "",
+      source: "upload",
+      status: "ai_reviewing",
+      priority: "普通",
+      submitterName: "Hale",
+      submitterId: "Hale",
+      submitterRole: "设计师",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-02T00:00:00.000Z",
+      submissionRound: currentRound
+    });
+    for (const submissionRound of readableRounds) {
+      db.submissions.push({
+        id: `submission-round-query-${submissionRound}`,
+        taskId: "round-query-task",
+        submissionRound,
+        createdAt: `2026-01-0${submissionRound}T00:00:00.000Z`
+      });
+      db.frames.push({
+        id: `frame-round-query-${submissionRound}`,
+        taskId: "round-query-task",
+        submissionRound,
+        figmaNodeId: `upload_${submissionRound}`,
+        pageName: "上传图片",
+        frameName: `round-${submissionRound}.png`,
+        width: 0,
+        height: 0,
+        thumbnailUrl: `data:image/png;base64,ROUND${submissionRound}`,
+        exportedImageUrl: `data:image/png;base64,ROUND${submissionRound}`,
+        selected: true,
+        sortOrder: 0
+      });
+    }
+    db.results.push({
+      id: "result-round-query-1",
+      taskId: "round-query-task",
+      submissionRound: 1,
+      totalScore: 72,
+      conclusion: "V1 evidence must not leak into an error response",
+      dimensionScores: {} as any,
+      rawAiResponse: { round: 1 },
+      createdAt: "2026-01-01T01:00:00.000Z"
+    });
+    db.issues.push({
+      id: "issue-round-query-1",
+      taskId: "round-query-task",
+      frameId: "frame-round-query-1",
+      reviewResultId: "result-round-query-1",
+      submissionRound: 1,
+      title: "V1 issue must not leak into an error response",
+      type: "品牌一致性",
+      severity: "中等",
+      frameName: "round-1.png",
+      description: "Historical issue evidence",
+      suggestion: "Keep isolated",
+      relatedStandardSource: "VIS",
+      relatedStandardSection: "Brand",
+      mustFix: false,
+      resolutionStatus: "待解决",
+      createdAt: "2026-01-01T01:30:00.000Z"
+    });
+    db.operationReviews.push({
+      id: "operation-round-query-1",
+      taskId: "round-query-task",
+      submissionRound: 1,
+      reviewerName: "Ops",
+      comment: "V1 review must not leak into an error response",
+      focus: "",
+      createdAt: "2026-01-01T02:00:00.000Z"
+    });
+  });
+}
+
 beforeEach(() => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "emke-review-versioning-"));
   process.env.REVIEWS_DB_PATH = path.join(tempDir, "reviews.json");
@@ -351,5 +431,50 @@ describe("review submission versioning", () => {
       expect.objectContaining({ taskId: "legacy-task", submissionRound: 1, createdAt: "2026-05-02T00:00:00.000Z" }),
       expect.objectContaining({ taskId: "legacy-task", submissionRound: 2, createdAt: "2026-05-03T00:00:00.000Z" })
     ]);
+  });
+
+  it.each([
+    ["text", "?round=abc"],
+    ["decimal", "?round=1.5"],
+    ["zero", "?round=0"],
+    ["negative", "?round=-1"],
+    ["empty", "?round="],
+    ["duplicate", "?round=1&round=2"],
+    ["unsafe integer", "?round=9007199254740992"]
+  ])("rejects a malformed %s round without reading version data or changing storage", async (_label, query) => {
+    await seedRoundQueryTask();
+    const before = structuredClone(await readDb());
+
+    const response = await request(app)
+      .get(`/api/reviews/round-query-task${query}`)
+      .set(designerHeaders);
+
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: "round 必须是十进制正的安全整数，且只能提供一次" });
+    expect(response.body).not.toHaveProperty("frames");
+    expect(response.body).not.toHaveProperty("results");
+    expect(response.body).not.toHaveProperty("issues");
+    expect(response.body).not.toHaveProperty("operationReviews");
+    expect(await readDb()).toEqual(before);
+  });
+
+  it.each([
+    ["future", 2, [1, 2], "?round=3"],
+    ["missing historical", 3, [1, 3], "?round=2"]
+  ])("returns 404 for a %s round without leaking another version or changing storage", async (_label, currentRound, readableRounds, query) => {
+    await seedRoundQueryTask(currentRound, readableRounds);
+    const before = structuredClone(await readDb());
+
+    const response = await request(app)
+      .get(`/api/reviews/round-query-task${query}`)
+      .set(designerHeaders);
+
+    expect(response.status).toBe(404);
+    expect(response.body).toEqual({ error: "审核版本不存在" });
+    expect(response.body).not.toHaveProperty("frames");
+    expect(response.body).not.toHaveProperty("results");
+    expect(response.body).not.toHaveProperty("issues");
+    expect(response.body).not.toHaveProperty("operationReviews");
+    expect(await readDb()).toEqual(before);
   });
 });
