@@ -66,6 +66,10 @@ function expectedCredential(publicId = "stable-public-id", secret = TEST_SECRET)
   return `${publicId}.${signature}`;
 }
 
+function expectedSignature(publicId = "stable-public-id", secret = TEST_SECRET) {
+  return expectedCredential(publicId, secret).split(".")[1];
+}
+
 function currentTask(status = "final_review", submissionRound = 2) {
   return {
     id: "final-task",
@@ -307,12 +311,44 @@ async function internalShare(headersValue = designerHeaders) {
 async function credential() {
   const response = await internalShare();
   expect(response.status).toBe(200);
-  return response.body.credential as string;
+  return `${response.body.share.publicId}.${response.body.signature}`;
+}
+
+function publicLinkParts(linkCredential: string) {
+  const separator = linkCredential.indexOf(".");
+  return {
+    publicId: separator === -1 ? linkCredential : linkCredential.slice(0, separator),
+    signature: separator === -1 ? "" : linkCredential.slice(separator + 1)
+  };
+}
+
+function publicGet(linkCredential: string, suffix = "") {
+  const { publicId, signature } = publicLinkParts(linkCredential);
+  return request(app)
+    .get(`/api/final-review/${publicId}${suffix}`)
+    .set("X-Final-Review-Signature", signature);
+}
+
+function publicPost(linkCredential: string, suffix: string) {
+  const { publicId, signature } = publicLinkParts(linkCredential);
+  return request(app)
+    .post(`/api/final-review/${publicId}${suffix}`)
+    .set("X-Final-Review-Signature", signature);
+}
+
+function publicPatch(linkCredential: string, suffix: string) {
+  const { publicId, signature } = publicLinkParts(linkCredential);
+  return request(app)
+    .patch(`/api/final-review/${publicId}${suffix}`)
+    .set("X-Final-Review-Signature", signature);
+}
+
+function responseCredential(body: { share: { publicId: string }; signature: string }) {
+  return `${body.share.publicId}.${body.signature}`;
 }
 
 async function claim(linkCredential: string, reviewerName = "Fiona") {
-  return request(app)
-    .post(`/api/final-review/${linkCredential}/claim`)
+  return publicPost(linkCredential, "/claim")
     .send({ reviewerName });
 }
 
@@ -320,8 +356,7 @@ async function addAnnotation(
   linkCredential: string,
   overrides: Record<string, unknown> = {}
 ) {
-  return request(app)
-    .post(`/api/final-review/${linkCredential}/annotations`)
+  return publicPost(linkCredential, "/annotations")
     .send({
       reviewerName: "Fiona",
       frameId: "frame-current",
@@ -347,6 +382,7 @@ function collectNestedKeys(value: unknown, keys: string[] = []) {
 
 beforeEach(async () => {
   testTempDir = fs.mkdtempSync(path.join(os.tmpdir(), "emke-final-review-"));
+  process.env.NODE_ENV = "test";
   process.env.REVIEWS_DB_PATH = path.join(testTempDir, "reviews.json");
   process.env.REVIEWS_SESSIONS_PATH = path.join(testTempDir, "sessions.json");
   process.env.FINAL_REVIEW_LINK_SECRET = TEST_SECRET;
@@ -355,8 +391,13 @@ beforeEach(async () => {
   delete process.env.POSTGRES_PRISMA_URL;
   delete process.env.VERCEL;
   delete process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH;
+  process.env.FINAL_REVIEW_RATE_LIMIT_MAX = "120";
+  process.env.FINAL_REVIEW_IP_RATE_LIMIT_MAX = "600";
+  process.env.FINAL_REVIEW_RATE_LIMIT_WINDOW_MS = "60000";
+  process.env.FINAL_REVIEW_RATE_LIMIT_BUCKET_CAP = "10000";
   process.env.FINAL_REVIEW_SOURCE_RATE_LIMIT_ID = "final-review-source";
   process.env.FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID = "final-review-source-credential";
+  resetFinalReviewRateLimitsForTest();
   firewallMocks.checkRateLimit.mockReset();
   firewallMocks.checkRateLimit.mockResolvedValue({ rateLimited: false });
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -377,6 +418,16 @@ afterEach(() => {
 });
 
 describe("secure final-review share credentials", () => {
+  it("keeps secret validation and public throttling deterministic under a polluted parent environment", async () => {
+    process.env.FINAL_REVIEW_LINK_SECRET = DEV_FINAL_REVIEW_LINK_SECRET;
+    const generated = await internalShare();
+    const firstUnknown = await publicGet(`polluted-env-link-one.${"A".repeat(43)}`);
+    const secondUnknown = await publicGet(`polluted-env-link-two.${"A".repeat(43)}`);
+
+    expect(generated.status).toBe(200);
+    expect([firstUnknown.status, secondUnknown.status]).toEqual([404, 404]);
+  });
+
   it("normalizes missing or invalid legacy final-review annotation storage without discarding existing data", async () => {
     const legacy = createEmptyDb() as any;
     legacy.tasks.push(currentTask());
@@ -417,7 +468,7 @@ describe("secure final-review share credentials", () => {
       taskId: "final-task",
       submissionRound: 2,
       reviewerName: "Owen",
-      comment: `Keep this legal review history, but remove a bare legacy token ${expectedCredential()}.`,
+      comment: `Keep this legal review history, but remove a bare legacy token ${expectedCredential()} and a fragment link https://example.com/final-review/stable-public-id#${expectedSignature()}.`,
       focus: "渠道",
       createdAt: NOW
     });
@@ -440,6 +491,20 @@ describe("secure final-review share credentials", () => {
       credential: "stored-credential-must-disappear",
       signature: "stored-signature-must-disappear"
     });
+    legacy.finalReviewAnnotations.push({
+      id: "legacy-draft",
+      shareId: "legacy-share",
+      taskId: "final-task",
+      frameId: "frame-current",
+      submissionRound: 2,
+      kind: "supplemental",
+      annotation: { type: "point", xPercent: 25, yPercent: 75 },
+      comment: "Preserve this draft as cancelled security history.",
+      reviewerName: "Fiona",
+      status: "active",
+      draft: true,
+      createdAt: NOW
+    });
     legacy.credential = "root-credential-must-disappear";
     legacy.signature = "root-signature-must-disappear";
     legacy.unknownRoot = { keepMeBySpread: false };
@@ -453,8 +518,24 @@ describe("secure final-review share credentials", () => {
     expect(normalized.operationReviews).toEqual([expect.objectContaining({ id: "legal-operation-history" })]);
     expect(normalized.logs).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: "legal-log-history", action: expect.stringContaining("while this history remains") }),
-      expect.objectContaining({ action: expect.stringContaining("需要轮换终审链接签名密钥") })
+      expect.objectContaining({
+        taskId: "final-task",
+        action: expect.stringContaining("需要重新生成链接并轮换终审链接签名密钥")
+      })
     ]));
+    expect(normalized.finalReviewShares).toEqual([
+      expect.objectContaining({ id: "legacy-share", status: "revoked" })
+    ]);
+    expect(normalized.finalReviewAnnotations).toEqual([
+      expect.objectContaining({
+        id: "legacy-draft",
+        status: "cancelled",
+        draft: false,
+        comment: "Preserve this draft as cancelled security history.",
+        cancelledByName: "系统",
+        cancelledByRole: "管理员"
+      })
+    ]);
     for (const forbidden of [
       "root-credential-must-disappear",
       "root-signature-must-disappear",
@@ -464,12 +545,162 @@ describe("secure final-review share credentials", () => {
       "stored-signature-must-disappear",
       expectedCredential(),
       `https://example.com/final-review/${expectedCredential()}`,
+      `https://example.com/final-review/stable-public-id#${expectedSignature()}`,
       "unknownRoot"
     ]) {
       expect(rawAfterMigration).not.toContain(forbidden);
     }
     expect(rawAfterMigration).toContain("legal-operation-history");
     expect(rawAfterMigration).toContain("while this history remains");
+    expect((await publicGet(expectedCredential())).status).toBe(410);
+  });
+
+  it("retires every live final-review share when a legacy signature cannot be mapped safely", async () => {
+    const legacy = await readDb() as any;
+    legacy.finalReviewShares.push({
+      id: "unmapped-signature-share",
+      taskId: "unrelated-task",
+      submissionRound: 1,
+      publicId: "unmapped-signature-public-id",
+      status: "paused",
+      createdAt: NOW,
+      expiresAt: EXPIRES_AT
+    });
+    legacy.tasks.find((task: { id: string }) => task.id === "unrelated-task").status = "operation_review";
+    legacy.reviewReturns.push({
+      id: "unmapped-signature-open-supplement",
+      taskId: "unrelated-task",
+      submissionRound: 1,
+      kind: "review_supplement",
+      fromStage: "final_review",
+      targetStage: "operation_review",
+      resumeStage: "final_review",
+      reason: "Legacy paused supplement must not deadlock migration recovery.",
+      status: "open",
+      actorName: "Uma",
+      actorRole: "终审人员",
+      finalReviewShareId: "unmapped-signature-share",
+      createdAt: NOW
+    });
+    legacy.finalReviewAnnotations.push(
+      {
+        id: "draft-current-before-unmapped-signature",
+        shareId: "share-current",
+        taskId: "final-task",
+        frameId: "frame-current",
+        submissionRound: 2,
+        kind: "supplemental",
+        annotation: { type: "point", xPercent: 10, yPercent: 20 },
+        comment: "Current task draft history",
+        reviewerName: "Fiona",
+        status: "active",
+        draft: true,
+        createdAt: NOW
+      },
+      {
+        id: "draft-unrelated-before-unmapped-signature",
+        shareId: "unmapped-signature-share",
+        taskId: "unrelated-task",
+        frameId: "frame-unrelated",
+        submissionRound: 1,
+        kind: "must_fix",
+        annotation: { type: "point", xPercent: 30, yPercent: 40 },
+        comment: "Unrelated task draft history",
+        reviewerName: "Uma",
+        status: "active",
+        draft: true,
+        createdAt: NOW
+      }
+    );
+    legacy.orphanSignature = "A".repeat(43);
+    fs.writeFileSync(process.env.REVIEWS_DB_PATH!, JSON.stringify(legacy, null, 2));
+
+    const migrated = await readDb();
+    const rawAfterMigration = fs.readFileSync(process.env.REVIEWS_DB_PATH!, "utf8");
+
+    expect(migrated.finalReviewShares.map((share) => share.status)).toEqual(["revoked", "revoked"]);
+    expect(migrated.finalReviewAnnotations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "draft-current-before-unmapped-signature", status: "cancelled", draft: false }),
+      expect.objectContaining({ id: "draft-unrelated-before-unmapped-signature", status: "cancelled", draft: false })
+    ]));
+    expect(migrated.logs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ taskId: "final-task", action: expect.stringContaining("需要重新生成链接") }),
+      expect.objectContaining({ taskId: "unrelated-task", action: expect.stringContaining("需要重新生成链接") })
+    ]));
+    expect(migrated.tasks.find((task) => task.id === "unrelated-task")?.status).toBe("final_review");
+    expect(migrated.reviewReturns.find((item) => item.id === "unmapped-signature-open-supplement")).toMatchObject({
+      status: "resolved",
+      resolvedAt: NOW
+    });
+    expect(rawAfterMigration).not.toContain("orphanSignature");
+    expect(rawAfterMigration).not.toContain("A".repeat(43));
+  });
+
+  it("conservatively retires every live share when upgrading a v1 store whose old URL may have been distributed", async () => {
+    const legacy = await readDb() as any;
+    legacy.schemaVersion = 1;
+    legacy.finalReviewShares.push({
+      id: "v1-expired-share",
+      taskId: "final-task",
+      submissionRound: 2,
+      publicId: "v1-expired-public-id",
+      status: "expired",
+      createdAt: "2026-08-01T10:00:00.000Z",
+      expiresAt: "2026-08-08T10:00:00.000Z",
+      completedAt: "2026-08-08T10:00:00.000Z"
+    });
+    legacy.finalReviewAnnotations.push({
+      id: "v1-scrubbed-draft",
+      shareId: "share-current",
+      taskId: "final-task",
+      frameId: "frame-current",
+      submissionRound: 2,
+      kind: "supplemental",
+      annotation: { type: "point", xPercent: 15, yPercent: 25 },
+      comment: "The already-scrubbed v1 migration must preserve this draft as cancelled history.",
+      reviewerName: "Fiona",
+      status: "active",
+      draft: true,
+      createdAt: NOW
+    });
+    legacy.finalReviewAnnotations.push({
+      id: "v1-expired-draft",
+      shareId: "v1-expired-share",
+      taskId: "final-task",
+      frameId: "frame-current",
+      submissionRound: 2,
+      kind: "must_fix",
+      annotation: { type: "point", xPercent: 35, yPercent: 45 },
+      comment: "An expired v1 bearer must not become valid again through renew.",
+      reviewerName: "Fiona",
+      status: "active",
+      draft: true,
+      createdAt: NOW
+    });
+    fs.writeFileSync(process.env.REVIEWS_DB_PATH!, JSON.stringify(legacy, null, 2));
+
+    const migrated = await readDb();
+
+    expect(migrated.schemaVersion).toBe(2);
+    expect(migrated.finalReviewShares.map((share) => share.status)).toEqual(["revoked", "revoked"]);
+    expect(migrated.finalReviewAnnotations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "v1-scrubbed-draft", status: "cancelled", draft: false }),
+      expect.objectContaining({ id: "v1-expired-draft", status: "cancelled", draft: false })
+    ]));
+    expect(migrated.logs).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        taskId: "final-task",
+        action: expect.stringContaining("需要重新生成链接并轮换终审链接签名密钥")
+      })
+    ]));
+    expect((await publicGet(expectedCredential())).status).toBe(410);
+    expect((await publicGet(expectedCredential("v1-expired-public-id"))).status).toBe(410);
+    const renew = await request(app)
+      .post("/api/reviews/final-task/final-share/renew")
+      .set(designerHeaders)
+      .send({ submissionRound: 2, reason: "This old v1 bearer must never reactivate." });
+    expect(renew.status).toBe(409);
+    expect((await readDb()).finalReviewShares.map((share) => share.status)).toEqual(["revoked", "revoked"]);
   });
 
   it("uses the same secret-stripping migration service before transactional storage writes", async () => {
@@ -548,23 +779,33 @@ describe("secure final-review share credentials", () => {
     expect(events.slice(-2)).toEqual(["begin", "rollback"]);
   });
 
-  it("reproduces an HMAC-SHA-256 credential and never persists the signature, credential, or secret", async () => {
+  it("keeps the HMAC signature in the page fragment and API header, never in a request path or query", async () => {
     const first = await internalShare();
     const second = await internalShare();
     const dbText = fs.readFileSync(process.env.REVIEWS_DB_PATH!, "utf8");
+    const signature = expectedSignature();
 
     expect(first.status).toBe(200);
     expect(first.body).toMatchObject({
-      credential: expectedCredential(),
-      relativeUrl: `/final-review/${expectedCredential()}`,
+      signature,
+      relativeUrl: `/final-review/stable-public-id#${signature}`,
       share: { publicId: "stable-public-id", status: "active", submissionRound: 2 }
     });
-    expect(second.body.credential).toBe(first.body.credential);
-    expect(dbText).not.toContain(first.body.credential);
-    expect(dbText).not.toContain(first.body.credential.split(".")[1]);
+    expect(first.body).not.toHaveProperty("credential");
+    expect(second.body.signature).toBe(first.body.signature);
+    expect(dbText).not.toContain(signature);
     expect(dbText).not.toContain(TEST_SECRET);
     expect((await readDb()).finalReviewShares[0]).not.toHaveProperty("signature");
     expect((await readDb()).finalReviewShares[0]).not.toHaveProperty("credential");
+
+    const publicRequest = request(app)
+      .get("/api/final-review/stable-public-id")
+      .set("X-Final-Review-Signature", signature);
+    const publicResponse = await publicRequest;
+    expect(publicResponse.status).toBe(200);
+    expect(publicResponse.request.url).not.toContain(signature);
+    expect(publicResponse.request.url).not.toContain("?");
+    expect((await request(app).get(`/api/final-review/${expectedCredential()}`)).status).toBe(404);
   });
 
   it("rejects every invalid production secret format at the share-creation entrance using local durable JSON", async () => {
@@ -624,13 +865,13 @@ describe("secure final-review share credentials", () => {
     for (const invalidSecret of invalidSecrets) {
       if (invalidSecret === undefined) delete process.env.FINAL_REVIEW_LINK_SECRET;
       else process.env.FINAL_REVIEW_LINK_SECRET = invalidSecret;
-      const response = await request(app).get(`/api/final-review/${expectedCredential()}`);
+      const response = await publicGet(expectedCredential(), ``);
       expect(response.status).toBe(503);
       expect(response.body).toEqual({ error: "终审链接服务未配置" });
     }
 
     process.env.FINAL_REVIEW_LINK_SECRET = TEST_SECRET;
-    expect((await request(app).get(`/api/final-review/${expectedCredential()}`)).status).toBe(200);
+    expect((await publicGet(expectedCredential(), ``)).status).toBe(200);
   });
 
   it("reports missing Vercel durable storage separately from secret validation", async () => {
@@ -645,9 +886,9 @@ describe("secure final-review share credentials", () => {
 
   it("exempts only the exact known public route family from internal session access", async () => {
     const linkCredential = expectedCredential();
-    const publicRead = await request(app).get(`/api/final-review/${linkCredential}`);
-    const lookalike = await request(app).get(`/api/final-reviewx/${linkCredential}`);
-    const unknownNested = await request(app).post(`/api/final-review/${linkCredential}/settings`).send({});
+    const publicRead = await publicGet(linkCredential, ``);
+    const lookalike = await request(app).get(`/api/final-reviewx/${publicLinkParts(linkCredential).publicId}`);
+    const unknownNested = await publicPost(linkCredential, `/settings`).send({});
 
     expect(publicRead.status).toBe(200);
     expect(lookalike.status).toBe(401);
@@ -657,12 +898,12 @@ describe("secure final-review share credentials", () => {
   it("rejects unknown final-review routes before the global large-body parser", async () => {
     const linkCredential = expectedCredential();
     const before = structuredClone(await readDb());
-    const malformedUnknown = await request(app)
-      .post(`/api/final-review/${linkCredential}/settings`)
+    const malformedUnknown = await publicPost(linkCredential, `/settings`)
       .set("Content-Type", "application/json")
       .send('{"large":');
     const oversizedWrongMethod = await request(app)
-      .put(`/api/final-review/${linkCredential}/claim`)
+      .put(`/api/final-review/${publicLinkParts(linkCredential).publicId}/claim`)
+      .set("X-Final-Review-Signature", publicLinkParts(linkCredential).signature)
       .send({ large: "x".repeat(40_000) });
 
     expect(malformedUnknown.status).toBe(401);
@@ -671,8 +912,8 @@ describe("secure final-review share credentials", () => {
   });
 
   it("uses a uniform 404 for an unknown public ID or invalid signature without leaking share metadata", async () => {
-    const invalid = await request(app).get(`/api/final-review/stable-public-id.${"A".repeat(43)}`);
-    const unknown = await request(app).get(`/api/final-review/unknown-public-id.${"A".repeat(43)}`);
+    const invalid = await publicGet(`stable-public-id.${"A".repeat(43)}`);
+    const unknown = await publicGet(`unknown-public-id.${"A".repeat(43)}`);
 
     expect(invalid.status).toBe(404);
     expect(unknown.status).toBe(404);
@@ -689,16 +930,57 @@ describe("secure final-review share credentials", () => {
     readSpy.mockRestore();
 
     process.env.VERCEL = "1";
-    const invalidSignature = await request(app)
-      .get(`/api/final-review/stable-public-id.${"A".repeat(43)}`);
+    const invalidSignature = await publicGet(`stable-public-id.${"A".repeat(43)}`);
     expect(invalidSignature.status).toBe(404);
     expect(invalidSignature.body).toEqual({ error: "终审链接无效" });
   });
 
+  it("applies source limits before parsing malformed public IDs without reading storage or request bodies", async () => {
+    process.env.VERCEL = "1";
+    delete process.env.FINAL_REVIEW_SOURCE_RATE_LIMIT_ID;
+    const readSpy = vi.spyOn(fs, "readFileSync");
+
+    const missingRule = await request(app).get("/api/final-review/x");
+    expect(missingRule.status).toBe(503);
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(firewallMocks.checkRateLimit).not.toHaveBeenCalled();
+
+    process.env.FINAL_REVIEW_SOURCE_RATE_LIMIT_ID = "final-review-source";
+    delete process.env.FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID;
+    const missingCredentialRule = await request(app).get("/api/final-review/x");
+    expect(missingCredentialRule.status).toBe(503);
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(firewallMocks.checkRateLimit).not.toHaveBeenCalled();
+
+    process.env.FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID = "final-review-source";
+    const duplicateRuleIds = await request(app).get("/api/final-review/x");
+    expect(duplicateRuleIds.status).toBe(503);
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(firewallMocks.checkRateLimit).not.toHaveBeenCalled();
+
+    process.env.FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID = "final-review-source-credential";
+    firewallMocks.checkRateLimit.mockResolvedValueOnce({ rateLimited: true });
+    const sourceLimited = await request(app)
+      .post("/api/final-review/not-valid/claim")
+      .set("Content-Type", "application/json")
+      .send(`{"large":"${"x".repeat(40_000)}`);
+    expect(sourceLimited.status).toBe(429);
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(firewallMocks.checkRateLimit).toHaveBeenCalledTimes(1);
+
+    delete process.env.VERCEL;
+    process.env.FINAL_REVIEW_IP_RATE_LIMIT_MAX = "1";
+    resetFinalReviewRateLimitsForTest();
+    const firstMalformed = await request(app).get("/api/final-review/a");
+    const repeatedMalformed = await request(app).get("/api/final-review/b");
+    expect([firstMalformed.status, repeatedMalformed.status]).toEqual([404, 429]);
+    expect(readSpy).not.toHaveBeenCalled();
+    readSpy.mockRestore();
+  });
+
   it("rejects an oversized public JSON body at 32kb without touching review data", async () => {
     const before = structuredClone(await readDb());
-    const response = await request(app)
-      .post(`/api/final-review/${expectedCredential()}/claim`)
+    const response = await publicPost(expectedCredential(), `/claim`)
       .send({ reviewerName: "x".repeat(40_000) });
 
     expect(response.status).toBe(413);
@@ -709,8 +991,7 @@ describe("secure final-review share credentials", () => {
   it("returns a safe non-cached JSON error for malformed public JSON", async () => {
     const before = structuredClone(await readDb());
 
-    const response = await request(app)
-      .post(`/api/final-review/${expectedCredential()}/claim`)
+    const response = await publicPost(expectedCredential(), `/claim`)
       .set("Content-Type", "application/json")
       .send('{"reviewerName":');
 
@@ -727,10 +1008,10 @@ describe("secure final-review share credentials", () => {
     process.env.FINAL_REVIEW_RATE_LIMIT_WINDOW_MS = "60000";
     const unknownCredential = `rate-limit-unknown.${"A".repeat(43)}`;
 
-    const first = await request(app).get(`/api/final-review/${unknownCredential}`).set("x-forwarded-for", "203.0.113.1");
-    const second = await request(app).get(`/api/final-review/${unknownCredential}`).set("x-forwarded-for", "203.0.113.2");
-    const limited = await request(app).get(`/api/final-review/${unknownCredential}`).set("x-forwarded-for", "203.0.113.3");
-    const valid = await request(app).get(`/api/final-review/${expectedCredential()}`).set("x-forwarded-for", "203.0.113.4");
+    const first = await publicGet(unknownCredential, ``).set("x-forwarded-for", "203.0.113.1");
+    const second = await publicGet(unknownCredential, ``).set("x-forwarded-for", "203.0.113.2");
+    const limited = await publicGet(unknownCredential, ``).set("x-forwarded-for", "203.0.113.3");
+    const valid = await publicGet(expectedCredential(), ``).set("x-forwarded-for", "203.0.113.4");
 
     expect([first.status, second.status, limited.status]).toEqual([404, 404, 429]);
     expect(limited.body).toEqual({ error: "终审请求过于频繁，请稍后重试" });
@@ -744,9 +1025,9 @@ describe("secure final-review share credentials", () => {
     process.env.FINAL_REVIEW_RATE_LIMIT_WINDOW_MS = "60000";
     const unknownCredential = (index: number) => `rotating-public-id-${index}.${"A".repeat(43)}`;
 
-    const first = await request(app).get(`/api/final-review/${unknownCredential(1)}`);
-    const second = await request(app).get(`/api/final-review/${unknownCredential(2)}`);
-    const limited = await request(app).get(`/api/final-review/${unknownCredential(3)}`);
+    const first = await publicGet(unknownCredential(1), ``);
+    const second = await publicGet(unknownCredential(2), ``);
+    const limited = await publicGet(unknownCredential(3), ``);
 
     expect([first.status, second.status, limited.status]).toEqual([404, 404, 429]);
     expect(limited.body).toEqual({ error: "终审请求过于频繁，请稍后重试" });
@@ -760,14 +1041,11 @@ describe("secure final-review share credentials", () => {
     process.env.FINAL_REVIEW_RATE_LIMIT_WINDOW_MS = "60000";
     const unknownCredential = (index: number) => `vercel-public-id-${index}.${"A".repeat(43)}`;
 
-    const first = await request(app)
-      .get(`/api/final-review/${unknownCredential(1)}`)
+    const first = await publicGet(unknownCredential(1), ``)
       .set("x-vercel-forwarded-for", "203.0.113.10");
-    const sameIp = await request(app)
-      .get(`/api/final-review/${unknownCredential(2)}`)
+    const sameIp = await publicGet(unknownCredential(2), ``)
       .set("x-vercel-forwarded-for", "203.0.113.10");
-    const differentIp = await request(app)
-      .get(`/api/final-review/${unknownCredential(3)}`)
+    const differentIp = await publicGet(unknownCredential(3), ``)
       .set("x-vercel-forwarded-for", "203.0.113.11");
 
     expect([first.status, sameIp.status, differentIp.status]).toEqual([404, 429, 404]);
@@ -778,18 +1056,18 @@ describe("secure final-review share credentials", () => {
     const readSpy = vi.spyOn(fs, "readFileSync");
 
     firewallMocks.checkRateLimit.mockResolvedValueOnce({ rateLimited: true });
-    const limited = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const limited = await publicGet(expectedCredential(), ``);
     expect(limited.status).toBe(429);
     expect(limited.body).toEqual({ error: "终审请求过于频繁，请稍后重试" });
     expect(readSpy).not.toHaveBeenCalled();
 
     firewallMocks.checkRateLimit.mockResolvedValueOnce({ rateLimited: true, error: "blocked" });
-    const blocked = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const blocked = await publicGet(expectedCredential(), ``);
     expect(blocked.status).toBe(429);
     expect(readSpy).not.toHaveBeenCalled();
 
     delete process.env.FINAL_REVIEW_SOURCE_RATE_LIMIT_ID;
-    const missingSourceRule = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const missingSourceRule = await publicGet(expectedCredential(), ``);
     expect(missingSourceRule.status).toBe(503);
     expect(missingSourceRule.body).toEqual({ error: "终审限流服务未配置" });
     expect(readSpy).not.toHaveBeenCalled();
@@ -797,14 +1075,14 @@ describe("secure final-review share credentials", () => {
 
     process.env.FINAL_REVIEW_SOURCE_RATE_LIMIT_ID = "final-review-source";
     delete process.env.FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID;
-    const missingCredentialRule = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const missingCredentialRule = await publicGet(expectedCredential(), ``);
     expect(missingCredentialRule.status).toBe(503);
     expect(missingCredentialRule.body).toEqual({ error: "终审限流服务未配置" });
     expect(readSpy).not.toHaveBeenCalled();
     expect(firewallMocks.checkRateLimit).toHaveBeenCalledTimes(2);
 
     process.env.FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID = "final-review-source";
-    const duplicateRuleIds = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const duplicateRuleIds = await publicGet(expectedCredential(), ``);
     expect(duplicateRuleIds.status).toBe(503);
     expect(duplicateRuleIds.body).toEqual({ error: "终审限流服务未配置" });
     expect(readSpy).not.toHaveBeenCalled();
@@ -812,7 +1090,7 @@ describe("secure final-review share credentials", () => {
 
     process.env.FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID = "final-review-source-credential";
     firewallMocks.checkRateLimit.mockRejectedValueOnce(new Error("firewall unavailable"));
-    const unavailable = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const unavailable = await publicGet(expectedCredential(), ``);
     expect(unavailable.status).toBe(503);
     expect(unavailable.body).toEqual({ error: "终审限流服务暂时不可用" });
     expect(readSpy).not.toHaveBeenCalled();
@@ -820,7 +1098,7 @@ describe("secure final-review share credentials", () => {
     firewallMocks.checkRateLimit
       .mockResolvedValueOnce({ rateLimited: false })
       .mockResolvedValueOnce({ rateLimited: false, error: "not-found" });
-    const unpublished = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const unpublished = await publicGet(expectedCredential(), ``);
     expect(unpublished.status).toBe(503);
     expect(unpublished.body).toEqual({ error: "终审限流服务暂时不可用" });
     expect(readSpy).not.toHaveBeenCalled();
@@ -829,8 +1107,7 @@ describe("secure final-review share credentials", () => {
       .mockResolvedValueOnce({ rateLimited: false })
       .mockResolvedValueOnce({ rateLimited: false });
     const invalidCredential = `unknown-public-id.${"A".repeat(43)}`;
-    const allowed = await request(app)
-      .get(`/api/final-review/${invalidCredential}`)
+    const allowed = await publicGet(invalidCredential, ``)
       .set("x-vercel-forwarded-for", "203.0.113.80")
       .set("x-real-ip", "10.0.0.80")
       .set("Authorization", "Bearer must-not-reach-firewall")
@@ -865,7 +1142,7 @@ describe("secure final-review share credentials", () => {
     delete process.env.VERCEL;
     const invalidCredential = `non-vercel-public-id.${"A".repeat(43)}`;
 
-    const response = await request(app).get(`/api/final-review/${invalidCredential}`);
+    const response = await publicGet(invalidCredential, ``);
 
     expect(response.status).toBe(404);
     expect(firewallMocks.checkRateLimit).not.toHaveBeenCalled();
@@ -878,11 +1155,9 @@ describe("secure final-review share credentials", () => {
     process.env.FINAL_REVIEW_RATE_LIMIT_WINDOW_MS = "60000";
     const unknownCredential = (index: number) => `vercel-fallback-id-${index}.${"A".repeat(43)}`;
 
-    const first = await request(app)
-      .get(`/api/final-review/${unknownCredential(1)}`)
+    const first = await publicGet(unknownCredential(1), ``)
       .set("x-forwarded-for", "203.0.113.51");
-    const spoofed = await request(app)
-      .get(`/api/final-review/${unknownCredential(2)}`)
+    const spoofed = await publicGet(unknownCredential(2), ``)
       .set("x-forwarded-for", "203.0.113.52");
 
     expect([first.status, spoofed.status]).toEqual([404, 429]);
@@ -890,20 +1165,15 @@ describe("secure final-review share credentials", () => {
 
   it("accepts only UTF-8 application/json on every public write entry", async () => {
     const before = structuredClone(await readDb());
-    const endpoint = `/api/final-review/${expectedCredential()}/claim`;
-    const text = await request(app)
-      .post(endpoint)
+    const text = await publicPost(expectedCredential(), "/claim")
       .set("Content-Type", "text/plain")
       .send('{"reviewerName":"Fiona"}');
-    const multipart = await request(app)
-      .post(endpoint)
+    const multipart = await publicPost(expectedCredential(), "/claim")
       .field("reviewerName", "Fiona");
-    const badCharset = await request(app)
-      .post(endpoint)
+    const badCharset = await publicPost(expectedCredential(), "/claim")
       .set("Content-Type", "application/json; charset=iso-8859-1")
       .send('{"reviewerName":"Fiona"}');
-    const encoded = await request(app)
-      .post(endpoint)
+    const encoded = await publicPost(expectedCredential(), "/claim")
       .set("Content-Type", "application/json")
       .set("Content-Encoding", "br")
       .send('{"reviewerName":"Fiona"}');
@@ -920,9 +1190,9 @@ describe("secure final-review share credentials", () => {
   it("rejects lookalike final-review prefixes before the global large-body parser", async () => {
     const before = structuredClone(await readDb());
     const paths = [
-      `/api/final-reviewx/${expectedCredential()}`,
-      `/api/FINAL-REVIEWX/${expectedCredential()}`,
-      `/api/final%2Dreviewx/${expectedCredential()}`
+      "/api/final-reviewx/stable-public-id",
+      "/api/FINAL-REVIEWX/stable-public-id",
+      "/api/final%2Dreviewx/stable-public-id"
     ];
 
     for (const candidate of paths) {
@@ -937,7 +1207,7 @@ describe("secure final-review share credentials", () => {
   });
 
   it("sets private no-store and no-referrer headers on public and internal credential responses", async () => {
-    const publicResponse = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const publicResponse = await publicGet(expectedCredential(), ``);
     const internalResponse = await internalShare();
 
     for (const response of [publicResponse, internalResponse]) {
@@ -979,7 +1249,18 @@ describe("final-review page privacy configuration", () => {
 describe("internal final-share lifecycle", () => {
   it("allows exact internal roles to read a current unique share while enforcing ownership, round, stage, and uniqueness", async () => {
     for (const roleHeaders of [designerHeaders, departmentHeaders, operationsHeaders, adminHeaders]) {
-      expect((await internalShare(roleHeaders)).status).toBe(200);
+      const response = await internalShare(roleHeaders);
+      expect(response.status).toBe(200);
+      if (roleHeaders === designerHeaders) {
+        expect(response.body).toMatchObject({
+          signature: expectedSignature(),
+          relativeUrl: `/final-review/stable-public-id#${expectedSignature()}`
+        });
+      } else {
+        expect(response.body).not.toHaveProperty("credential");
+        expect(response.body).not.toHaveProperty("signature");
+        expect(response.body).not.toHaveProperty("relativeUrl");
+      }
     }
     expect((await internalShare(otherDesignerHeaders)).status).toBe(403);
 
@@ -1021,11 +1302,11 @@ describe("internal final-share lifecycle", () => {
     const response = await internalShare();
 
     expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({
-      credential: expectedCredential(),
-      relativeUrl: `/final-review/${expectedCredential()}`,
-      share: { id: "share-current", publicId: "stable-public-id", status: "paused" }
+    expect(response.body).toEqual({
+      share: expect.objectContaining({ id: "share-current", publicId: "stable-public-id", status: "paused" })
     });
+    expect(response.body).not.toHaveProperty("signature");
+    expect(response.body).not.toHaveProperty("relativeUrl");
   });
 
   it("regenerates a random seven-day share, revokes the old link, and can revoke the replacement", async () => {
@@ -1038,9 +1319,10 @@ describe("internal final-share lifecycle", () => {
     expect(regenerated.status).toBe(200);
     expect(regenerated.body.share.publicId).not.toBe("stable-public-id");
     expect(regenerated.body.share.expiresAt).toBe(EXPIRES_AT);
-    expect(regenerated.body.credential).not.toBe(oldCredential);
-    expect(await request(app).get(`/api/final-review/${oldCredential}`)).toMatchObject({ status: 410 });
-    expect(await request(app).get(`/api/final-review/${regenerated.body.credential}`)).toMatchObject({ status: 200 });
+    const regeneratedCredential = responseCredential(regenerated.body);
+    expect(regeneratedCredential).not.toBe(oldCredential);
+    expect(await publicGet(oldCredential, ``)).toMatchObject({ status: 410 });
+    expect(await publicGet(regeneratedCredential, ``)).toMatchObject({ status: 200 });
 
     const revoked = await request(app)
       .post("/api/reviews/final-task/final-share/revoke")
@@ -1048,7 +1330,7 @@ describe("internal final-share lifecycle", () => {
       .send({ submissionRound: 2 });
     expect(revoked.status).toBe(200);
     expect(revoked.body.share).toMatchObject({ status: "revoked", publicId: regenerated.body.share.publicId });
-    expect(await request(app).get(`/api/final-review/${regenerated.body.credential}`)).toMatchObject({ status: 410 });
+    expect(await publicGet(regeneratedCredential, ``)).toMatchObject({ status: 410 });
 
     const db = await readDb();
     expect(db.finalReviewShares).toHaveLength(2);
@@ -1227,7 +1509,7 @@ describe("internal final-share lifecycle", () => {
     await claim(linkCredential);
     await addAnnotation(linkCredential, { comment: "Keep this supplemental draft across expiry." });
     vi.setSystemTime(new Date("2026-08-19T10:00:00.000Z"));
-    expect((await request(app).get(`/api/final-review/${linkCredential}`)).status).toBe(410);
+    expect((await publicGet(linkCredential, ``)).status).toBe(410);
 
     const renewed = await request(app)
       .post("/api/reviews/final-task/final-share/renew")
@@ -1237,8 +1519,8 @@ describe("internal final-share lifecycle", () => {
 
     expect(renewed.status).toBe(200);
     expect(renewed.body).toMatchObject({
-      credential: linkCredential,
-      relativeUrl: `/final-review/${linkCredential}`,
+      signature: expectedSignature(),
+      relativeUrl: `/final-review/stable-public-id#${expectedSignature()}`,
       share: {
         id: "share-current",
         publicId: "stable-public-id",
@@ -1254,10 +1536,9 @@ describe("internal final-share lifecycle", () => {
       comment: "Keep this supplemental draft across expiry."
     });
     expect(renewedDb.logs[0].action).toContain("The original final reviewer needs one more day to finish.");
-    expect((await request(app).get(`/api/final-review/${linkCredential}`)).status).toBe(200);
+    expect((await publicGet(linkCredential, ``)).status).toBe(200);
 
-    const submitted = await request(app)
-      .post(`/api/final-review/${linkCredential}/submit-feedback`)
+    const submitted = await publicPost(linkCredential, `/submit-feedback`)
       .send({ reviewerName: "Fiona" });
     expect(submitted.status).toBe(200);
     expect(submitted.body).toMatchObject({ outcome: "supplemental_submitted" });
@@ -1268,18 +1549,17 @@ describe("internal final-share lifecycle", () => {
     await claim(linkCredential);
     await addAnnotation(linkCredential, { kind: "must_fix", comment: "This blocking draft must survive expiry." });
     vi.setSystemTime(new Date("2026-08-19T11:00:00.000Z"));
-    expect((await request(app).get(`/api/final-review/${linkCredential}`)).status).toBe(410);
+    expect((await publicGet(linkCredential, ``)).status).toBe(410);
 
     const renewed = await request(app)
       .post("/api/reviews/final-task/final-share/renew")
       .set(designerHeaders)
       .send({ submissionRound: 2, reason: "Continue the same blocking review with the same reviewer." });
     expect(renewed.status).toBe(200);
-    expect(renewed.body.credential).toBe(linkCredential);
+    expect(responseCredential(renewed.body)).toBe(linkCredential);
     expect((await readDb()).finalReviewAnnotations[0]).toMatchObject({ kind: "must_fix", draft: true });
 
-    const returned = await request(app)
-      .post(`/api/final-review/${linkCredential}/submit-feedback`)
+    const returned = await publicPost(linkCredential, `/submit-feedback`)
       .send({ reviewerName: "Fiona", reason: "The blocking draft is confirmed." });
     const db = await readDb();
     expect(returned.status).toBe(200);
@@ -1305,7 +1585,7 @@ describe("internal final-share lifecycle", () => {
       });
     });
     vi.setSystemTime(new Date("2026-08-19T11:30:00.000Z"));
-    expect((await request(app).get(`/api/final-review/${linkCredential}`)).status).toBe(410);
+    expect((await publicGet(linkCredential, ``)).status).toBe(410);
 
     const renewed = await request(app)
       .post("/api/reviews/final-task/final-share/renew")
@@ -1314,7 +1594,7 @@ describe("internal final-share lifecycle", () => {
     const db = await readDb();
 
     expect(renewed.status).toBe(200);
-    expect(renewed.body.credential).toBe(linkCredential);
+    expect(responseCredential(renewed.body)).toBe(linkCredential);
     expect(db.finalReviewShares.map((share) => share.status)).toEqual(["expired", "active"]);
     expect(db.finalReviewAnnotations).toEqual([expect.objectContaining({ shareId: "share-current", draft: true })]);
   });
@@ -1325,7 +1605,7 @@ describe("internal final-share lifecycle", () => {
     await addAnnotation(linkCredential, { comment: "Supplemental abandoned draft" });
     await addAnnotation(linkCredential, { kind: "must_fix", comment: "Must-fix abandoned draft" });
     vi.setSystemTime(new Date("2026-08-19T12:00:00.000Z"));
-    expect((await request(app).get(`/api/final-review/${linkCredential}`)).status).toBe(410);
+    expect((await publicGet(linkCredential, ``)).status).toBe(410);
 
     const revoked = await request(app)
       .post("/api/reviews/final-task/final-share/revoke")
@@ -1349,19 +1629,18 @@ describe("internal final-share lifecycle", () => {
     }
     expect(db.logs[0].action).toContain("The link was exposed and must be replaced immediately.");
     expect(db.logs[0].action).toContain("2");
-    expect((await request(app).get(`/api/final-review/${linkCredential}`)).status).toBe(410);
+    expect((await publicGet(linkCredential, ``)).status).toBe(410);
 
     const regenerated = await request(app)
       .post("/api/reviews/final-task/final-share/regenerate")
       .set(designerHeaders)
       .send({ submissionRound: 2 });
     expect(regenerated.status).toBe(200);
-    const newCredential = regenerated.body.credential;
-    const newPayload = await request(app).get(`/api/final-review/${newCredential}`);
+    const newCredential = responseCredential(regenerated.body);
+    const newPayload = await publicGet(newCredential, ``);
     expect(newPayload.body.finalAnnotations).toEqual([]);
     await claim(newCredential);
-    const approved = await request(app)
-      .post(`/api/final-review/${newCredential}/approve`)
+    const approved = await publicPost(newCredential, `/approve`)
       .send({ reviewerName: "Fiona" });
     db = await readDb();
     expect(approved.status).toBe(200);
@@ -1617,15 +1896,14 @@ describe("internal final-share lifecycle", () => {
     const oldCredential = await credential();
     await claim(oldCredential);
     await addAnnotation(oldCredential, { comment: "Formal supplemental history" });
-    await request(app)
-      .post(`/api/final-review/${oldCredential}/submit-feedback`)
+    await publicPost(oldCredential, `/submit-feedback`)
       .send({ reviewerName: "Fiona" });
 
     const regenerated = await request(app)
       .post("/api/reviews/final-task/final-share/regenerate")
       .set(designerHeaders)
       .send({ submissionRound: 2 });
-    const refreshed = await request(app).get(`/api/final-review/${regenerated.body.credential}`);
+    const refreshed = await publicGet(responseCredential(regenerated.body), ``);
 
     expect(regenerated.status).toBe(200);
     expect(refreshed.status).toBe(200);
@@ -1642,9 +1920,8 @@ describe("public share state and payload", () => {
     const duplicateCredential = expectedCredential("duplicate-public-id");
     const before = structuredClone(await readDb());
 
-    const primaryRead = await request(app).get(`/api/final-review/${expectedCredential()}`);
-    const duplicateClaim = await request(app)
-      .post(`/api/final-review/${duplicateCredential}/claim`)
+    const primaryRead = await publicGet(expectedCredential(), ``);
+    const duplicateClaim = await publicPost(duplicateCredential, `/claim`)
       .send({ reviewerName: "Fiona" });
 
     expect(primaryRead.status).toBe(409);
@@ -1656,11 +1933,11 @@ describe("public share state and payload", () => {
     await seedFinalReview({ duplicateLiveShare: true, expiresAt: "2026-08-11T09:59:59.000Z" });
     const duplicateCredential = expectedCredential("duplicate-public-id");
 
-    const expiredPrimary = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const expiredPrimary = await publicGet(expectedCredential(), ``);
     expect(expiredPrimary.status).toBe(410);
     expect((await readDb()).finalReviewShares.map((share) => share.status)).toEqual(["expired", "active"]);
-    expect((await request(app).get(`/api/final-review/${duplicateCredential}`)).status).toBe(200);
-    expect((await internalShare()).body.credential).toBe(duplicateCredential);
+    expect((await publicGet(duplicateCredential, ``)).status).toBe(200);
+    expect(responseCredential((await internalShare()).body)).toBe(duplicateCredential);
 
     await seedFinalReview({ duplicateLiveShare: true, expiresAt: "2026-08-11T09:59:59.000Z" });
     await mutateDb((db) => {
@@ -1681,8 +1958,7 @@ describe("public share state and payload", () => {
 
   it("marks an expired link and returns safe 410, uses 423 while paused, and uses 409 for stale task state or round", async () => {
     await seedFinalReview({ expiresAt: "2026-08-11T09:59:59.000Z" });
-    const expiredWrite = await request(app)
-      .post(`/api/final-review/${expectedCredential()}/claim`)
+    const expiredWrite = await publicPost(expectedCredential(), `/claim`)
       .send({ reviewerName: "Fiona" });
     expect(expiredWrite.status).toBe(410);
     expect(expiredWrite.body).toMatchObject({ state: "expired" });
@@ -1695,7 +1971,7 @@ describe("public share state and payload", () => {
     expect((await readDb()).finalReviewShares[0].status).toBe("expired");
 
     await seedFinalReview({ expiresAt: "2026-08-11T09:59:59.000Z" });
-    const expired = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const expired = await publicGet(expectedCredential(), ``);
     expect(expired.status).toBe(410);
     expect(expired.body).toMatchObject({ state: "expired" });
     expect((await readDb()).finalReviewShares[0].status).toBe("expired");
@@ -1719,29 +1995,29 @@ describe("public share state and payload", () => {
         createdAt: NOW
       });
     });
-    const paused = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const paused = await publicGet(expectedCredential(), ``);
     expect(paused.status).toBe(423);
     expect(paused.body).toMatchObject({ state: "paused" });
     expect(paused.body).not.toHaveProperty("project");
 
     await seedFinalReview({ status: "department_review" });
-    expect(await request(app).get(`/api/final-review/${expectedCredential()}`)).toMatchObject({ status: 409 });
+    expect(await publicGet(expectedCredential(), ``)).toMatchObject({ status: 409 });
 
     await seedFinalReview({ submissionRound: 3 });
-    expect(await request(app).get(`/api/final-review/${expectedCredential()}`)).toMatchObject({ status: 409 });
+    expect(await publicGet(expectedCredential(), ``)).toMatchObject({ status: 409 });
   });
 
   it("rejects a corrupted paused state unless task, round, and open supplement are linked to the same share", async () => {
     await seedFinalReview({ status: "operation_review", shareStatus: "paused" });
-    const missingReturn = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const missingReturn = await publicGet(expectedCredential(), ``);
     expect(missingReturn.status).toBe(409);
 
     await seedFinalReview({ status: "operation_review", shareStatus: "paused", submissionRound: 3 });
-    const staleRound = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const staleRound = await publicGet(expectedCredential(), ``);
     expect(staleRound.status).toBe(409);
 
     await seedFinalReview({ status: "archived", shareStatus: "paused" });
-    const completedTask = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const completedTask = await publicGet(expectedCredential(), ``);
     expect(completedTask.status).toBe(410);
   });
 
@@ -1752,8 +2028,7 @@ describe("public share state and payload", () => {
       expiresAt: "2026-08-11T09:59:59.000Z"
     });
 
-    const response = await request(app)
-      .post(`/api/final-review/${expectedCredential()}/approve`)
+    const response = await publicPost(expectedCredential(), `/approve`)
       .send({ reviewerName: "Fiona" });
 
     expect(response.status).toBe(409);
@@ -1761,7 +2036,7 @@ describe("public share state and payload", () => {
   });
 
   it("returns only current-version share-safe project evidence and never privileged or unrelated fields", async () => {
-    const response = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const response = await publicGet(expectedCredential(), ``);
     const serialized = JSON.stringify(response.body);
 
     expect(response.status).toBe(200);
@@ -1906,7 +2181,7 @@ describe("public share state and payload", () => {
       } as any);
     });
 
-    const response = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const response = await publicGet(expectedCredential(), ``);
     const serialized = JSON.stringify(response.body);
     const nestedKeys = collectNestedKeys(response.body);
 
@@ -1971,7 +2246,7 @@ describe("public share state and payload", () => {
       share.completedAt = { rawAiResponse: "terminal-completed-secret" };
     });
 
-    const response = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const response = await publicGet(expectedCredential(), ``);
     const serialized = JSON.stringify(response.body);
 
     expect(response.status).toBe(410);
@@ -2020,7 +2295,7 @@ describe("public share state and payload", () => {
       }
     });
 
-    const payload = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const payload = await publicGet(expectedCredential(), ``);
     expect(payload.status).toBe(200);
     expect(payload.body.finalAnnotations).toEqual([]);
     expect(JSON.stringify(payload.body)).not.toContain("Malformed submission secret");
@@ -2028,20 +2303,19 @@ describe("public share state and payload", () => {
     expect(internalDetail.body.finalReviewAnnotations).toEqual([]);
 
     await claim(expectedCredential());
-    const submit = await request(app)
-      .post(`/api/final-review/${expectedCredential()}/submit-feedback`)
+    const submit = await publicPost(expectedCredential(), `/submit-feedback`)
       .send({ reviewerName: "Fiona" });
     expect(submit.status).toBe(400);
     expect(submit.body).toEqual({ error: "没有待提交的终审反馈" });
   });
 
   it("records first-open only after a valid active read", async () => {
-    await request(app).get(`/api/final-review/stable-public-id.${"a".repeat(43)}`);
+    await publicGet(`stable-public-id.${"a".repeat(43)}`);
     expect((await readDb()).finalReviewShares[0].firstOpenedAt).toBeUndefined();
 
-    await request(app).get(`/api/final-review/${expectedCredential()}`);
+    await publicGet(expectedCredential(), ``);
     const firstOpenedAt = (await readDb()).finalReviewShares[0].firstOpenedAt;
-    await request(app).get(`/api/final-review/${expectedCredential()}`);
+    await publicGet(expectedCredential(), ``);
 
     expect(firstOpenedAt).toBe(NOW);
     expect((await readDb()).finalReviewShares[0].firstOpenedAt).toBe(firstOpenedAt);
@@ -2066,7 +2340,7 @@ describe("public share state and payload", () => {
       });
     });
 
-    const response = await request(app).get(`/api/final-review/${expectedCredential()}`);
+    const response = await publicGet(expectedCredential(), ``);
 
     expect(response.status).toBe(200);
     expect(response.body.history).toEqual([expect.objectContaining({
@@ -2137,7 +2411,7 @@ describe("claim and annotation drafts", () => {
     await claim(linkCredential);
     await addAnnotation(linkCredential, { comment: "Private draft until submit" });
 
-    const publicDraft = await request(app).get(`/api/final-review/${linkCredential}`);
+    const publicDraft = await publicGet(linkCredential, ``);
     const internalBeforeSubmit = await request(app)
       .get("/api/reviews/final-task?round=2")
       .set(designerHeaders);
@@ -2146,8 +2420,7 @@ describe("claim and annotation drafts", () => {
     ]);
     expect(internalBeforeSubmit.body.finalReviewAnnotations).toEqual([]);
 
-    await request(app)
-      .post(`/api/final-review/${linkCredential}/submit-feedback`)
+    await publicPost(linkCredential, `/submit-feedback`)
       .send({ reviewerName: "Fiona" });
     const internalAfterSubmit = await request(app)
       .get("/api/reviews/final-task?round=2")
@@ -2161,22 +2434,19 @@ describe("claim and annotation drafts", () => {
     let linkCredential = await credential();
     await claim(linkCredential);
     const annotation = await addAnnotation(linkCredential);
-    const feedback = await request(app)
-      .post(`/api/final-review/${linkCredential}/submit-feedback`)
+    const feedback = await publicPost(linkCredential, `/submit-feedback`)
       .send({ reviewerName: "Fiona" });
 
     await seedFinalReview();
     linkCredential = await credential();
     await claim(linkCredential);
-    const supplement = await request(app)
-      .post(`/api/final-review/${linkCredential}/request-operations-supplement`)
+    const supplement = await publicPost(linkCredential, `/request-operations-supplement`)
       .send({ reviewerName: "Fiona", reason: "Please add channel context." });
 
     await seedFinalReview();
     linkCredential = await credential();
     await claim(linkCredential);
-    const approval = await request(app)
-      .post(`/api/final-review/${linkCredential}/approve`)
+    const approval = await publicPost(linkCredential, `/approve`)
       .send({ reviewerName: "Fiona" });
 
     for (const response of [annotation, feedback, supplement, approval]) {
@@ -2204,11 +2474,9 @@ describe("claim and annotation drafts", () => {
     });
     const annotationId = created.body.annotation.id;
 
-    const missingReason = await request(app)
-      .patch(`/api/final-review/${linkCredential}/annotations/${annotationId}`)
+    const missingReason = await publicPatch(linkCredential, `/annotations/${annotationId}`)
       .send({ reviewerName: "Fiona", kind: "supplemental" });
-    const reclassified = await request(app)
-      .patch(`/api/final-review/${linkCredential}/annotations/${annotationId}`)
+    const reclassified = await publicPatch(linkCredential, `/annotations/${annotationId}`)
       .send({
         reviewerName: "Fiona",
         kind: "supplemental",
@@ -2229,11 +2497,9 @@ describe("claim and annotation drafts", () => {
     expect((await readDb()).logs[0]).toMatchObject({ actorRole: "终审人员" });
     expect((await readDb()).logs[0].action).toContain("重新分类");
 
-    await request(app)
-      .post(`/api/final-review/${linkCredential}/submit-feedback`)
+    await publicPost(linkCredential, `/submit-feedback`)
       .send({ reviewerName: "Fiona" });
-    const afterSubmit = await request(app)
-      .patch(`/api/final-review/${linkCredential}/annotations/${annotationId}`)
+    const afterSubmit = await publicPatch(linkCredential, `/annotations/${annotationId}`)
       .send({ reviewerName: "Fiona", comment: "Late edit" });
     expect(afterSubmit.status).toBe(409);
   });
@@ -2243,8 +2509,7 @@ describe("claim and annotation drafts", () => {
     await claim(linkCredential);
     const created = await addAnnotation(linkCredential, { kind: "must_fix", comment: "Blocking issue" });
     const annotationId = created.body.annotation.id;
-    await request(app)
-      .patch(`/api/final-review/${linkCredential}/annotations/${annotationId}`)
+    await publicPatch(linkCredential, `/annotations/${annotationId}`)
       .send({
         reviewerName: "Fiona",
         kind: "supplemental",
@@ -2252,14 +2517,12 @@ describe("claim and annotation drafts", () => {
       });
     const beforeInvalidReason = structuredClone(await readDb());
 
-    const invalidReason = await request(app)
-      .patch(`/api/final-review/${linkCredential}/annotations/${annotationId}`)
+    const invalidReason = await publicPatch(linkCredential, `/annotations/${annotationId}`)
       .send({ reviewerName: "Fiona", kind: "supplemental", reclassificationReason: "Duplicate reason" });
     expect(invalidReason.status).toBe(400);
     expect(await readDb()).toEqual(beforeInvalidReason);
 
-    const restored = await request(app)
-      .patch(`/api/final-review/${linkCredential}/annotations/${annotationId}`)
+    const restored = await publicPatch(linkCredential, `/annotations/${annotationId}`)
       .send({ reviewerName: "Fiona", kind: "must_fix" });
     expect(restored.status).toBe(200);
     expect(restored.body.annotation).toMatchObject({ kind: "must_fix", status: "active", draft: true });
@@ -2277,8 +2540,7 @@ describe("feedback, supplement, and approval mutations", () => {
     await claim(linkCredential);
     await addAnnotation(linkCredential);
 
-    const submitted = await request(app)
-      .post(`/api/final-review/${linkCredential}/submit-feedback`)
+    const submitted = await publicPost(linkCredential, `/submit-feedback`)
       .send({ reviewerName: "Fiona" });
     const db = await readDb() as any;
 
@@ -2296,14 +2558,12 @@ describe("feedback, supplement, and approval mutations", () => {
     await addAnnotation(linkCredential, { kind: "must_fix", comment: "The product claim is unsupported." });
     const beforeMissingReason = structuredClone(await readDb());
 
-    const missingReason = await request(app)
-      .post(`/api/final-review/${linkCredential}/submit-feedback`)
+    const missingReason = await publicPost(linkCredential, `/submit-feedback`)
       .send({ reviewerName: "Fiona" });
     expect(missingReason.status).toBe(400);
     expect(await readDb()).toEqual(beforeMissingReason);
 
-    const returned = await request(app)
-      .post(`/api/final-review/${linkCredential}/submit-feedback`)
+    const returned = await publicPost(linkCredential, `/submit-feedback`)
       .send({ reviewerName: "Fiona", reason: "The unsupported claim must be corrected before publication." });
     const db = await readDb() as any;
 
@@ -2341,7 +2601,7 @@ describe("feedback, supplement, and approval mutations", () => {
     ]);
     expect(internalDetail.body.finalReviewAnnotations[0]).not.toHaveProperty("taskId");
     expect(internalDetail.body.finalReviewAnnotations[0]).not.toHaveProperty("shareId");
-    expect(await request(app).get(`/api/final-review/${linkCredential}`)).toMatchObject({ status: 410 });
+    expect(await publicGet(linkCredential, ``)).toMatchObject({ status: 410 });
   });
 
   it("requests an operations supplement only with a reason and no drafts, then resumes the identical URL for seven new days", async () => {
@@ -2350,17 +2610,14 @@ describe("feedback, supplement, and approval mutations", () => {
     await addAnnotation(linkCredential);
     const beforeDraftConflict = structuredClone(await readDb());
 
-    const blocked = await request(app)
-      .post(`/api/final-review/${linkCredential}/request-operations-supplement`)
+    const blocked = await publicPost(linkCredential, `/request-operations-supplement`)
       .send({ reviewerName: "Fiona", reason: "Please add channel evidence." });
     expect(blocked.status).toBe(409);
     expect(await readDb()).toEqual(beforeDraftConflict);
 
-    await request(app)
-      .post(`/api/final-review/${linkCredential}/submit-feedback`)
+    await publicPost(linkCredential, `/submit-feedback`)
       .send({ reviewerName: "Fiona" });
-    const requested = await request(app)
-      .post(`/api/final-review/${linkCredential}/request-operations-supplement`)
+    const requested = await publicPost(linkCredential, `/request-operations-supplement`)
       .send({ reviewerName: "Fiona", reason: "Please add channel evidence." });
 
     expect(requested.status).toBe(200);
@@ -2370,7 +2627,7 @@ describe("feedback, supplement, and approval mutations", () => {
       request: { reason: "Please add channel evidence.", status: "open" },
       share: { status: "paused" }
     });
-    expect(await request(app).get(`/api/final-review/${linkCredential}`)).toMatchObject({ status: 423 });
+    expect(await publicGet(linkCredential, ``)).toMatchObject({ status: 423 });
 
     vi.setSystemTime(new Date("2026-08-12T12:00:00.000Z"));
     const completed = await request(app)
@@ -2384,7 +2641,7 @@ describe("feedback, supplement, and approval mutations", () => {
       status: "active",
       expiresAt: "2026-08-19T12:00:00.000Z"
     });
-    expect(await request(app).get(`/api/final-review/${linkCredential}`)).toMatchObject({ status: 200 });
+    expect(await publicGet(linkCredential, ``)).toMatchObject({ status: 200 });
   });
 
   it("blocks approval on effective internal or final must-fix records and approves with supplemental drafts atomically", async () => {
@@ -2392,8 +2649,7 @@ describe("feedback, supplement, and approval mutations", () => {
     let linkCredential = await credential();
     await claim(linkCredential);
     const internalBlockedBefore = structuredClone(await readDb());
-    const internalBlocked = await request(app)
-      .post(`/api/final-review/${linkCredential}/approve`)
+    const internalBlocked = await publicPost(linkCredential, `/approve`)
       .send({ reviewerName: "Fiona" });
     expect(internalBlocked.status).toBe(409);
     expect(await readDb()).toEqual(internalBlockedBefore);
@@ -2402,8 +2658,7 @@ describe("feedback, supplement, and approval mutations", () => {
     linkCredential = await credential();
     await claim(linkCredential);
     await addAnnotation(linkCredential, { kind: "must_fix", comment: "Blocking final issue" });
-    const finalBlocked = await request(app)
-      .post(`/api/final-review/${linkCredential}/approve`)
+    const finalBlocked = await publicPost(linkCredential, `/approve`)
       .send({ reviewerName: "Fiona" });
     expect(finalBlocked.status).toBe(409);
 
@@ -2411,8 +2666,7 @@ describe("feedback, supplement, and approval mutations", () => {
     linkCredential = await credential();
     await claim(linkCredential);
     await addAnnotation(linkCredential, { kind: "supplemental" });
-    const approved = await request(app)
-      .post(`/api/final-review/${linkCredential}/approve`)
+    const approved = await publicPost(linkCredential, `/approve`)
       .send({ reviewerName: "Fiona" });
     const db = await readDb() as any;
 
@@ -2426,7 +2680,7 @@ describe("feedback, supplement, and approval mutations", () => {
       decision: "通过"
     })]);
     expect(db.logs[0]).toMatchObject({ actorName: "Fiona", actorRole: "终审人员" });
-    const terminal = await request(app).get(`/api/final-review/${linkCredential}`);
+    const terminal = await publicGet(linkCredential, ``);
     expect(terminal.status).toBe(410);
     expect(terminal.body).toMatchObject({ state: "approved", outcome: "approved" });
     expect(terminal.body).not.toHaveProperty("project");
@@ -2463,8 +2717,7 @@ describe("feedback, supplement, and approval mutations", () => {
     });
     const before = structuredClone(await readDb());
 
-    const response = await request(app)
-      .post(`/api/final-review/${linkCredential}/approve`)
+    const response = await publicPost(linkCredential, `/approve`)
       .send({ reviewerName: "Fiona" });
 
     expect(response.status).toBe(409);
@@ -2477,8 +2730,8 @@ describe("feedback, supplement, and approval mutations", () => {
     await addAnnotation(linkCredential, { comment: "Submit exactly once" });
 
     const submissions = await Promise.all([
-      request(app).post(`/api/final-review/${linkCredential}/submit-feedback`).send({ reviewerName: "Fiona" }),
-      request(app).post(`/api/final-review/${linkCredential}/submit-feedback`).send({ reviewerName: "Fiona" })
+      publicPost(linkCredential, `/submit-feedback`).send({ reviewerName: "Fiona" }),
+      publicPost(linkCredential, `/submit-feedback`).send({ reviewerName: "Fiona" })
     ]);
     const db = await readDb() as any;
 
@@ -2495,9 +2748,8 @@ describe("feedback, supplement, and approval mutations", () => {
     let linkCredential = await credential();
     await claim(linkCredential);
     const approveFirst = await Promise.all([
-      request(app).post(`/api/final-review/${linkCredential}/approve`).send({ reviewerName: "Fiona" }),
-      request(app)
-        .post(`/api/final-review/${linkCredential}/request-operations-supplement`)
+      publicPost(linkCredential, `/approve`).send({ reviewerName: "Fiona" }),
+      publicPost(linkCredential, `/request-operations-supplement`)
         .send({ reviewerName: "Fiona", reason: "Need channel confirmation" })
     ]);
     let db = await readDb() as any;
@@ -2513,10 +2765,9 @@ describe("feedback, supplement, and approval mutations", () => {
     await seedFinalReview({ reviewerName: "Fiona" });
     linkCredential = await credential();
     const supplementFirst = await Promise.all([
-      request(app)
-        .post(`/api/final-review/${linkCredential}/request-operations-supplement`)
+      publicPost(linkCredential, `/request-operations-supplement`)
         .send({ reviewerName: "Fiona", reason: "Need channel confirmation" }),
-      request(app).post(`/api/final-review/${linkCredential}/approve`).send({ reviewerName: "Fiona" })
+      publicPost(linkCredential, `/approve`).send({ reviewerName: "Fiona" })
     ]);
     db = await readDb() as any;
     expect(supplementFirst.map((response) => response.status).sort()).toEqual([200, 423]);
@@ -2532,8 +2783,7 @@ describe("feedback, supplement, and approval mutations", () => {
   it("serializes public approve against must-fix draft creation in both initially-valid orders", async () => {
     let linkCredential = await credential();
     await claim(linkCredential);
-    const createMustFix = () => request(app)
-      .post(`/api/final-review/${linkCredential}/annotations`)
+    const createMustFix = () => publicPost(linkCredential, `/annotations`)
       .send({
         reviewerName: "Fiona",
         frameId: "frame-current",
@@ -2542,7 +2792,7 @@ describe("feedback, supplement, and approval mutations", () => {
         comment: "Concurrent blocking issue"
       });
     const approveFirst = await Promise.all([
-      request(app).post(`/api/final-review/${linkCredential}/approve`).send({ reviewerName: "Fiona" }),
+      publicPost(linkCredential, `/approve`).send({ reviewerName: "Fiona" }),
       createMustFix()
     ]);
     let db = await readDb() as any;
@@ -2558,7 +2808,7 @@ describe("feedback, supplement, and approval mutations", () => {
     linkCredential = await credential();
     const annotationFirst = await Promise.all([
       createMustFix(),
-      request(app).post(`/api/final-review/${linkCredential}/approve`).send({ reviewerName: "Fiona" })
+      publicPost(linkCredential, `/approve`).send({ reviewerName: "Fiona" })
     ]);
     db = await readDb() as any;
     expect(annotationFirst.map((response) => response.status).sort()).toEqual([201, 409]);
@@ -2680,7 +2930,7 @@ describe("feedback, supplement, and approval mutations", () => {
     fs.writeFileSync(process.env.REVIEWS_DB_PATH!, JSON.stringify(legacy, null, 2));
 
     const normalized = await readDb();
-    const retiredPublic = await request(app).get(`/api/final-review/${expectedCredential("withdrawn-revoked-public-id")}`);
+    const retiredPublic = await publicGet(expectedCredential("withdrawn-revoked-public-id"), ``);
 
     expect(normalized.finalReviewShares.slice(0, 4)).toEqual([
       expect.objectContaining({ status: "revoked", lastActionAt: NOW, completedAt: NOW }),

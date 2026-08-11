@@ -124,18 +124,26 @@ const finalReviewIpRateLimits = new Map<string, { count: number; resetAt: number
 const finalReviewPublicJson = express.json({ limit: "32kb" });
 let finalReviewRateLimitConfig = "";
 
+function finalReviewPublicIdParam(req: express.Request) {
+  return typeof req.params.publicId === "string" ? req.params.publicId : "";
+}
+
 function finalReviewCredentialParam(req: express.Request) {
-  return typeof req.params.credential === "string" ? req.params.credential : "";
+  return `${finalReviewPublicIdParam(req)}.${req.header("x-final-review-signature") ?? ""}`;
 }
 
 async function guardFinalReviewPublicRequest(req: express.Request, res: express.Response, next: express.NextFunction) {
   setFinalReviewPrivacyHeaders(res);
   try {
+    const sharedSourceLimitError = await finalReviewSharedSourceRateLimit(req);
+    if (sharedSourceLimitError) return sendFinalReviewError(res, sharedSourceLimitError);
+    const sourceLimitError = finalReviewSourceRateLimit(req);
+    if (sourceLimitError) return sendFinalReviewError(res, sourceLimitError);
     assertFinalReviewCredentialFormat(finalReviewCredentialParam(req));
-    const sharedLimitError = await finalReviewSharedRateLimit(req);
-    if (sharedLimitError) return sendFinalReviewError(res, sharedLimitError);
-    const limitError = finalReviewRateLimit(req);
-    if (limitError) return sendFinalReviewError(res, limitError);
+    const sharedCredentialLimitError = await finalReviewSharedCredentialRateLimit(req);
+    if (sharedCredentialLimitError) return sendFinalReviewError(res, sharedCredentialLimitError);
+    const credentialLimitError = finalReviewCredentialRateLimit(req);
+    if (credentialLimitError) return sendFinalReviewError(res, credentialLimitError);
     const db = await readDb();
     preverifyFinalReviewCredential(db, finalReviewCredentialParam(req));
     return next();
@@ -144,32 +152,51 @@ async function guardFinalReviewPublicRequest(req: express.Request, res: express.
   }
 }
 
-async function finalReviewSharedRateLimit(req: express.Request) {
+async function finalReviewSharedSourceRateLimit(req: express.Request) {
   if (process.env.VERCEL !== "1") return undefined;
-  const sourceRateLimitId = process.env.FINAL_REVIEW_SOURCE_RATE_LIMIT_ID?.trim();
-  const credentialRateLimitId = process.env.FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID?.trim();
-  if (!sourceRateLimitId || !credentialRateLimitId || sourceRateLimitId === credentialRateLimitId) {
-    return new FinalReviewRequestError("终审限流服务未配置", 503);
-  }
-  const { sourceHash, credentialHash } = finalReviewRateLimitHashes(req);
+  const { sourceRateLimitId } = finalReviewFirewallRateLimitIds();
   try {
-    const headers = requestHeadersForFirewall(req);
-    for (const [rateLimitId, rateLimitKey] of [
-      [sourceRateLimitId, sourceHash],
-      [credentialRateLimitId, `${sourceHash}:${credentialHash}`]
-    ] as const) {
-      const result = await checkRateLimit(rateLimitId, { headers, rateLimitKey });
-      if (result.rateLimited) {
-        return new FinalReviewRequestError("终审请求过于频繁，请稍后重试", 429);
-      }
-      if (result.error) {
-        return new FinalReviewRequestError("终审限流服务暂时不可用", 503);
-      }
-    }
-    return undefined;
+    return finalReviewSharedRateLimitResult(await checkRateLimit(sourceRateLimitId, {
+      headers: requestHeadersForFirewall(req),
+      rateLimitKey: finalReviewSourceHash(req)
+    }));
   } catch {
     return new FinalReviewRequestError("终审限流服务暂时不可用", 503);
   }
+}
+
+async function finalReviewSharedCredentialRateLimit(req: express.Request) {
+  if (process.env.VERCEL !== "1") return undefined;
+  const { credentialRateLimitId } = finalReviewFirewallRateLimitIds();
+  const sourceHash = finalReviewSourceHash(req);
+  const credentialHash = finalReviewCredentialHash(req);
+  try {
+    return finalReviewSharedRateLimitResult(await checkRateLimit(credentialRateLimitId, {
+      headers: requestHeadersForFirewall(req),
+      rateLimitKey: `${sourceHash}:${credentialHash}`
+    }));
+  } catch {
+    return new FinalReviewRequestError("终审限流服务暂时不可用", 503);
+  }
+}
+
+function finalReviewFirewallRateLimitIds() {
+  const sourceRateLimitId = process.env.FINAL_REVIEW_SOURCE_RATE_LIMIT_ID?.trim();
+  const credentialRateLimitId = process.env.FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID?.trim();
+  if (!sourceRateLimitId || !credentialRateLimitId || sourceRateLimitId === credentialRateLimitId) {
+    throw new FinalReviewRequestError("终审限流服务未配置", 503);
+  }
+  return { sourceRateLimitId, credentialRateLimitId };
+}
+
+function finalReviewSharedRateLimitResult(result: Awaited<ReturnType<typeof checkRateLimit>>) {
+  if (result.rateLimited) {
+    return new FinalReviewRequestError("终审请求过于频繁，请稍后重试", 429);
+  }
+  if (result.error) {
+    return new FinalReviewRequestError("终审限流服务暂时不可用", 503);
+  }
+  return undefined;
 }
 
 function requestHeadersForFirewall(req: express.Request) {
@@ -181,7 +208,7 @@ function requestHeadersForFirewall(req: express.Request) {
   return headers;
 }
 
-function finalReviewRateLimit(req: express.Request) {
+function finalReviewRateLimitSettings() {
   const max = positiveIntegerSetting(process.env.FINAL_REVIEW_RATE_LIMIT_MAX, 120);
   const ipMax = positiveIntegerSetting(process.env.FINAL_REVIEW_IP_RATE_LIMIT_MAX, 600);
   const windowMs = positiveIntegerSetting(process.env.FINAL_REVIEW_RATE_LIMIT_WINDOW_MS, 60_000);
@@ -192,11 +219,23 @@ function finalReviewRateLimit(req: express.Request) {
     finalReviewIpRateLimits.clear();
     finalReviewRateLimitConfig = config;
   }
-  const { sourceHash, credentialHash } = finalReviewRateLimitHashes(req);
+  return { max, ipMax, windowMs, bucketCap };
+}
+
+function finalReviewSourceRateLimit(req: express.Request) {
+  const { ipMax, windowMs, bucketCap } = finalReviewRateLimitSettings();
   const currentTime = Date.now();
-  if (!consumeFinalReviewRateBucket(finalReviewIpRateLimits, sourceHash, ipMax, windowMs, bucketCap, currentTime)) {
+  if (!consumeFinalReviewRateBucket(finalReviewIpRateLimits, finalReviewSourceHash(req), ipMax, windowMs, bucketCap, currentTime)) {
     return new FinalReviewRequestError("终审请求过于频繁，请稍后重试", 429);
   }
+  return undefined;
+}
+
+function finalReviewCredentialRateLimit(req: express.Request) {
+  const { max, windowMs, bucketCap } = finalReviewRateLimitSettings();
+  const sourceHash = finalReviewSourceHash(req);
+  const credentialHash = finalReviewCredentialHash(req);
+  const currentTime = Date.now();
   if (!consumeFinalReviewRateBucket(
     finalReviewRateLimits,
     `${sourceHash}:${credentialHash}`,
@@ -210,13 +249,15 @@ function finalReviewRateLimit(req: express.Request) {
   return undefined;
 }
 
-function finalReviewRateLimitHashes(req: express.Request) {
-  const credentialHash = crypto.createHash("sha256").update(finalReviewCredentialParam(req)).digest("hex");
+function finalReviewSourceHash(req: express.Request) {
   const sourceIp = process.env.VERCEL === "1"
     ? req.header("x-vercel-forwarded-for") || req.ip || req.socket.remoteAddress || "unknown"
     : req.ip || req.socket.remoteAddress || "unknown";
-  const sourceHash = crypto.createHash("sha256").update(sourceIp).digest("hex");
-  return { sourceHash, credentialHash };
+  return crypto.createHash("sha256").update(sourceIp).digest("hex");
+}
+
+function finalReviewCredentialHash(req: express.Request) {
+  return crypto.createHash("sha256").update(finalReviewCredentialParam(req)).digest("hex");
 }
 
 function consumeFinalReviewRateBucket(
@@ -286,7 +327,7 @@ function finalReviewPublicJsonOnly(req: express.Request, res: express.Response, 
   return finalReviewPublicJson(req, res, next);
 }
 
-finalReviewPublicRouter.get("/:credential", guardFinalReviewPublicRequest, async (req, res) => {
+finalReviewPublicRouter.get("/:publicId", guardFinalReviewPublicRequest, async (req, res) => {
   try {
     const result = await mutateDb((db) => openFinalReviewShare(db, finalReviewCredentialParam(req)));
     if (result.error) return sendFinalReviewError(res, result.error);
@@ -296,15 +337,15 @@ finalReviewPublicRouter.get("/:credential", guardFinalReviewPublicRequest, async
   }
 });
 
-finalReviewPublicRouter.post("/:credential/claim", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
+finalReviewPublicRouter.post("/:publicId/claim", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
   return runFinalReviewMutation(res, (db) => claimFinalReviewShare(db, finalReviewCredentialParam(req), req.body));
 });
 
-finalReviewPublicRouter.post("/:credential/annotations", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
+finalReviewPublicRouter.post("/:publicId/annotations", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
   return runFinalReviewMutation(res, (db) => createFinalReviewAnnotation(db, finalReviewCredentialParam(req), req.body), 201);
 });
 
-finalReviewPublicRouter.patch("/:credential/annotations/:annotationId", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
+finalReviewPublicRouter.patch("/:publicId/annotations/:annotationId", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
   return runFinalReviewMutation(res, (db) => updateFinalReviewAnnotation(
     db,
     finalReviewCredentialParam(req),
@@ -313,15 +354,15 @@ finalReviewPublicRouter.patch("/:credential/annotations/:annotationId", guardFin
   ));
 });
 
-finalReviewPublicRouter.post("/:credential/submit-feedback", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
+finalReviewPublicRouter.post("/:publicId/submit-feedback", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
   return runFinalReviewMutation(res, (db) => submitFinalReviewFeedback(db, finalReviewCredentialParam(req), req.body));
 });
 
-finalReviewPublicRouter.post("/:credential/request-operations-supplement", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
+finalReviewPublicRouter.post("/:publicId/request-operations-supplement", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
   return runFinalReviewMutation(res, (db) => requestFinalReviewOperationsSupplement(db, finalReviewCredentialParam(req), req.body));
 });
 
-finalReviewPublicRouter.post("/:credential/approve", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
+finalReviewPublicRouter.post("/:publicId/approve", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
   return runFinalReviewMutation(res, (db) => approveFinalReview(db, finalReviewCredentialParam(req), req.body));
 });
 
@@ -571,7 +612,10 @@ app.get("/api/reviews/:id/final-share", async (req, res) => {
       return internalFinalReviewShare(db, task.id, submissionRound);
     }));
     if (!outcome.ok) return sendFinalReviewError(res, outcome.error);
-    return res.json(outcome.result);
+    if (currentActor.actorRole === "设计师" && outcome.result.share.status === "active") {
+      return res.json(outcome.result);
+    }
+    return res.json({ share: outcome.result.share });
   } catch (error) {
     if (error instanceof FinalReviewRequestError) return sendFinalReviewError(res, error);
     return res.status(errorStatus(error)).json({ error: errorMessage(error) });

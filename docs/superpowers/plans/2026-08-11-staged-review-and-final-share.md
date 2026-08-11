@@ -126,10 +126,10 @@
 
 **Produces:**
 - `FinalReviewShare`, `FinalReviewAnnotation`, their database arrays, HMAC signing/resolution functions.
-- Internal share get/regenerate/revoke endpoints and all `/api/final-review/:credential` public endpoints specified in the approved plan.
+- Internal share get/regenerate/revoke endpoints and all `/api/final-review/:publicId` public endpoints specified in the approved plan; the signature is supplied only through `X-Final-Review-Signature`.
 
 - [ ] Write failing tests for signing, non-persistence of signature, production secret guard, seven-day expiry, regenerate/revoke, claim locking, paused/reactivated link, draft annotations, safe payload, feedback return, approval, and concurrency.
-- [ ] Exempt only the exact public final-review route family from internal session middleware; every public handler verifies signature, share state, task state, and round.
+- [ ] Exempt only the exact public final-review route family from internal session middleware; every public handler reads the signature only from `X-Final-Review-Signature` and verifies signature, share state, task state, and round.
 - [ ] Sign `publicId:taskId:round` with HMAC-SHA-256 and timing-safe comparison; never log credential/signature.
 - [ ] Implement status-specific 404/409/410/423 responses and safe terminal summaries.
 - [ ] Persist annotation drafts; require a reason for must-fix to supplemental reclassification.
@@ -182,10 +182,10 @@
 - Create: `src/final-review/FinalReviewPage.tsx`, `src/final-review/finalReviewApi.ts`, `tests/final-review-page.test.tsx`
 - Modify: application entry, shared canvas, styles, localized copy
 
-**Produces:** `/final-review/<credential>` app path that renders before internal session/login and exposes only final-review content/actions.
+**Produces:** `/final-review/<publicId>#<signature>` app route that renders before internal session/login and exposes only final-review content/actions. The page removes the fragment with `replaceState`; API paths contain only `publicId` and send the signature in `X-Final-Review-Signature`.
 
 - [ ] Write failing tests for no-login load, claim, persisted drafts, supplemental feedback, must-fix return, operations supplement pause, approval confirmation, and read-only terminal states.
-- [ ] Detect the final route before internal session rendering and mount no dashboard/menu/settings.
+- [ ] Detect the final route before internal session rendering, read the signature from the fragment, remove it with `replaceState`, and mount no dashboard/menu/settings.
 - [ ] Show only approved current-version project summary, images, AI evidence, effective issues, necessary moderation history, operations reviews, prior outcomes, and current final records.
 - [ ] Support click and drag annotations with pointer/touch/keyboard-accessible alternatives; save drafts server-side for reload continuity.
 - [ ] Block approval on any must-fix; require reason to reclassify; require all drafts resolved before operations supplement.

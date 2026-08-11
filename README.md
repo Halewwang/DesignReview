@@ -35,6 +35,8 @@ npm run dev
 
 未配置 AI Key 时，系统会返回开发占位审核结果，用于本地验证流程；接入真实审核必须配置视觉模型 API Key。未配置 Figma Token 时，Figma 读取会明确报错。
 
+终审分享链接使用 `/final-review/<publicId>#<signature>`。`signature` 只位于浏览器 fragment，不进入页面或 API 的请求路径与查询参数；公开 API 路径只包含 `publicId`，签名仅通过 `X-Final-Review-Signature` 传递。只有项目设计师本人可复制、重新生成、续期或普通停用 active/expired 链接；部门负责人、运营和管理员只能读取不含签名与链接的状态资料，paused 状态也不再向设计师返回 bearer。paused 运营补充只能由运营取消。schema v1 升级到 v2 时会保守停用全部 active/paused/expired 旧 path 链接，避免 expired 分享通过续期重新启用旧 bearer；若资料另检测到遗留完整凭证或签名，也会停用可能暴露且仍可启用的链接、保留并取消未提交草稿、恢复暂停中的运营补充状态，并写入不含秘密值的任务活动记录。部署人员必须轮换 `FINAL_REVIEW_LINK_SECRET` 并重新生成链接。
+
 ## Deploy on Vercel
 
 项目包含 `vercel.json` 和 `api/index.ts`，同一个 Vercel 项目会部署 Vite 前端和 `/api/*` Serverless Function。

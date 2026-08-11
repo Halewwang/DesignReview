@@ -25,7 +25,7 @@ export type Database = {
   jobs: ReviewJob[];
 };
 
-export const CURRENT_DATABASE_SCHEMA_VERSION = 1;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 2;
 const storeKey = "reviews";
 const sessionStoreKey = "sessions";
 let schemaReadyForUrl: string | undefined;
@@ -382,8 +382,10 @@ function assertDurableMutationStorage() {
 }
 
 export function migrateDatabaseForStorage(input: unknown) {
+  const leakedSecrets = scanLegacyFinalReviewSecrets(input);
   const sanitized = stripLegacyFinalReviewSecrets(input);
   const database = normalizeDatabase(sanitized.value);
+  retireSharesExposedByLegacySecrets(database, leakedSecrets);
   if (sanitized.sensitiveDetected && !database.logs.some((item) => item.id === "log_final_review_secret_rotation_v1")) {
     database.logs.unshift({
       id: "log_final_review_secret_rotation_v1",
@@ -398,6 +400,118 @@ export function migrateDatabaseForStorage(input: unknown) {
     changed: !isDeepStrictEqual(storageComparable(input ?? {}), storageComparable(database)),
     sensitiveDetected: sanitized.sensitiveDetected
   };
+}
+
+type LegacyFinalReviewSecretScan = {
+  publicIds: Set<string>;
+  unmappedSignatureDetected: boolean;
+};
+
+function scanLegacyFinalReviewSecrets(input: unknown): LegacyFinalReviewSecretScan {
+  const publicIds = new Set<string>();
+  const inputRecord = input && typeof input === "object" && !Array.isArray(input)
+    ? input as Record<string, unknown>
+    : {};
+  const inputSchemaVersion = typeof inputRecord.schemaVersion === "number" ? inputRecord.schemaVersion : 0;
+  let unmappedSignatureDetected = inputSchemaVersion < CURRENT_DATABASE_SCHEMA_VERSION;
+  const credentialPattern = /([A-Za-z0-9_-]{16,128})[.#]([A-Za-z0-9_-]{43})/g;
+  const visit = (value: unknown, keyHint = "") => {
+    if (typeof value === "string") {
+      let foundCredential = false;
+      for (const match of value.matchAll(credentialPattern)) {
+        foundCredential = true;
+        publicIds.add(match[1]);
+      }
+      if (!foundCredential && /signature/i.test(keyHint) && isCanonicalFinalReviewSignature(value)) {
+        unmappedSignatureDetected = true;
+      }
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const nested of value) visit(nested, keyHint);
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    for (const [key, nested] of Object.entries(value)) visit(nested, key);
+  };
+  visit(input);
+  return { publicIds, unmappedSignatureDetected };
+}
+
+function isCanonicalFinalReviewSignature(value: string) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(value)) return false;
+  const decoded = Buffer.from(value, "base64url");
+  return decoded.length === 32 && decoded.toString("base64url") === value;
+}
+
+function retireSharesExposedByLegacySecrets(database: Database, scan: LegacyFinalReviewSecretScan) {
+  const shares = database.finalReviewShares.filter((share) => (
+    (share.status === "active" || share.status === "paused" || share.status === "expired") &&
+    (scan.unmappedSignatureDetected || scan.publicIds.has(share.publicId))
+  ));
+  if (shares.length === 0) return;
+  const changedAt = now();
+  const pausedTaskRounds = new Set<string>();
+  const shareIds = new Set<string>();
+  const affectedTaskIds = new Set<string>();
+  for (const share of shares) {
+    shareIds.add(share.id);
+    if (share.taskId) affectedTaskIds.add(share.taskId);
+    if (share.status === "paused") pausedTaskRounds.add(`${share.taskId}:${share.submissionRound}`);
+  }
+  for (const share of shares) {
+    share.status = "revoked";
+    share.lastActionAt = changedAt;
+    share.completedAt = changedAt;
+    delete share.outcome;
+  }
+  for (const annotation of database.finalReviewAnnotations) {
+    if (!annotation.draft || !shareIds.has(annotation.shareId)) continue;
+    annotation.status = "cancelled";
+    annotation.draft = false;
+    annotation.updatedAt = changedAt;
+    annotation.cancelledAt = changedAt;
+    annotation.cancelledReason = "旧终审凭证迁移后安全停用";
+    annotation.cancelledByName = "系统";
+    annotation.cancelledByRole = "管理员";
+  }
+  const tasksById = new Map(database.tasks.map((task) => [task.id, task]));
+  for (const taskRound of pausedTaskRounds) {
+    const separator = taskRound.lastIndexOf(":");
+    const taskId = taskRound.slice(0, separator);
+    const submissionRound = Number(taskRound.slice(separator + 1));
+    for (const reviewReturn of database.reviewReturns) {
+      if (
+        reviewReturn.taskId === taskId &&
+        reviewReturn.submissionRound === submissionRound &&
+        reviewReturn.status === "open" &&
+        reviewReturn.kind === "review_supplement" &&
+        reviewReturn.fromStage === "final_review" &&
+        reviewReturn.targetStage === "operation_review" &&
+        reviewReturn.resumeStage === "final_review"
+      ) {
+        reviewReturn.status = "resolved";
+        reviewReturn.resolvedAt = changedAt;
+      }
+    }
+    const task = tasksById.get(taskId);
+    if (task?.status === "operation_review") {
+      task.status = "final_review";
+      task.updatedAt = changedAt;
+    }
+  }
+  for (const taskId of affectedTaskIds) {
+    const id = `log_final_review_exposed_share_retired_v2:${taskId}`;
+    if (database.logs.some((item) => item.id === id)) continue;
+    database.logs.unshift({
+      id,
+      taskId,
+      actorName: "系统",
+      actorRole: "管理员",
+      action: "检测到旧终审凭证；已停用相关终审分享并取消未提交草稿，需要重新生成链接并轮换终审链接签名密钥",
+      createdAt: changedAt
+    });
+  }
 }
 
 function storageComparable(value: unknown): unknown {
@@ -485,8 +599,8 @@ function normalizeDatabase(input: unknown): Database {
 
 function stripLegacyFinalReviewSecrets(input: unknown): { value: unknown; sensitiveDetected: boolean } {
   let sensitiveDetected = false;
-  const finalReviewUrl = /(?:https?:\/\/[^\s"'<>]+)?\/final-review\/[A-Za-z0-9_-]{16,128}\.[A-Za-z0-9_-]{43}/g;
-  const finalReviewCredential = /[A-Za-z0-9_-]{16,128}\.[A-Za-z0-9_-]{43}/g;
+  const finalReviewUrl = /(?:https?:\/\/[^\s"'<>]+)?\/final-review\/[A-Za-z0-9_-]{16,128}[.#][A-Za-z0-9_-]{43}/g;
+  const finalReviewCredential = /[A-Za-z0-9_-]{16,128}[.#][A-Za-z0-9_-]{43}/g;
   const visit = (value: unknown): unknown => {
     if (typeof value === "string") {
       const cleaned = value

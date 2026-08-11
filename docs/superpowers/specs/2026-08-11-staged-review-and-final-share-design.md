@@ -91,10 +91,15 @@ The obsolete internal `设计总监` role is replaced by `部门负责人`. The 
 | Return for review supplement | No | N/A | To department | To operations | No |
 | Submit to the next stage | No | Yes | Yes | N/A | No |
 | Approve and archive | No | No | No | Yes | No |
-| Copy/regenerate final link | Yes | Yes | Yes | No | Yes |
+| View final-share status metadata | Yes | Yes | Yes | No | Yes |
+| Copy active/expired final link | Yes | No | No | No | No |
+| Regenerate/renew/revoke active or expired final link | Yes | No | No | No | No |
+| Cancel paused operations supplement and retire its link | No | No | Yes | No | No |
 | Change system settings | No | No | No | No | Yes |
 
 The server enforces this matrix. Hidden buttons are usability only and are never the authorization boundary.
+
+Active or expired final-review links are managed only by the designer who owns the task, including copy, regenerate, renew, and revoke. When a final-review link is paused by an open operations-supplement request, only Operations may cancel that linked supplement and retire the paused link; this narrow recovery action does not grant Operations general link-management permission. Department and Administrator remain read-only for these business actions.
 
 ## Workflow model
 
@@ -237,13 +242,13 @@ All internal roles can read prior operations reviews. The final-review share can
 Entering `final_review` ensures that one active share exists for the current task and submission round. A share contains:
 
 - Task ID and submission round.
-- A random public share ID. The access signature is recreated with HMAC-SHA-256 from the share identity and a server-only secret whenever an authorized internal user copies the URL.
+- A random public share ID. The access signature is recreated with HMAC-SHA-256 from the share identity and a server-only secret whenever the owning designer copies the URL.
 - Status: `active`, `paused`, `approved`, `revision_requested`, `revoked`, or `expired`.
 - Created, expiry, first-opened, claimed, last-action, and completion times.
 - Claimed reviewer name.
 - Completion outcome.
 
-The URL uses a random public ID plus a 256-bit signature and opens a dedicated route such as `/final-review/<public-id>.<signature>`. The signature is derived from the share ID, task ID, and submission round with `FINAL_REVIEW_LINK_SECRET`. It is never stored or written to logs, but an authorized internal user can reproduce the same active URL after refreshing the page. Signature comparison is timing-safe. Production refuses to create or validate shares when the secret is missing; local development uses an explicit documented development value.
+The URL uses a random public ID in the request path and a 256-bit signature in the browser fragment: `/final-review/<public-id>#<signature>`. Browser fragments are not sent as HTTP request paths. The public page reads the fragment, removes it from visible browser history with `replaceState`, and sends the signature only through `X-Final-Review-Signature`; public API paths and queries contain only the public ID. The signature is derived from the share ID, task ID, and submission round with `FINAL_REVIEW_LINK_SECRET`. It is never stored or written to application or request-path logs, but the owning designer can reproduce the same active URL after refreshing the internal page. Department, Operations, and Administrator may read share status metadata but never receive the signature or relative URL. Signature comparison is timing-safe. Production refuses to create or validate shares when the secret is missing; local development uses an explicit documented development value.
 
 The default expiry is seven days. Opening an expired share marks it expired and returns a stable read-only explanation.
 
@@ -556,7 +561,8 @@ Share-safe responses are separate from internal detail responses and explicitly 
 ### Final-share tests
 
 - Entering final review creates one seven-day share.
-- Only the public share ID is stored; the HMAC signature is reproducible by authorized internal users and is never persisted or logged.
+- Only the public share ID is stored; the HMAC signature is reproducible only for the owning designer while the share is active and is never persisted or logged.
+- Schema v1 active, paused, and expired shares are retired during the v2 migration because their old path URLs may already have exposed the signature; drafts and task-scoped audit history are preserved, and a new public ID must be generated.
 - Claiming locks the reviewer name.
 - Revocation and regeneration invalidate the old link.
 - Expiry, new version, withdrawal, voiding, design return, approval, and archive invalidate the share as designed.

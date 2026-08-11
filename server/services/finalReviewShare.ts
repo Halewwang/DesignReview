@@ -52,15 +52,18 @@ export function createFinalReviewShareRecord(
 }
 
 export function finalReviewCredential(share: Pick<FinalReviewShare, "publicId" | "taskId" | "submissionRound">) {
-  const signature = crypto
+  return `${share.publicId}.${finalReviewSignature(share)}`;
+}
+
+export function finalReviewSignature(share: Pick<FinalReviewShare, "publicId" | "taskId" | "submissionRound">) {
+  return crypto
     .createHmac("sha256", finalReviewSecret())
     .update(signatureInput(share))
     .digest("base64url");
-  return `${share.publicId}.${signature}`;
 }
 
 export function finalReviewRelativeUrl(share: Pick<FinalReviewShare, "publicId" | "taskId" | "submissionRound">) {
-  return `/final-review/${finalReviewCredential(share)}`;
+  return `/final-review/${share.publicId}#${finalReviewSignature(share)}`;
 }
 
 export function assertFinalReviewCredentialFormat(credential: string) {
@@ -819,11 +822,11 @@ function currentLiveShares(db: Database, taskId: string, submissionRound: number
 }
 
 function internalSharePayload(share: FinalReviewShare) {
-  const credential = finalReviewCredential(share);
+  const signature = finalReviewSignature(share);
   return {
     share: structuredClone(share),
-    credential,
-    relativeUrl: `/final-review/${credential}`
+    signature,
+    relativeUrl: `/final-review/${share.publicId}#${signature}`
   };
 }
 
