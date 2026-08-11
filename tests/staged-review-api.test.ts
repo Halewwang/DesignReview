@@ -1,11 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import request from "supertest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { app, drainAiReviewJobsForTest } from "../server/index";
 import { createEmptyDb, mutateDb, readDb } from "../server/db";
 import { executeWorkflowAction, ReviewLifecycleRequestError } from "../server/services/reviewLifecycle";
+import { startTestApiServer } from "./helpers/testApiServer";
+
+let testApi: Awaited<ReturnType<typeof startTestApiServer>>;
+
+function testRequest() {
+  return testApi.request;
+}
 
 const designerHeaders = headers("设计师", "Hale");
 const departmentHeaders = headers("部门负责人", "Mina");
@@ -122,7 +128,7 @@ async function seed(status: string, options: { mustFix?: boolean; operationSuppl
 }
 
 function actionHeaders(headersValue: Record<string, string>) {
-  return request(app).post("/api/reviews/lifecycle-task/workflow-actions").set(headersValue);
+  return testRequest().post("/api/reviews/lifecycle-task/workflow-actions").set(headersValue);
 }
 
 function captureLifecycleError(run: () => unknown) {
@@ -134,6 +140,14 @@ function captureLifecycleError(run: () => unknown) {
   }
   throw new Error("Expected lifecycle action to fail");
 }
+
+beforeAll(async () => {
+  testApi = await startTestApiServer(app);
+});
+
+afterAll(async () => {
+  await testApi.close();
+});
 
 beforeEach(async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "emke-staged-review-"));
@@ -254,16 +268,16 @@ describe("server-owned staged workflow actions", () => {
   it("allows multiple immutable operations reviews only in operations review and submits separately to final review", async () => {
     await seed("operation_review");
 
-    const first = await request(app)
+    const first = await testRequest()
       .post("/api/reviews/lifecycle-task/operation-review")
       .set(operationsHeaders)
       .send({ submissionRound: 2, focus: "渠道", comment: "检查渠道文案。" });
-    const second = await request(app)
+    const second = await testRequest()
       .post("/api/reviews/lifecycle-task/operation-review")
       .set(operationsHeaders)
       .send({ submissionRound: 2, comment: "补充时间信息。" });
     const submitted = await actionHeaders(operationsHeaders).send({ action: "submit_operations", submissionRound: 2 });
-    const rejectedAfterSubmit = await request(app)
+    const rejectedAfterSubmit = await testRequest()
       .post("/api/reviews/lifecycle-task/operation-review")
       .set(operationsHeaders)
       .send({ submissionRound: 2, comment: "不应写入。" });
@@ -294,7 +308,7 @@ describe("server-owned staged workflow actions", () => {
     });
     const before = structuredClone(await readDb());
 
-    const response = await request(app)
+    const response = await testRequest()
       .post("/api/reviews/lifecycle-task/operation-review")
       .set(operationsHeaders)
       .send({ submissionRound: 2, comment: "来自旧页面的延迟请求" });
@@ -316,7 +330,7 @@ describe("server-owned staged workflow actions", () => {
     for (const body of invalidBodies) {
       await seed("operation_review");
       const before = structuredClone(await readDb());
-      const response = await request(app)
+      const response = await testRequest()
         .post("/api/reviews/lifecycle-task/operation-review")
         .set(operationsHeaders)
         .send(body);
@@ -414,7 +428,7 @@ describe("server-owned staged workflow actions", () => {
     });
     expect(afterReturn.finalReviewShares[0].status).toBe("revoked");
 
-    const resubmitted = await request(app)
+    const resubmitted = await testRequest()
       .post("/api/reviews/lifecycle-task/resubmit")
       .set(designerHeaders)
       .send({ images: [{ fileName: "v3.png", mimeType: "image/png", dataUrl: "data:image/png;base64,AA==" }] });
@@ -526,7 +540,7 @@ describe("server-owned staged workflow actions", () => {
       reason: "重复请求"
     });
     const beforeForbiddenAppend = structuredClone(await readDb());
-    const forbiddenAppend = await request(app)
+    const forbiddenAppend = await testRequest()
       .post("/api/reviews/lifecycle-task/operation-review")
       .set(operationsHeaders)
       .send({ submissionRound: 2, comment: "部门补充期间不应追加" });
@@ -615,7 +629,7 @@ describe("server-owned staged workflow actions", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(completedAt));
 
-    const review = await request(app)
+    const review = await testRequest()
       .post("/api/reviews/lifecycle-task/operation-review")
       .set(operationsHeaders)
       .send({ submissionRound: 2, comment: "已补充渠道审核依据。" });
@@ -686,8 +700,8 @@ describe("server-owned staged workflow actions", () => {
 
   it("keeps both retired mutation endpoints at 410 without changing data", async () => {
     const before = structuredClone(await readDb());
-    const director = await request(app).post("/api/reviews/lifecycle-task/director-decision").set(departmentHeaders).send({ decision: "通过" });
-    const administrator = await request(app).post("/api/reviews/lifecycle-task/admin-approve").set(adminHeaders).send({ reason: "approve" });
+    const director = await testRequest().post("/api/reviews/lifecycle-task/director-decision").set(departmentHeaders).send({ decision: "通过" });
+    const administrator = await testRequest().post("/api/reviews/lifecycle-task/admin-approve").set(adminHeaders).send({ reason: "approve" });
 
     expect(director.status).toBe(410);
     expect(administrator.status).toBe(410);

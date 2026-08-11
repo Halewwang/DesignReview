@@ -1,5 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import request from "supertest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -13,6 +12,13 @@ vi.mock("../server/services/aiReview", async () => {
 
 import { app, drainAiReviewJobsForTest } from "../server/index";
 import { createEmptyDb, mutateDb, readDb } from "../server/db";
+import { startTestApiServer } from "./helpers/testApiServer";
+
+let testApi: Awaited<ReturnType<typeof startTestApiServer>>;
+
+function testRequest() {
+  return testApi.request;
+}
 
 const designerHeaders = {
   "x-access-code": "emke.de",
@@ -48,7 +54,7 @@ function reviewResponse(totalScore: number, vetoIssues: unknown[] = [], conclusi
 }
 
 async function createUpload(title = "Versioned upload", fileName = "round-1.png") {
-  return request(app)
+  return testRequest()
     .post("/api/reviews/upload-images")
     .set(designerHeaders)
     .send({
@@ -138,6 +144,14 @@ async function seedRoundQueryTask(currentRound = 2, readableRounds = [1, 2]) {
   });
 }
 
+beforeAll(async () => {
+  testApi = await startTestApiServer(app);
+});
+
+afterAll(async () => {
+  await testApi.close();
+});
+
 beforeEach(() => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "emke-review-versioning-"));
   process.env.REVIEWS_DB_PATH = path.join(tempDir, "reviews.json");
@@ -185,8 +199,8 @@ describe("review submission versioning", () => {
       expect.objectContaining({ frameName: "round-1.png", submissionRound: 1 })
     ]);
 
-    await request(app).post(`/api/reviews/${taskId}/run-ai-review`).set(designerHeaders).send({});
-    await request(app).post(`/api/reviews/${taskId}/run-ai-review`).set(designerHeaders).send({});
+    await testRequest().post(`/api/reviews/${taskId}/run-ai-review`).set(designerHeaders).send({});
+    await testRequest().post(`/api/reviews/${taskId}/run-ai-review`).set(designerHeaders).send({});
 
     expect((await readDb()).submissions.filter((submission) => submission.taskId === taskId)).toHaveLength(1);
   });
@@ -226,7 +240,7 @@ describe("review submission versioning", () => {
     });
     expect((await readDb()).submissions).toHaveLength(0);
 
-    const started = await request(app).post("/api/reviews/figma-initial/start-ai-review").set(designerHeaders).send({});
+    const started = await testRequest().post("/api/reviews/figma-initial/start-ai-review").set(designerHeaders).send({});
     expect(started.status).toBe(202);
     expect((await readDb()).submissions).toEqual([
       expect.objectContaining({ taskId: "figma-initial", submissionRound: 1 })
@@ -239,7 +253,7 @@ describe("review submission versioning", () => {
         job.stage = "failed";
       });
     });
-    const retried = await request(app).post("/api/reviews/figma-initial/start-ai-review").set(designerHeaders).send({});
+    const retried = await testRequest().post("/api/reviews/figma-initial/start-ai-review").set(designerHeaders).send({});
     expect(retried.status).toBe(202);
     expect((await readDb()).submissions).toHaveLength(1);
   });
@@ -297,7 +311,7 @@ describe("review submission versioning", () => {
       });
     });
 
-    const resubmitted = await request(app)
+    const resubmitted = await testRequest()
       .post("/api/reviews/figma-resubmit/resubmit")
       .set(designerHeaders)
       .send({});
@@ -308,12 +322,12 @@ describe("review submission versioning", () => {
       ["Round 2 Hero", 2]
     ]);
 
-    const selected = await request(app)
+    const selected = await testRequest()
       .post("/api/reviews/figma-resubmit/select-frames")
       .set(designerHeaders)
       .send({ frameIds: [resubmitted.body.frames[0].id] });
     expect(selected.status).toBe(200);
-    const started = await request(app).post("/api/reviews/figma-resubmit/start-ai-review").set(designerHeaders).send({});
+    const started = await testRequest().post("/api/reviews/figma-resubmit/start-ai-review").set(designerHeaders).send({});
     expect(started.status).toBe(202);
     expect((await readDb()).submissions.map((submission) => submission.submissionRound)).toEqual([1, 2]);
   });
@@ -326,7 +340,7 @@ describe("review submission versioning", () => {
     const created = await createUpload(title);
     const taskId = created.body.task.id;
 
-    const run = await request(app).post(`/api/reviews/${taskId}/run-ai-review`).set(designerHeaders).send({});
+    const run = await testRequest().post(`/api/reviews/${taskId}/run-ai-review`).set(designerHeaders).send({});
     const db = await readDb();
     const task = db.tasks.find((item) => item.id === taskId);
     const result = db.results.find((item) => item.taskId === taskId);
@@ -340,7 +354,7 @@ describe("review submission versioning", () => {
   it("preserves V1 evidence when upload V2 is submitted and reads Frames by requested round", async () => {
     const created = await createUpload();
     const taskId = created.body.task.id;
-    await request(app).post(`/api/reviews/${taskId}/run-ai-review`).set(designerHeaders).send({});
+    await testRequest().post(`/api/reviews/${taskId}/run-ai-review`).set(designerHeaders).send({});
 
     const beforeResubmit = await readDb();
     const v1Frame = structuredClone(beforeResubmit.frames.find((frame) => frame.taskId === taskId));
@@ -352,7 +366,7 @@ describe("review submission versioning", () => {
       task.updatedAt = "2026-08-11T10:00:00.000Z";
     });
 
-    const resubmitted = await request(app)
+    const resubmitted = await testRequest()
       .post(`/api/reviews/${taskId}/resubmit`)
       .set(designerHeaders)
       .send({
@@ -369,15 +383,15 @@ describe("review submission versioning", () => {
     expect(afterResubmit.results.find((result) => result.taskId === taskId && result.submissionRound === 1)).toEqual(v1Result);
     expect(afterResubmit.issues.find((issue) => issue.taskId === taskId && issue.submissionRound === 1)).toEqual(v1Issue);
 
-    const currentDetail = await request(app).get(`/api/reviews/${taskId}`).set(designerHeaders);
-    const v1Detail = await request(app).get(`/api/reviews/${taskId}?round=1`).set(designerHeaders);
-    const v2Detail = await request(app).get(`/api/reviews/${taskId}?round=2`).set(designerHeaders);
+    const currentDetail = await testRequest().get(`/api/reviews/${taskId}`).set(designerHeaders);
+    const v1Detail = await testRequest().get(`/api/reviews/${taskId}?round=1`).set(designerHeaders);
+    const v2Detail = await testRequest().get(`/api/reviews/${taskId}?round=2`).set(designerHeaders);
     expect(currentDetail.body.frames.map((frame: any) => [frame.frameName, frame.submissionRound])).toEqual([["round-2.jpg", 2]]);
     expect(v1Detail.body.frames.map((frame: any) => [frame.frameName, frame.submissionRound])).toEqual([["round-1.png", 1]]);
     expect(v2Detail.body.frames.map((frame: any) => [frame.frameName, frame.submissionRound])).toEqual([["round-2.jpg", 2]]);
     expect(v2Detail.body.submissions.map((submission: any) => submission.submissionRound)).toEqual([1, 2]);
 
-    await request(app).post(`/api/reviews/${taskId}/run-ai-review`).set(designerHeaders).send({});
+    await testRequest().post(`/api/reviews/${taskId}/run-ai-review`).set(designerHeaders).send({});
     const completed = await readDb();
     expect(completed.tasks.find((task) => task.id === taskId)?.status).toBe("department_review");
     expect(completed.frames.filter((frame) => frame.taskId === taskId)).toHaveLength(2);
@@ -445,7 +459,7 @@ describe("review submission versioning", () => {
     await seedRoundQueryTask();
     const before = structuredClone(await readDb());
 
-    const response = await request(app)
+    const response = await testRequest()
       .get(`/api/reviews/round-query-task${query}`)
       .set(designerHeaders);
 
@@ -465,7 +479,7 @@ describe("review submission versioning", () => {
     await seedRoundQueryTask(currentRound, readableRounds);
     const before = structuredClone(await readDb());
 
-    const response = await request(app)
+    const response = await testRequest()
       .get(`/api/reviews/round-query-task${query}`)
       .set(designerHeaders);
 

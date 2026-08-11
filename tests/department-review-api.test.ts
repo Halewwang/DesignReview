@@ -1,10 +1,16 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import request from "supertest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { app, drainAiReviewJobsForTest } from "../server/index";
 import { createEmptyDb, mutateDb, readDb } from "../server/db";
+import { startTestApiServer } from "./helpers/testApiServer";
+
+let testApi: Awaited<ReturnType<typeof startTestApiServer>>;
+
+function testRequest() {
+  return testApi.request;
+}
 
 const departmentHeaders = headers("部门负责人", "Mina");
 const designerHeaders = headers("设计师", "Hale");
@@ -95,6 +101,14 @@ async function seedDepartmentTask(status = "department_review") {
   });
 }
 
+beforeAll(async () => {
+  testApi = await startTestApiServer(app);
+});
+
+afterAll(async () => {
+  await testApi.close();
+});
+
 beforeEach(async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "emke-department-review-"));
   process.env.REVIEWS_DB_PATH = path.join(tempDir, "reviews.json");
@@ -119,7 +133,7 @@ describe("department issue creation", () => {
   it("adds a distinguishable, auditable department issue and clamps its annotation to the canvas", async () => {
     const aiEvidenceBefore = structuredClone((await readDb()).issues.find((item) => item.id === "issue-ai-current"));
 
-    const response = await request(app)
+    const response = await testRequest()
       .post("/api/reviews/department-task/department-issues")
       .set(departmentHeaders)
       .send({
@@ -167,7 +181,7 @@ describe("department issue creation", () => {
       action: expect.stringContaining("补充人工检查发现的问题")
     }));
 
-    const detail = await request(app).get("/api/reviews/department-task").set(departmentHeaders);
+    const detail = await testRequest().get("/api/reviews/department-task").set(departmentHeaders);
     expect(detail.body.baseIssues.find((item: any) => item.id === response.body.issue.id)).toMatchObject({ origin: "department" });
     expect(detail.body.baseIssues.find((item: any) => item.id === "issue-ai-current")).toMatchObject({ origin: "ai", title: "AI original title" });
     expect(detail.body.issues.find((item: any) => item.id === response.body.issue.id)).toMatchObject({ excluded: false });
@@ -216,7 +230,7 @@ describe("department moderation history", () => {
     expect(db.issues.find((item) => item.id === "issue-ai-current")).toEqual(aiEvidenceBefore);
     expect(db.issueModerations.map((item) => item.action)).toEqual(["update", "exclude", "restore"]);
 
-    const detail = await request(app).get("/api/reviews/department-task").set(departmentHeaders);
+    const detail = await testRequest().get("/api/reviews/department-task").set(departmentHeaders);
     expect(detail.status).toBe(200);
     expect(detail.body.baseIssues.find((item: any) => item.id === "issue-ai-current")).toMatchObject({
       title: "AI original title",
@@ -238,10 +252,10 @@ describe("department moderation history", () => {
     const response = await moderate("issue-ai-current", { action: "exclude", reason: "排除误报" });
     expect(response.status).toBe(201);
 
-    const list = await request(app).get("/api/reviews").set(departmentHeaders);
+    const list = await testRequest().get("/api/reviews").set(departmentHeaders);
     expect(list.body.find((item: any) => item.id === "department-task")).toMatchObject({ issueCount: 1, mustFixCount: 0 });
 
-    const detail = await request(app).get("/api/reviews/department-task").set(departmentHeaders);
+    const detail = await testRequest().get("/api/reviews/department-task").set(departmentHeaders);
     expect(detail.body.issueCount).toBe(1);
     expect(detail.body.mustFixCount).toBe(0);
     expect(detail.body.issues.filter((item: any) => item.submissionRound === 2).map((item: any) => item.id)).toEqual(["issue-ai-secondary"]);
@@ -261,7 +275,7 @@ describe("department moderation history", () => {
       changes: { annotationSuggestion: { type: "point", xPercent: 44, yPercent: 55 } }
     })).status).toBe(201);
 
-    const detail = await request(app).get("/api/reviews/department-task").set(departmentHeaders);
+    const detail = await testRequest().get("/api/reviews/department-task").set(departmentHeaders);
     expect(detail.body.effectiveIssues.find((item: any) => item.id === "issue-ai-current").annotationSuggestion).toMatchObject({
       type: "point",
       xPercent: 44,
@@ -279,7 +293,7 @@ describe("department moderation history", () => {
       }
     })).status).toBe(201);
 
-    const detail = await request(app).get("/api/reviews/department-task").set(departmentHeaders);
+    const detail = await testRequest().get("/api/reviews/department-task").set(departmentHeaders);
     expect(detail.body.effectiveIssues.find((item: any) => item.id === "issue-ai-current").annotationSuggestion).toMatchObject({
       type: "rect",
       xPercent: 7,
@@ -303,7 +317,7 @@ describe("department moderation history", () => {
       }) as any);
     });
 
-    const detail = await request(app).get("/api/reviews/department-task").set(departmentHeaders);
+    const detail = await testRequest().get("/api/reviews/department-task").set(departmentHeaders);
     expect(detail.body.effectiveIssues.find((item: any) => item.id === "department-origin-special-location")).toMatchObject({
       origin: "department",
       locationDescription: "主视觉右侧卖点区域",
@@ -362,11 +376,11 @@ describe("department moderation history", () => {
 describe("department moderation boundaries", () => {
   it("allows only department reviewers during department review", async () => {
     for (const roleHeaders of [designerHeaders, operationHeaders, adminHeaders]) {
-      const add = await request(app)
+      const add = await testRequest()
         .post("/api/reviews/department-task/department-issues")
         .set(roleHeaders)
         .send(validDepartmentIssue());
-      const moderation = await request(app)
+      const moderation = await testRequest()
         .post("/api/reviews/department-task/issues/issue-ai-current/moderations")
         .set(roleHeaders)
         .send({ submissionRound: 2, action: "exclude", reason: "not allowed" });
@@ -375,7 +389,7 @@ describe("department moderation boundaries", () => {
     }
 
     await seedDepartmentTask("operation_review");
-    expect((await request(app)
+    expect((await testRequest()
       .post("/api/reviews/department-task/department-issues")
       .set(departmentHeaders)
       .send(validDepartmentIssue())).status).toBe(409);
@@ -383,11 +397,11 @@ describe("department moderation boundaries", () => {
   });
 
   it("rejects stale rounds, historical issues, other tasks, and foreign frames", async () => {
-    expect((await request(app)
+    expect((await testRequest()
       .post("/api/reviews/department-task/department-issues")
       .set(departmentHeaders)
       .send({ ...validDepartmentIssue(), submissionRound: 1 })).status).toBe(409);
-    expect((await request(app)
+    expect((await testRequest()
       .post("/api/reviews/department-task/department-issues")
       .set(departmentHeaders)
       .send({ ...validDepartmentIssue(), frameId: "frame-v1" })).status).toBe(400);
@@ -413,7 +427,7 @@ describe("department moderation boundaries", () => {
       db.issues.push(legacyIssue);
     });
 
-    const v2List = await request(app).get("/api/reviews").set(departmentHeaders);
+    const v2List = await testRequest().get("/api/reviews").set(departmentHeaders);
     expect(v2List.body.find((item: any) => item.id === "department-task")).toMatchObject({ issueCount: 2, mustFixCount: 1 });
 
     await mutateDb((db) => {
@@ -428,7 +442,7 @@ describe("department moderation boundaries", () => {
     });
     expect(response.status).toBe(201);
 
-    const detail = await request(app).get("/api/reviews/department-task?round=1").set(departmentHeaders);
+    const detail = await testRequest().get("/api/reviews/department-task?round=1").set(departmentHeaders);
     expect(detail.body.baseIssues.find((item: any) => item.id === "legacy-v1-api")).toMatchObject({
       submissionRound: 1,
       title: "Legacy V1 API issue",
@@ -463,7 +477,7 @@ describe("department moderation boundaries", () => {
       { ...validDepartmentIssue(), annotationSuggestion: { type: "rect", xPercent: 50, yPercent: 50, heightPercent: 10 } }
     ];
     for (const body of invalidCreates) {
-      const response = await request(app)
+      const response = await testRequest()
         .post("/api/reviews/department-task/department-issues")
         .set(departmentHeaders)
         .send(body);
@@ -496,7 +510,7 @@ describe("department moderation boundaries", () => {
       { ...validDepartmentIssue(), id: "client-controlled" }
     ];
     for (const body of invalidCreates) {
-      const response = await request(app)
+      const response = await testRequest()
         .post("/api/reviews/department-task/department-issues")
         .set(departmentHeaders)
         .send(body);
@@ -606,7 +620,7 @@ function validDepartmentIssue() {
 }
 
 function moderate(issueId: string, body: Record<string, unknown>) {
-  return request(app)
+  return testRequest()
     .post(`/api/reviews/department-task/issues/${issueId}/moderations`)
     .set(departmentHeaders)
     .send({ submissionRound: 2, ...body });

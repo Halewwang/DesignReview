@@ -2,8 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import request from "supertest";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const firewallMocks = vi.hoisted(() => ({
   checkRateLimit: vi.fn<typeof import("@vercel/firewall").checkRateLimit>()
@@ -19,6 +18,13 @@ import {
   resetFinalReviewRateLimitsForTest
 } from "../server/index";
 import { createEmptyDb, mutateDb, readDb } from "../server/db";
+import { startTestApiServer } from "./helpers/testApiServer";
+
+let testApi: Awaited<ReturnType<typeof startTestApiServer>>;
+
+function testRequest() {
+  return testApi.request;
+}
 
 const DEV_FINAL_REVIEW_LINK_SECRET = "development-only-final-review-secret-change-me";
 const TEST_SECRET = "e40894e5ad1b516c4f3ac71059aa695cdd59801e9414f4d2d6fec15a303347ee";
@@ -302,7 +308,7 @@ async function seedFinalReview(options: {
 }
 
 async function internalShare(headersValue = designerHeaders) {
-  return request(app)
+  return testRequest()
     .get("/api/reviews/final-task/final-share")
     .query({ submissionRound: 2 })
     .set(headersValue);
@@ -324,21 +330,21 @@ function publicLinkParts(linkCredential: string) {
 
 function publicGet(linkCredential: string, suffix = "") {
   const { publicId, signature } = publicLinkParts(linkCredential);
-  return request(app)
+  return testRequest()
     .get(`/api/final-review/${publicId}${suffix}`)
     .set("X-Final-Review-Signature", signature);
 }
 
 function publicPost(linkCredential: string, suffix: string) {
   const { publicId, signature } = publicLinkParts(linkCredential);
-  return request(app)
+  return testRequest()
     .post(`/api/final-review/${publicId}${suffix}`)
     .set("X-Final-Review-Signature", signature);
 }
 
 function publicPatch(linkCredential: string, suffix: string) {
   const { publicId, signature } = publicLinkParts(linkCredential);
-  return request(app)
+  return testRequest()
     .patch(`/api/final-review/${publicId}${suffix}`)
     .set("X-Final-Review-Signature", signature);
 }
@@ -379,6 +385,14 @@ function collectNestedKeys(value: unknown, keys: string[] = []) {
   }
   return keys;
 }
+
+beforeAll(async () => {
+  testApi = await startTestApiServer(app);
+});
+
+afterAll(async () => {
+  await testApi.close();
+});
 
 beforeEach(async () => {
   testTempDir = fs.mkdtempSync(path.join(os.tmpdir(), "emke-final-review-"));
@@ -695,7 +709,7 @@ describe("secure final-review share credentials", () => {
     ]));
     expect((await publicGet(expectedCredential())).status).toBe(410);
     expect((await publicGet(expectedCredential("v1-expired-public-id"))).status).toBe(410);
-    const renew = await request(app)
+    const renew = await testRequest()
       .post("/api/reviews/final-task/final-share/renew")
       .set(designerHeaders)
       .send({ submissionRound: 2, reason: "This old v1 bearer must never reactivate." });
@@ -798,14 +812,14 @@ describe("secure final-review share credentials", () => {
     expect((await readDb()).finalReviewShares[0]).not.toHaveProperty("signature");
     expect((await readDb()).finalReviewShares[0]).not.toHaveProperty("credential");
 
-    const publicRequest = request(app)
+    const publicRequest = testRequest()
       .get("/api/final-review/stable-public-id")
       .set("X-Final-Review-Signature", signature);
     const publicResponse = await publicRequest;
     expect(publicResponse.status).toBe(200);
     expect(publicResponse.request.url).not.toContain(signature);
     expect(publicResponse.request.url).not.toContain("?");
-    expect((await request(app).get(`/api/final-review/${expectedCredential()}`)).status).toBe(404);
+    expect((await testRequest().get(`/api/final-review/${expectedCredential()}`)).status).toBe(404);
   });
 
   it("rejects every invalid production secret format at the share-creation entrance using local durable JSON", async () => {
@@ -830,7 +844,7 @@ describe("secure final-review share credentials", () => {
       if (invalidSecret === undefined) delete process.env.FINAL_REVIEW_LINK_SECRET;
       else process.env.FINAL_REVIEW_LINK_SECRET = invalidSecret;
 
-      const response = await request(app)
+      const response = await testRequest()
         .post("/api/reviews/final-task/workflow-actions")
         .set(operationsHeaders)
         .send({ action: "submit_operations", submissionRound: 2 });
@@ -841,7 +855,7 @@ describe("secure final-review share credentials", () => {
     }
 
     process.env.FINAL_REVIEW_LINK_SECRET = TEST_SECRET;
-    const valid = await request(app)
+    const valid = await testRequest()
       .post("/api/reviews/final-task/workflow-actions")
       .set(operationsHeaders)
       .send({ action: "submit_operations", submissionRound: 2 });
@@ -887,7 +901,7 @@ describe("secure final-review share credentials", () => {
   it("exempts only the exact known public route family from internal session access", async () => {
     const linkCredential = expectedCredential();
     const publicRead = await publicGet(linkCredential, ``);
-    const lookalike = await request(app).get(`/api/final-reviewx/${publicLinkParts(linkCredential).publicId}`);
+    const lookalike = await testRequest().get(`/api/final-reviewx/${publicLinkParts(linkCredential).publicId}`);
     const unknownNested = await publicPost(linkCredential, `/settings`).send({});
 
     expect(publicRead.status).toBe(200);
@@ -901,7 +915,7 @@ describe("secure final-review share credentials", () => {
     const malformedUnknown = await publicPost(linkCredential, `/settings`)
       .set("Content-Type", "application/json")
       .send('{"large":');
-    const oversizedWrongMethod = await request(app)
+    const oversizedWrongMethod = await testRequest()
       .put(`/api/final-review/${publicLinkParts(linkCredential).publicId}/claim`)
       .set("X-Final-Review-Signature", publicLinkParts(linkCredential).signature)
       .send({ large: "x".repeat(40_000) });
@@ -924,7 +938,7 @@ describe("secure final-review share credentials", () => {
 
   it("rejects malformed credentials before storage reads and bad signatures before any durable mutation", async () => {
     const readSpy = vi.spyOn(fs, "readFileSync");
-    const malformed = await request(app).get("/api/final-review/not-a-credential");
+    const malformed = await testRequest().get("/api/final-review/not-a-credential");
     expect(malformed.status).toBe(404);
     expect(readSpy).not.toHaveBeenCalled();
     readSpy.mockRestore();
@@ -940,27 +954,27 @@ describe("secure final-review share credentials", () => {
     delete process.env.FINAL_REVIEW_SOURCE_RATE_LIMIT_ID;
     const readSpy = vi.spyOn(fs, "readFileSync");
 
-    const missingRule = await request(app).get("/api/final-review/x");
+    const missingRule = await testRequest().get("/api/final-review/x");
     expect(missingRule.status).toBe(503);
     expect(readSpy).not.toHaveBeenCalled();
     expect(firewallMocks.checkRateLimit).not.toHaveBeenCalled();
 
     process.env.FINAL_REVIEW_SOURCE_RATE_LIMIT_ID = "final-review-source";
     delete process.env.FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID;
-    const missingCredentialRule = await request(app).get("/api/final-review/x");
+    const missingCredentialRule = await testRequest().get("/api/final-review/x");
     expect(missingCredentialRule.status).toBe(503);
     expect(readSpy).not.toHaveBeenCalled();
     expect(firewallMocks.checkRateLimit).not.toHaveBeenCalled();
 
     process.env.FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID = "final-review-source";
-    const duplicateRuleIds = await request(app).get("/api/final-review/x");
+    const duplicateRuleIds = await testRequest().get("/api/final-review/x");
     expect(duplicateRuleIds.status).toBe(503);
     expect(readSpy).not.toHaveBeenCalled();
     expect(firewallMocks.checkRateLimit).not.toHaveBeenCalled();
 
     process.env.FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID = "final-review-source-credential";
     firewallMocks.checkRateLimit.mockResolvedValueOnce({ rateLimited: true });
-    const sourceLimited = await request(app)
+    const sourceLimited = await testRequest()
       .post("/api/final-review/not-valid/claim")
       .set("Content-Type", "application/json")
       .send(`{"large":"${"x".repeat(40_000)}`);
@@ -971,8 +985,8 @@ describe("secure final-review share credentials", () => {
     delete process.env.VERCEL;
     process.env.FINAL_REVIEW_IP_RATE_LIMIT_MAX = "1";
     resetFinalReviewRateLimitsForTest();
-    const firstMalformed = await request(app).get("/api/final-review/a");
-    const repeatedMalformed = await request(app).get("/api/final-review/b");
+    const firstMalformed = await testRequest().get("/api/final-review/a");
+    const repeatedMalformed = await testRequest().get("/api/final-review/b");
     expect([firstMalformed.status, repeatedMalformed.status]).toEqual([404, 429]);
     expect(readSpy).not.toHaveBeenCalled();
     readSpy.mockRestore();
@@ -1196,7 +1210,7 @@ describe("secure final-review share credentials", () => {
     ];
 
     for (const candidate of paths) {
-      const response = await request(app)
+      const response = await testRequest()
         .post(candidate)
         .set("Content-Type", "application/json")
         .send(`{"large":"${"x".repeat(40_000)}`);
@@ -1264,7 +1278,7 @@ describe("internal final-share lifecycle", () => {
     }
     expect((await internalShare(otherDesignerHeaders)).status).toBe(403);
 
-    const staleRound = await request(app)
+    const staleRound = await testRequest()
       .get("/api/reviews/final-task/final-share")
       .query({ submissionRound: 1 })
       .set(designerHeaders);
@@ -1311,7 +1325,7 @@ describe("internal final-share lifecycle", () => {
 
   it("regenerates a random seven-day share, revokes the old link, and can revoke the replacement", async () => {
     const oldCredential = await credential();
-    const regenerated = await request(app)
+    const regenerated = await testRequest()
       .post("/api/reviews/final-task/final-share/regenerate")
       .set(designerHeaders)
       .send({ submissionRound: 2 });
@@ -1324,7 +1338,7 @@ describe("internal final-share lifecycle", () => {
     expect(await publicGet(oldCredential, ``)).toMatchObject({ status: 410 });
     expect(await publicGet(regeneratedCredential, ``)).toMatchObject({ status: 200 });
 
-    const revoked = await request(app)
+    const revoked = await testRequest()
       .post("/api/reviews/final-task/final-share/revoke")
       .set(designerHeaders)
       .send({ submissionRound: 2 });
@@ -1343,7 +1357,7 @@ describe("internal final-share lifecycle", () => {
     await addAnnotation(linkCredential, { kind: "must_fix", comment: "This must be resolved." });
     const before = structuredClone(await readDb());
 
-    const response = await request(app)
+    const response = await testRequest()
       .post("/api/reviews/final-task/final-share/regenerate")
       .set(designerHeaders)
       .send({ submissionRound: 2 });
@@ -1358,7 +1372,7 @@ describe("internal final-share lifecycle", () => {
     await addAnnotation(linkCredential, { kind: "must_fix", comment: "Keep the blocking draft." });
     vi.setSystemTime(new Date("2026-08-19T10:00:00.000Z"));
 
-    const response = await request(app)
+    const response = await testRequest()
       .post("/api/reviews/final-task/final-share/regenerate")
       .set(designerHeaders)
       .send({ submissionRound: 2 });
@@ -1393,7 +1407,7 @@ describe("internal final-share lifecycle", () => {
       for (const roleCase of roleCases) {
         await seedFinalReview(operation.seed);
         const before = structuredClone(await readDb());
-        const response = await request(app)
+        const response = await testRequest()
           .post(`/api/reviews/final-task/final-share/${operation.action}`)
           .set(roleCase.headers ?? {})
           .send({ submissionRound: 2, ...(operation.reason ? { reason: operation.reason } : {}) });
@@ -1409,7 +1423,7 @@ describe("internal final-share lifecycle", () => {
     for (const shareStatus of rejectedStates) {
       await seedFinalReview({ shareStatus });
       const before = structuredClone(await readDb());
-      const response = await request(app)
+      const response = await testRequest()
         .post("/api/reviews/final-task/final-share/renew")
         .set(designerHeaders)
         .send({ submissionRound: 2, reason: `Do not renew ${shareStatus}.` });
@@ -1437,7 +1451,7 @@ describe("internal final-share lifecycle", () => {
       });
     });
     const pausedBefore = structuredClone(await readDb());
-    const paused = await request(app)
+    const paused = await testRequest()
       .post("/api/reviews/final-task/final-share/renew")
       .set(designerHeaders)
       .send({ submissionRound: 2, reason: "Paused links cannot be renewed." });
@@ -1448,7 +1462,7 @@ describe("internal final-share lifecycle", () => {
   it("requires a second renew request after reconciling an elapsed active share to expired", async () => {
     vi.setSystemTime(new Date("2026-08-19T10:15:00.000Z"));
 
-    const first = await request(app)
+    const first = await testRequest()
       .post("/api/reviews/final-task/final-share/renew")
       .set(designerHeaders)
       .send({ submissionRound: 2, reason: "Resume after the stored active link is reconciled." });
@@ -1464,7 +1478,7 @@ describe("internal final-share lifecycle", () => {
     ]);
     expect(db.logs.some((item) => item.action.includes("续期同一终审分享"))).toBe(false);
 
-    const second = await request(app)
+    const second = await testRequest()
       .post("/api/reviews/final-task/final-share/renew")
       .set(designerHeaders)
       .send({ submissionRound: 2, reason: "Resume after the stored active link is reconciled." });
@@ -1492,7 +1506,7 @@ describe("internal final-share lifecycle", () => {
     });
     vi.setSystemTime(new Date("2026-08-19T10:30:00.000Z"));
 
-    const response = await request(app)
+    const response = await testRequest()
       .post("/api/reviews/final-task/final-share/renew")
       .set(designerHeaders)
       .send({ submissionRound: 2, reason: "This round is ambiguous." });
@@ -1511,7 +1525,7 @@ describe("internal final-share lifecycle", () => {
     vi.setSystemTime(new Date("2026-08-19T10:00:00.000Z"));
     expect((await publicGet(linkCredential, ``)).status).toBe(410);
 
-    const renewed = await request(app)
+    const renewed = await testRequest()
       .post("/api/reviews/final-task/final-share/renew")
       .set(designerHeaders)
       .send({ submissionRound: 2, reason: "The original final reviewer needs one more day to finish." });
@@ -1551,7 +1565,7 @@ describe("internal final-share lifecycle", () => {
     vi.setSystemTime(new Date("2026-08-19T11:00:00.000Z"));
     expect((await publicGet(linkCredential, ``)).status).toBe(410);
 
-    const renewed = await request(app)
+    const renewed = await testRequest()
       .post("/api/reviews/final-task/final-share/renew")
       .set(designerHeaders)
       .send({ submissionRound: 2, reason: "Continue the same blocking review with the same reviewer." });
@@ -1587,7 +1601,7 @@ describe("internal final-share lifecycle", () => {
     vi.setSystemTime(new Date("2026-08-19T11:30:00.000Z"));
     expect((await publicGet(linkCredential, ``)).status).toBe(410);
 
-    const renewed = await request(app)
+    const renewed = await testRequest()
       .post("/api/reviews/final-task/final-share/renew")
       .set(designerHeaders)
       .send({ submissionRound: 2, reason: "Resume the only link that owns a current draft." });
@@ -1607,7 +1621,7 @@ describe("internal final-share lifecycle", () => {
     vi.setSystemTime(new Date("2026-08-19T12:00:00.000Z"));
     expect((await publicGet(linkCredential, ``)).status).toBe(410);
 
-    const revoked = await request(app)
+    const revoked = await testRequest()
       .post("/api/reviews/final-task/final-share/revoke")
       .set(designerHeaders)
       .send({ submissionRound: 2, reason: "The link was exposed and must be replaced immediately." });
@@ -1631,7 +1645,7 @@ describe("internal final-share lifecycle", () => {
     expect(db.logs[0].action).toContain("2");
     expect((await publicGet(linkCredential, ``)).status).toBe(410);
 
-    const regenerated = await request(app)
+    const regenerated = await testRequest()
       .post("/api/reviews/final-task/final-share/regenerate")
       .set(designerHeaders)
       .send({ submissionRound: 2 });
@@ -1679,7 +1693,7 @@ describe("internal final-share lifecycle", () => {
       }
     });
 
-    const revoked = await request(app)
+    const revoked = await testRequest()
       .post("/api/reviews/final-task/final-share/revoke")
       .set(designerHeaders)
       .send({ submissionRound: 2, reason: "Emergency recovery from duplicate live links." });
@@ -1693,7 +1707,7 @@ describe("internal final-share lifecycle", () => {
       expect.objectContaining({ status: "cancelled", draft: false, cancelledReason: "Emergency recovery from duplicate live links." })
     ]);
     expect(db.logs[0].action).toContain("3 条终审分享");
-    expect((await request(app)
+    expect((await testRequest()
       .post("/api/reviews/final-task/final-share/regenerate")
       .set(designerHeaders)
       .send({ submissionRound: 2 })).status).toBe(200);
@@ -1729,7 +1743,7 @@ describe("internal final-share lifecycle", () => {
       }
     });
 
-    const revoked = await request(app)
+    const revoked = await testRequest()
       .post("/api/reviews/final-task/final-share/revoke")
       .set(designerHeaders)
       .send({ submissionRound: 2, reason: "Cancel every abandoned expired draft." });
@@ -1739,7 +1753,7 @@ describe("internal final-share lifecycle", () => {
     expect(revoked.body).toMatchObject({ cancelledDraftCount: 2, retiredShareCount: 2 });
     expect(db.finalReviewShares.map((share) => share.status)).toEqual(["revoked", "revoked"]);
     expect(db.finalReviewAnnotations.every((annotation) => annotation.status === "cancelled" && !annotation.draft)).toBe(true);
-    expect((await request(app)
+    expect((await testRequest()
       .post("/api/reviews/final-task/final-share/regenerate")
       .set(designerHeaders)
       .send({ submissionRound: 2 })).status).toBe(200);
@@ -1779,7 +1793,7 @@ describe("internal final-share lifecycle", () => {
       });
     });
 
-    const revoked = await request(app)
+    const revoked = await testRequest()
       .post("/api/reviews/final-task/final-share/revoke")
       .set(operationsHeaders)
       .send({ submissionRound: 2, reason: "The paused link was exposed; cancel the supplement request." });
@@ -1794,7 +1808,7 @@ describe("internal final-share lifecycle", () => {
     ]);
     expect(db.logs[0].action).toContain("结束 2 条运营补充");
     expect(db.logs[0].action).toContain("The paused link was exposed");
-    expect((await request(app)
+    expect((await testRequest()
       .post("/api/reviews/final-task/final-share/regenerate")
       .set(designerHeaders)
       .send({ submissionRound: 2 })).status).toBe(200);
@@ -1830,7 +1844,7 @@ describe("internal final-share lifecycle", () => {
         });
       });
       const before = structuredClone(await readDb());
-      const response = await request(app)
+      const response = await testRequest()
         .post("/api/reviews/final-task/final-share/revoke")
         .set(roleCase.headers ?? {})
         .send({ submissionRound: 2, reason: "Cancel the paused supplement safely." });
@@ -1875,7 +1889,7 @@ describe("internal final-share lifecycle", () => {
       });
     });
 
-    const response = await request(app)
+    const response = await testRequest()
       .post("/api/reviews/final-task/final-share/revoke")
       .set(operationsHeaders)
       .send({ submissionRound: 2, reason: "Attempt anomalous paused recovery." });
@@ -1899,7 +1913,7 @@ describe("internal final-share lifecycle", () => {
     await publicPost(oldCredential, `/submit-feedback`)
       .send({ reviewerName: "Fiona" });
 
-    const regenerated = await request(app)
+    const regenerated = await testRequest()
       .post("/api/reviews/final-task/final-share/regenerate")
       .set(designerHeaders)
       .send({ submissionRound: 2 });
@@ -1948,7 +1962,7 @@ describe("public share state and payload", () => {
     expect(allExpired.body).toMatchObject({ state: "expired" });
     expect((await readDb()).finalReviewShares.map((share) => share.status)).toEqual(["expired", "expired"]);
 
-    const regenerated = await request(app)
+    const regenerated = await testRequest()
       .post("/api/reviews/final-task/final-share/regenerate")
       .set(designerHeaders)
       .send({ submissionRound: 2 });
@@ -2299,7 +2313,7 @@ describe("public share state and payload", () => {
     expect(payload.status).toBe(200);
     expect(payload.body.finalAnnotations).toEqual([]);
     expect(JSON.stringify(payload.body)).not.toContain("Malformed submission secret");
-    const internalDetail = await request(app).get("/api/reviews/final-task").set(designerHeaders);
+    const internalDetail = await testRequest().get("/api/reviews/final-task").set(designerHeaders);
     expect(internalDetail.body.finalReviewAnnotations).toEqual([]);
 
     await claim(expectedCredential());
@@ -2412,7 +2426,7 @@ describe("claim and annotation drafts", () => {
     await addAnnotation(linkCredential, { comment: "Private draft until submit" });
 
     const publicDraft = await publicGet(linkCredential, ``);
-    const internalBeforeSubmit = await request(app)
+    const internalBeforeSubmit = await testRequest()
       .get("/api/reviews/final-task?round=2")
       .set(designerHeaders);
     expect(publicDraft.body.finalAnnotations).toEqual([
@@ -2422,7 +2436,7 @@ describe("claim and annotation drafts", () => {
 
     await publicPost(linkCredential, `/submit-feedback`)
       .send({ reviewerName: "Fiona" });
-    const internalAfterSubmit = await request(app)
+    const internalAfterSubmit = await testRequest()
       .get("/api/reviews/final-task?round=2")
       .set(designerHeaders);
     expect(internalAfterSubmit.body.finalReviewAnnotations).toEqual([
@@ -2586,7 +2600,7 @@ describe("feedback, supplement, and approval mutations", () => {
       status: "open"
     })]);
     expect(db.logs[0]).toMatchObject({ actorName: "Fiona", actorRole: "终审人员" });
-    const internalDetail = await request(app)
+    const internalDetail = await testRequest()
       .get("/api/reviews/final-task?round=2")
       .set(designerHeaders);
     expect(internalDetail.status).toBe(200);
@@ -2630,7 +2644,7 @@ describe("feedback, supplement, and approval mutations", () => {
     expect(await publicGet(linkCredential, ``)).toMatchObject({ status: 423 });
 
     vi.setSystemTime(new Date("2026-08-12T12:00:00.000Z"));
-    const completed = await request(app)
+    const completed = await testRequest()
       .post("/api/reviews/final-task/workflow-actions")
       .set(operationsHeaders)
       .send({ action: "complete_review_supplement", submissionRound: 2 });
@@ -2824,7 +2838,7 @@ describe("feedback, supplement, and approval mutations", () => {
     await seedFinalReview({ status: "needs_revision", shareStatus: "active" });
     await mutateDb((db) => { db.finalReviewShares[0].outcome = "approved"; });
 
-    const withdrawn = await request(app)
+    const withdrawn = await testRequest()
       .post("/api/reviews/final-task/withdraw")
       .set(designerHeaders);
     let db = await readDb();
@@ -2840,7 +2854,7 @@ describe("feedback, supplement, and approval mutations", () => {
 
     await seedFinalReview({ status: "archived", shareStatus: "paused" });
     await mutateDb((db) => { db.finalReviewShares[0].outcome = "revision_requested"; });
-    const voided = await request(app)
+    const voided = await testRequest()
       .delete("/api/reviews/final-task")
       .set(designerHeaders);
     db = await readDb();

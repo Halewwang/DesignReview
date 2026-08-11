@@ -2,7 +2,7 @@
 
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearFinalReviewSignature,
   createFinalReviewApi,
@@ -15,6 +15,8 @@ import { FinalReviewPage } from "../src/final-review/FinalReviewPage";
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: Root | null = null;
+let consoleErrors: string[] = [];
+const originalConsoleError = console.error.bind(console);
 
 const payload: FinalReviewPayload = {
   state: "active",
@@ -146,16 +148,26 @@ async function renderPage(finalApi: FinalReviewApi, credentialAvailable = true) 
   return host;
 }
 
-function setValue(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
-  const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value");
-  descriptor?.set?.call(element, value);
-  element.dispatchEvent(new Event("input", { bubbles: true }));
-  element.dispatchEvent(new Event("change", { bubbles: true }));
+async function setValue(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
+  await act(async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value");
+    descriptor?.set?.call(element, value);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+  });
 }
 
 function button(host: HTMLElement, text: string) {
   return [...host.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.includes(text));
 }
+
+beforeEach(() => {
+  consoleErrors = [];
+  vi.spyOn(console, "error").mockImplementation((...args) => {
+    consoleErrors.push(args.map(String).join(" "));
+    originalConsoleError(...args);
+  });
+});
 
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());
@@ -167,9 +179,11 @@ afterEach(async () => {
   sessionStorage.clear();
   localStorage.clear();
   history.replaceState(null, "", "/");
+  const actWarnings = consoleErrors.filter((message) => message.includes("not wrapped in act"));
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.resetModules();
+  expect(actWarnings).toEqual([]);
 });
 
 describe("final-review route credential isolation", () => {
@@ -364,6 +378,26 @@ describe("no-login final-review page", () => {
     expect(host.textContent).not.toContain("系统设置");
   });
 
+  it("keeps unnamed public issues accessible without showing a placeholder title or raw marker prose", async () => {
+    const unnamed = structuredClone(payload);
+    unnamed.effectiveIssues[0].title = "未命名问题";
+    unnamed.effectiveIssues[0].description = "这是一段刻意不应成为标题的审核说明文字".repeat(6);
+    unnamed.effectiveIssues[0].locationDescription = "见画面标注 #1 · 未指定区域";
+
+    const host = await renderPage(api({ load: vi.fn(async () => unnamed) }));
+    const issueCard = host.querySelector<HTMLElement>(".final-review-issue-card")!;
+
+    expect(issueCard.getAttribute("aria-label")).toBe("问题标注 1");
+    expect(issueCard.querySelector("strong")).toBeNull();
+    expect(issueCard.textContent).not.toContain("未命名问题");
+    expect(issueCard.textContent).toContain("位置: 标注 1");
+    expect(issueCard.textContent).not.toContain("见画面标注 #1 · 未指定区域");
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="English"]')!.click());
+    expect(issueCard.getAttribute("aria-label")).toBe("Issue annotation 1");
+    expect(issueCard.textContent).toContain("Location: Annotation 1");
+  });
+
   it("shows a safe local invalid state without making a request when no signature can be recovered", async () => {
     const finalApi = api();
     const host = await renderPage(finalApi, false);
@@ -414,7 +448,7 @@ describe("no-login final-review page", () => {
     const host = await renderPage(finalApi);
 
     expect(host.querySelector(".final-review-annotation-form")).toBeNull();
-    await act(async () => setValue(host.querySelector<HTMLInputElement>('[name="reviewer-name"]')!, "Fiona"));
+    await setValue(host.querySelector<HTMLInputElement>('[name="reviewer-name"]')!, "Fiona");
     await act(async () => button(host, "开始终审")!.click());
     await act(async () => undefined);
 
@@ -478,7 +512,7 @@ describe("no-login final-review page", () => {
     await act(async () => secondaryFrame.click());
     expect(host.querySelector<HTMLSelectElement>('[name="annotation-frame"]')?.value).toBe("frame-current");
 
-    setValue(host.querySelector<HTMLInputElement>('[name="annotation-x"]')!, "42");
+    await setValue(host.querySelector<HTMLInputElement>('[name="annotation-x"]')!, "42");
     await act(async () => host.querySelector<HTMLFormElement>(".final-review-annotation-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     await act(async () => undefined);
 
@@ -610,9 +644,9 @@ describe("no-login final-review page", () => {
     const keyboardTarget = host.querySelector<HTMLElement>(".final-review-draw-layer")!;
     await act(async () => keyboardTarget.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" })));
     await act(async () => keyboardTarget.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" })));
-    setValue(host.querySelector<HTMLInputElement>('[name="annotation-x"]')!, "35");
-    setValue(host.querySelector<HTMLInputElement>('[name="annotation-y"]')!, "45");
-    setValue(host.querySelector<HTMLTextAreaElement>('[name="annotation-comment"]')!, "Exact-position feedback");
+    await setValue(host.querySelector<HTMLInputElement>('[name="annotation-x"]')!, "35");
+    await setValue(host.querySelector<HTMLInputElement>('[name="annotation-y"]')!, "45");
+    await setValue(host.querySelector<HTMLTextAreaElement>('[name="annotation-comment"]')!, "Exact-position feedback");
     await act(async () => host.querySelector<HTMLFormElement>(".final-review-annotation-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     await act(async () => undefined);
 
@@ -646,7 +680,7 @@ describe("no-login final-review page", () => {
     expect(host.textContent).toContain("请填写重新分类原因");
     expect(finalApi.updateAnnotation).not.toHaveBeenCalled();
 
-    setValue(host.querySelector<HTMLTextAreaElement>('[name="reclassification-reason"]')!, "Evidence already covers the mandatory requirement.");
+    await setValue(host.querySelector<HTMLTextAreaElement>('[name="reclassification-reason"]')!, "Evidence already covers the mandatory requirement.");
     await act(async () => button(host, "改为补充意见")!.click());
     await act(async () => undefined);
     expect(finalApi.updateAnnotation).toHaveBeenCalledWith("annotation-draft", expect.objectContaining({
@@ -688,7 +722,7 @@ describe("no-login final-review page", () => {
       submitFeedback: vi.fn(async () => ({ state: "revision_requested", outcome: "revision_requested", completedAt: "2026-08-11T10:00:00.000Z", annotations: [] }))
     });
     host = await renderPage(mustFixApi);
-    setValue(host.querySelector<HTMLTextAreaElement>('[name="design-return-reason"]')!, "Correct the unsupported claim before publication.");
+    await setValue(host.querySelector<HTMLTextAreaElement>('[name="design-return-reason"]')!, "Correct the unsupported claim before publication.");
     await act(async () => button(host, "退回设计修改")!.click());
     await act(async () => undefined);
     expect(mustFixApi.submitFeedback).toHaveBeenCalledWith("Fiona", "Correct the unsupported claim before publication.");
@@ -701,7 +735,7 @@ describe("no-login final-review page", () => {
     claimed.share.reviewerName = "Fiona";
     const finalApi = api({ load: vi.fn(async () => claimed) });
     const host = await renderPage(finalApi);
-    setValue(host.querySelector<HTMLTextAreaElement>('[name="operations-supplement-reason"]')!, "Please add channel evidence.");
+    await setValue(host.querySelector<HTMLTextAreaElement>('[name="operations-supplement-reason"]')!, "Please add channel evidence.");
     await act(async () => button(host, "请求运营补充")!.click());
     await act(async () => undefined);
 
@@ -769,7 +803,7 @@ describe("no-login final-review page", () => {
     });
     const host = await renderPage(finalApi);
 
-    setValue(host.querySelector<HTMLTextAreaElement>('[name="annotation-comment"]')!, "Concurrent feedback");
+    await setValue(host.querySelector<HTMLTextAreaElement>('[name="annotation-comment"]')!, "Concurrent feedback");
     await act(async () => host.querySelector<HTMLFormElement>(".final-review-annotation-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     await act(async () => undefined);
 
@@ -831,7 +865,7 @@ describe("no-login final-review page", () => {
     const host = await renderPage(finalApi);
 
     await act(async () => button(host, "编辑草稿")!.click());
-    setValue(host.querySelector<HTMLTextAreaElement>('[name="annotation-comment"]')!, "Stale local edit");
+    await setValue(host.querySelector<HTMLTextAreaElement>('[name="annotation-comment"]')!, "Stale local edit");
     await act(async () => host.querySelector<HTMLFormElement>(".final-review-annotation-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     await act(async () => undefined);
 
@@ -856,7 +890,7 @@ describe("no-login final-review page", () => {
     });
     const host = await renderPage(finalApi);
 
-    setValue(host.querySelector<HTMLTextAreaElement>('[name="annotation-comment"]')!, "Conflicting feedback");
+    await setValue(host.querySelector<HTMLTextAreaElement>('[name="annotation-comment"]')!, "Conflicting feedback");
     await act(async () => host.querySelector<HTMLFormElement>(".final-review-annotation-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     await act(async () => undefined);
 

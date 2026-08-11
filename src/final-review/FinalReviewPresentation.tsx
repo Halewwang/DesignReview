@@ -1,6 +1,11 @@
 import React, { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, useMemo, useRef } from "react";
 import { ReviewAuditDisclosure, ReviewCanvas } from "../review/ReviewCanvas";
-import { issueAccessibleName, resolveIssueTitle } from "../review/issuePresentation";
+import {
+  buildIssueAnnotationIndex,
+  issueAccessibleName,
+  issueLocationLabel,
+  resolveIssueTitle
+} from "../review/issuePresentation";
 import type { Language } from "../shared/i18n";
 import type { FinalReviewCopyKey } from "./FinalReviewPage";
 import {
@@ -293,6 +298,7 @@ export function FinalAnnotations({
 
 export function EvidenceSections({ payload, language, tr }: { payload: FinalReviewPayload; language: Language; tr: Translate }) {
   const effectiveIssues = payload.effectiveIssues.filter((issue) => !issue.excluded);
+  const annotationIndexes = buildIssueAnnotationIndex(effectiveIssues);
   return (
     <section className="panel final-review-evidence">
       <ReviewAuditDisclosure title={tr("aiEvidence")} defaultOpen>
@@ -306,7 +312,7 @@ export function EvidenceSections({ payload, language, tr }: { payload: FinalRevi
       </ReviewAuditDisclosure>
 
       <ReviewAuditDisclosure title={tr("effectiveIssues")} count={effectiveIssues.length} defaultOpen>
-        <div className="final-review-issue-list">{effectiveIssues.map((issue, index) => <IssueSummary issue={issue} index={index} language={language} tr={tr} key={issue.id} />)}{effectiveIssues.length === 0 ? <p className="empty">{tr("noIssues")}</p> : null}</div>
+        <div className="final-review-issue-list">{effectiveIssues.map((issue, index) => <IssueSummary issue={issue} index={index} annotationIndex={annotationIndexes.get(issue.id)} language={language} tr={tr} key={issue.id} />)}{effectiveIssues.length === 0 ? <p className="empty">{tr("noIssues")}</p> : null}</div>
       </ReviewAuditDisclosure>
 
       <ReviewAuditDisclosure title={tr("departmentHistory")} count={payload.issueModerations.length}>
@@ -324,17 +330,22 @@ export function EvidenceSections({ payload, language, tr }: { payload: FinalRevi
   );
 }
 
-function IssueSummary({ issue, index, language, tr }: { issue: FinalReviewIssue; index: number; language: Language; tr: Translate }) {
+function IssueSummary({ issue, index, annotationIndex, language, tr }: { issue: FinalReviewIssue; index: number; annotationIndex?: number; language: Language; tr: Translate }) {
   const title = resolveIssueTitle({
     title: localized(issue.i18n?.title, language, issue.title),
     description: localized(issue.i18n?.description, language, issue.description)
   }, language);
   return (
     <article className={`final-review-issue-card ${issue.mustFix ? "must-fix" : ""}`} aria-label={title || issueAccessibleName(index + 1, language)}>
-      <header><strong>{title || issueAccessibleName(index + 1, language)}</strong><span>{text(issue.severity)}</span></header>
+      <header>{title ? <strong>{title}</strong> : null}<span>{text(issue.severity)}</span></header>
       <p>{localized(issue.i18n?.description, language, issue.description)}</p>
       <p className="meta">{localized(issue.i18n?.suggestion, language, issue.suggestion)}</p>
-      <small>{tr("location")}: {localized(issue.i18n?.locationDescription, language, issue.locationDescription) || text(issue.frameName) || "--"}</small>
+      <small>{tr("location")}: {issueLocationLabel({
+        annotationIndex,
+        language,
+        frameName: issue.frameName,
+        locationDescription: localized(issue.i18n?.locationDescription, language, issue.locationDescription)
+      })}</small>
     </article>
   );
 }

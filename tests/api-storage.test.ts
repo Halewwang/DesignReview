@@ -1,10 +1,16 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import request from "supertest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { app, drainAiReviewJobsForTest } from "../server/index";
 import { createEmptyDb, getStorageMode, isDurableStorage, mutateDb, readDb, readSessions } from "../server/db";
+import { startTestApiServer } from "./helpers/testApiServer";
+
+let testApi: Awaited<ReturnType<typeof startTestApiServer>>;
+
+function testRequest() {
+  return testApi.request;
+}
 
 const designerHeaders = {
   "x-access-code": "emke.de",
@@ -18,7 +24,7 @@ const adminHeaders = {
 };
 
 async function issueSession(role: "设计师" | "部门负责人" | "运营" | "管理员", name: string) {
-  const response = await request(app)
+  const response = await testRequest()
     .post("/api/access")
     .send({ accessCode: "emke.de", role, name });
 
@@ -56,6 +62,14 @@ function fileSnapshot(filePath: string) {
   return fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8") : null;
 }
 
+beforeAll(async () => {
+  testApi = await startTestApiServer(app);
+});
+
+afterAll(async () => {
+  await testApi.close();
+});
+
 beforeEach(() => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "emke-api-storage-"));
   process.env.REVIEWS_DB_PATH = path.join(tempDir, "reviews.json");
@@ -83,7 +97,7 @@ afterEach(async () => {
 describe("API validation and health", () => {
   it("issues and revokes an opaque server-owned session", async () => {
     process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "0";
-    const access = await request(app)
+    const access = await testRequest()
       .post("/api/access")
       .send({ accessCode: "emke.de", role: "设计师", name: "Hale" });
 
@@ -98,9 +112,9 @@ describe("API validation and health", () => {
     expect(access.body.session).not.toHaveProperty("accessCode");
 
     const authorization = { Authorization: `Bearer ${access.body.session.token}` };
-    expect((await request(app).get("/api/reviews").set(authorization)).status).toBe(200);
-    expect((await request(app).delete("/api/session").set(authorization)).status).toBe(200);
-    expect((await request(app).get("/api/reviews").set(authorization)).status).toBe(401);
+    expect((await testRequest().get("/api/reviews").set(authorization)).status).toBe(200);
+    expect((await testRequest().delete("/api/session").set(authorization)).status).toBe(200);
+    expect((await testRequest().get("/api/reviews").set(authorization)).status).toBe(401);
   });
 
   it("keeps session writes out of the review document", async () => {
@@ -118,7 +132,7 @@ describe("API validation and health", () => {
     const reviewPath = process.env.REVIEWS_DB_PATH!;
     const beforeLogin = fileSnapshot(reviewPath);
 
-    const access = await request(app)
+    const access = await testRequest()
       .post("/api/access")
       .send({ accessCode: "emke.de", role: "设计师", name: "Hale" });
 
@@ -126,7 +140,7 @@ describe("API validation and health", () => {
     expect(fileSnapshot(reviewPath)).toBe(beforeLogin);
 
     const authorization = { Authorization: `Bearer ${access.body.session.token}` };
-    expect((await request(app).delete("/api/session").set(authorization)).status).toBe(200);
+    expect((await testRequest().delete("/api/session").set(authorization)).status).toBe(200);
     expect(fileSnapshot(reviewPath)).toBe(beforeLogin);
   });
 
@@ -137,7 +151,7 @@ describe("API validation and health", () => {
     fs.writeFileSync(reviewPath, legacyPayload);
 
     try {
-      const access = await request(app)
+      const access = await testRequest()
         .post("/api/access")
         .send({ accessCode: "emke.de", role: "运营", name: "Ops" });
 
@@ -150,7 +164,7 @@ describe("API validation and health", () => {
   });
 
   it("issues an operations session with the standard access code", async () => {
-    const response = await request(app)
+    const response = await testRequest()
       .post("/api/access")
       .send({ accessCode: "emke.de", role: "运营", name: "Ops" });
 
@@ -160,10 +174,10 @@ describe("API validation and health", () => {
   });
 
   it("issues a department session with the standard access code and rejects unknown roles", async () => {
-    const department = await request(app)
+    const department = await testRequest()
       .post("/api/access")
       .send({ accessCode: "emke.de", role: "部门负责人", name: "Department Lead" });
-    const unknown = await request(app)
+    const unknown = await testRequest()
       .post("/api/access")
       .send({ accessCode: "emke.de", role: "设计总监", name: "Legacy Director" });
 
@@ -180,7 +194,7 @@ describe("API validation and health", () => {
     sessions[0].role = role;
     fs.writeFileSync(sessionsPath, JSON.stringify(sessions, null, 2));
 
-    const response = await request(app)
+    const response = await testRequest()
       .get("/api/reviews")
       .set("Authorization", `Bearer ${token}`);
 
@@ -215,12 +229,12 @@ describe("API validation and health", () => {
     const ordinaryCodeAdminHeaders = { ...adminHeaders, "x-access-code": "emke.de" };
     const dedicatedCodeAdminHeaders = { ...adminHeaders, "x-access-code": "admin-secret" };
 
-    const rejectedRead = await request(app).get("/api/settings").set(ordinaryCodeAdminHeaders);
-    const rejectedWrite = await request(app)
+    const rejectedRead = await testRequest().get("/api/settings").set(ordinaryCodeAdminHeaders);
+    const rejectedWrite = await testRequest()
       .post("/api/settings/ai-config")
       .set(ordinaryCodeAdminHeaders)
       .send({ providerName: "Denied", baseURL: "https://example.com/v1", model: "denied", apiKey: "denied" });
-    const acceptedRead = await request(app).get("/api/settings").set(dedicatedCodeAdminHeaders);
+    const acceptedRead = await testRequest().get("/api/settings").set(dedicatedCodeAdminHeaders);
 
     expect(rejectedRead.status).toBe(401);
     expect(rejectedWrite.status).toBe(401);
@@ -229,7 +243,7 @@ describe("API validation and health", () => {
 
   it.each(["设计总监", "未知角色"])("rejects legacy header access with the unsupported %s role", async (role) => {
     process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "1";
-    const response = await request(app)
+    const response = await testRequest()
       .get("/api/reviews")
       .set({ ...designerHeaders, "x-actor-role": encodeURIComponent(role) });
 
@@ -238,10 +252,10 @@ describe("API validation and health", () => {
 
   it("limits task reads by the authenticated session role and identity", async () => {
     process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "0";
-    const designerAccess = await request(app)
+    const designerAccess = await testRequest()
       .post("/api/access")
       .send({ accessCode: "emke.de", role: "设计师", name: "EMKE-Hale" });
-    const operationsAccess = await request(app)
+    const operationsAccess = await testRequest()
       .post("/api/access")
       .send({ accessCode: "emke.de", role: "运营", name: "Ops" });
 
@@ -285,10 +299,10 @@ describe("API validation and health", () => {
 
     const designerAuthorization = { Authorization: `Bearer ${designerAccess.body.session.token}` };
     const operationsAuthorization = { Authorization: `Bearer ${operationsAccess.body.session.token}` };
-    const designerList = await request(app).get("/api/reviews").set(designerAuthorization);
-    const operationsList = await request(app).get("/api/reviews").set(operationsAuthorization);
-    const designerOtherDetail = await request(app).get("/api/reviews/task_other").set(designerAuthorization);
-    const operationsOtherDetail = await request(app).get("/api/reviews/task_other").set(operationsAuthorization);
+    const designerList = await testRequest().get("/api/reviews").set(designerAuthorization);
+    const operationsList = await testRequest().get("/api/reviews").set(operationsAuthorization);
+    const designerOtherDetail = await testRequest().get("/api/reviews/task_other").set(designerAuthorization);
+    const operationsOtherDetail = await testRequest().get("/api/reviews/task_other").set(operationsAuthorization);
 
     expect(designerList.body.map((task: { id: string }) => task.id)).toEqual(["task_hale"]);
     expect(operationsList.body.map((task: { id: string }) => task.id).sort()).toEqual(["task_hale", "task_other"]);
@@ -299,7 +313,7 @@ describe("API validation and health", () => {
   it("does not trust actor role headers when legacy test auth is disabled", async () => {
     process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "0";
 
-    const response = await request(app).get("/api/settings").set(adminHeaders);
+    const response = await testRequest().get("/api/settings").set(adminHeaders);
 
     expect(response.status).toBe(401);
   });
@@ -308,10 +322,10 @@ describe("API validation and health", () => {
     process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "0";
     process.env.REVIEW_ADMIN_ACCESS_CODE = "admin-secret";
 
-    const rejected = await request(app)
+    const rejected = await testRequest()
       .post("/api/access")
       .send({ accessCode: "emke.de", role: "管理员", name: "Admin" });
-    const accepted = await request(app)
+    const accepted = await testRequest()
       .post("/api/access")
       .send({ accessCode: "admin-secret", role: "管理员", name: "Admin" });
 
@@ -322,7 +336,7 @@ describe("API validation and health", () => {
   });
 
   it("reports API health with storage and provider readiness", async () => {
-    const response = await request(app).get("/api/health");
+    const response = await testRequest().get("/api/health");
 
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({
@@ -335,7 +349,7 @@ describe("API validation and health", () => {
   });
 
   it("rejects invalid review creation input before mutating storage", async () => {
-    const response = await request(app)
+    const response = await testRequest()
       .post("/api/reviews")
       .set(designerHeaders)
       .send({ title: " ", contentType: "官网 Banner", figmaUrl: "not-a-url" });
@@ -371,7 +385,7 @@ describe("API validation and health", () => {
       );
     });
 
-    const response = await request(app)
+    const response = await testRequest()
       .post(`/api/reviews/${taskId}/select-frames`)
       .set(designerHeaders)
       .send({ frameIds: ["f1", "f2"] });
@@ -385,7 +399,7 @@ describe("API validation and health", () => {
   it("creates an upload-based review as a durable in-progress task with selected image frames", async () => {
     process.env.AI_REVIEW_DISABLE_BACKGROUND = "1";
 
-    const response = await request(app)
+    const response = await testRequest()
       .post("/api/reviews/upload-images")
       .set(designerHeaders)
       .send({
@@ -436,7 +450,7 @@ describe("API validation and health", () => {
     expect(db.results.filter((result) => result.taskId === response.body.task.id)).toHaveLength(0);
     expect(db.jobs.find((job) => job.taskId === response.body.task.id)).toMatchObject({ status: "queued", stage: "queued", submissionRound: 1 });
 
-    const detail = await request(app).get(`/api/reviews/${response.body.task.id}`).set(designerHeaders);
+    const detail = await testRequest().get(`/api/reviews/${response.body.task.id}`).set(designerHeaders);
     expect(detail.status).toBe(200);
     expect(detail.body.task.status).toBe("ai_reviewing");
     expect(detail.body.frames).toHaveLength(2);
@@ -479,7 +493,7 @@ describe("API validation and health", () => {
       });
     });
 
-    const response = await request(app)
+    const response = await testRequest()
       .post("/api/reviews/task_async_frame/start-ai-review")
       .set(designerHeaders)
       .send({});
@@ -489,7 +503,7 @@ describe("API validation and health", () => {
     expect(response.body.task).toMatchObject({ id: "task_async_frame", status: "ai_reviewing" });
     expect(response.body).not.toHaveProperty("result");
 
-    const detail = await request(app).get("/api/reviews/task_async_frame").set(designerHeaders);
+    const detail = await testRequest().get("/api/reviews/task_async_frame").set(designerHeaders);
     expect(detail.status).toBe(200);
     expect(detail.body.task.status).toBe("ai_reviewing");
     expect(detail.body.results).toHaveLength(0);
@@ -498,7 +512,7 @@ describe("API validation and health", () => {
 
   it("runs a persisted AI job once and keeps its final stage readable", async () => {
     process.env.AI_REVIEW_DISABLE_BACKGROUND = "1";
-    const created = await request(app)
+    const created = await testRequest()
       .post("/api/reviews/upload-images")
       .set(designerHeaders)
       .send({
@@ -508,9 +522,9 @@ describe("API validation and health", () => {
       });
     const taskId = created.body.task.id;
 
-    const firstRun = await request(app).post(`/api/reviews/${taskId}/run-ai-review`).set(designerHeaders).send({});
-    const secondRun = await request(app).post(`/api/reviews/${taskId}/run-ai-review`).set(designerHeaders).send({});
-    const detail = await request(app).get(`/api/reviews/${taskId}`).set(designerHeaders);
+    const firstRun = await testRequest().post(`/api/reviews/${taskId}/run-ai-review`).set(designerHeaders).send({});
+    const secondRun = await testRequest().post(`/api/reviews/${taskId}/run-ai-review`).set(designerHeaders).send({});
+    const detail = await testRequest().get(`/api/reviews/${taskId}`).set(designerHeaders);
     const db = await readDb();
 
     expect(firstRun.status).toBe(200);
@@ -540,7 +554,7 @@ describe("API validation and health", () => {
       });
     });
 
-    const response = await request(app).get("/api/reviews").set(designerHeaders);
+    const response = await testRequest().get("/api/reviews").set(designerHeaders);
     const task = response.body.find((item: any) => item.id === "task_stale");
     const db = await readDb();
 
@@ -581,7 +595,7 @@ describe("API validation and health", () => {
       });
     });
 
-    const response = await request(app).get("/api/reviews").set(designerHeaders);
+    const response = await testRequest().get("/api/reviews").set(designerHeaders);
 
     expect(response.body.find((item: any) => item.id === "task_resumable")?.status).toBe("ai_reviewing");
     expect((await readDb()).jobs.find((job) => job.id === "job_resumable")?.status).toBe("queued");
@@ -620,7 +634,7 @@ describe("API validation and health", () => {
       });
     });
 
-    const response = await request(app)
+    const response = await testRequest()
       .post("/api/reviews/task_upload_retry/start-ai-review")
       .set(designerHeaders)
       .send({});
@@ -630,7 +644,7 @@ describe("API validation and health", () => {
     expect(response.body.accepted).toBe(true);
 
     await drainAiReviewJobsForTest();
-    const detail = await request(app).get("/api/reviews/task_upload_retry").set(designerHeaders);
+    const detail = await testRequest().get("/api/reviews/task_upload_retry").set(designerHeaders);
     expect(detail.body.task.status).toBe("department_review");
     expect(detail.body.results.at(-1).totalScore).toEqual(expect.any(Number));
   });
@@ -642,7 +656,7 @@ describe("API validation and health", () => {
       dataUrl: "data:image/png;base64,iVBORw0KGgo="
     }));
 
-    const response = await request(app)
+    const response = await testRequest()
       .post("/api/reviews/upload-images")
       .set(designerHeaders)
       .send({
@@ -656,7 +670,7 @@ describe("API validation and health", () => {
   });
 
   it("resubmits upload-based reviews with replacement images and a new AI result", async () => {
-    const createResponse = await request(app)
+    const createResponse = await testRequest()
       .post("/api/reviews/upload-images")
       .set(designerHeaders)
       .send({
@@ -675,7 +689,7 @@ describe("API validation and health", () => {
     expect(createResponse.status).toBe(202);
     expect(createResponse.body.task.status).toBe("ai_reviewing");
     await drainAiReviewJobsForTest();
-    const createdDetail = await request(app).get(`/api/reviews/${taskId}`).set(designerHeaders);
+    const createdDetail = await testRequest().get(`/api/reviews/${taskId}`).set(designerHeaders);
     expect(createdDetail.body.task.status).toBe("department_review");
     await mutateDb((db) => {
       const task = db.tasks.find((item) => item.id === taskId)!;
@@ -683,7 +697,7 @@ describe("API validation and health", () => {
       task.updatedAt = new Date().toISOString();
     });
 
-    const response = await request(app)
+    const response = await testRequest()
       .post(`/api/reviews/${taskId}/resubmit`)
       .set(designerHeaders)
       .send({
@@ -737,7 +751,7 @@ describe("API validation and health", () => {
       });
     });
 
-    const response = await request(app).post("/api/reviews/task_atomic_resubmit/resubmit").set(designerHeaders).send({ images: [] });
+    const response = await testRequest().post("/api/reviews/task_atomic_resubmit/resubmit").set(designerHeaders).send({ images: [] });
     const task = (await readDb()).tasks.find((item) => item.id === "task_atomic_resubmit");
 
     expect(response.status).toBe(400);
@@ -750,11 +764,11 @@ describe("API validation and health", () => {
     await seedOperationReviewTask();
     const before = structuredClone((await readDb()).tasks.find((task) => task.id === "task_ops_review"));
 
-    const first = await request(app)
+    const first = await testRequest()
       .post("/api/reviews/task_ops_review/operation-review")
       .set("Authorization", `Bearer ${operationsToken}`)
       .send({ submissionRound: 2, focus: "渠道表达", comment: "补充检查移动端首屏卖点。" });
-    const second = await request(app)
+    const second = await testRequest()
       .post("/api/reviews/task_ops_review/operation-review")
       .set("Authorization", `Bearer ${operationsToken}`)
       .send({ submissionRound: 2, comment: "同时核对活动时间。" });
@@ -788,7 +802,7 @@ describe("API validation and health", () => {
     const operationsToken = await issueSession("运营", "Ops");
     await seedOperationReviewTask();
 
-    const response = await request(app)
+    const response = await testRequest()
       .post("/api/reviews/task_ops_review/operation-review")
       .set("Authorization", `Bearer ${operationsToken}`)
       .send({ submissionRound: 2, comment: "   " });
@@ -804,7 +818,7 @@ describe("API validation and health", () => {
     await seedOperationReviewTask();
 
     for (const token of [designerToken, adminToken]) {
-      const response = await request(app)
+      const response = await testRequest()
         .post("/api/reviews/task_ops_review/operation-review")
         .set("Authorization", `Bearer ${token}`)
         .send({ submissionRound: 2, comment: "不应写入" });
@@ -818,7 +832,7 @@ describe("API validation and health", () => {
     process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "0";
     const operationsToken = await issueSession("运营", "Ops");
 
-    const response = await request(app)
+    const response = await testRequest()
       .post("/api/reviews/task_missing/operation-review")
       .set("Authorization", `Bearer ${operationsToken}`)
       .send({ submissionRound: 2, comment: "任务应存在" });
@@ -871,8 +885,8 @@ describe("API validation and health", () => {
       const beforeDb = structuredClone(await readDb());
       const beforeConfig = { ai: fileSnapshot(aiConfigPath), vis: fileSnapshot(visUploadPath) };
       const pending = denied.method === "delete"
-        ? request(app).delete(denied.path).set(authorization)
-        : request(app)[denied.method](denied.path).set(authorization).send(denied.body);
+        ? testRequest().delete(denied.path).set(authorization)
+        : testRequest()[denied.method](denied.path).set(authorization).send(denied.body);
       const response = await pending;
 
       expect(response.status, denied.name).toBe(denied.name === "administrator approval" ? 410 : 403);
@@ -885,7 +899,7 @@ describe("API validation and health", () => {
   });
 
   it("keeps the retired director review endpoint explicit for legacy clients", async () => {
-    const directorResponse = await request(app)
+    const directorResponse = await testRequest()
       .post("/api/reviews/task_legacy/director-decision")
       .set(designerHeaders)
       .send({});
@@ -914,11 +928,11 @@ describe("API validation and health", () => {
       });
     });
 
-    const designerResponse = await request(app)
+    const designerResponse = await testRequest()
       .post("/api/reviews/task_admin_approve/admin-approve")
       .set(designerHeaders)
       .send({ reason: "人工复核确认可发布" });
-    const adminResponse = await request(app)
+    const adminResponse = await testRequest()
       .post("/api/reviews/task_admin_approve/admin-approve")
       .set(adminHeaders)
       .send({ reason: "人工复核确认可发布" });
@@ -972,9 +986,9 @@ describe("API validation and health", () => {
       db.logs.push({ id: "log_own_delete", taskId: "task_own_delete", actorName: "Hale", actorRole: "设计师", action: "历史记录", createdAt: "2026-05-13T00:00:00.000Z" });
     });
 
-    const ownResponse = await request(app).delete("/api/reviews/task_own_delete").set(designerHeaders);
-    const otherResponse = await request(app).delete("/api/reviews/task_other_delete").set(designerHeaders);
-    const adminResponse = await request(app).delete("/api/reviews/task_other_delete").set(adminHeaders);
+    const ownResponse = await testRequest().delete("/api/reviews/task_own_delete").set(designerHeaders);
+    const otherResponse = await testRequest().delete("/api/reviews/task_other_delete").set(designerHeaders);
+    const adminResponse = await testRequest().delete("/api/reviews/task_other_delete").set(adminHeaders);
 
     expect(ownResponse.status).toBe(200);
     expect(otherResponse.status).toBe(403);
@@ -1005,8 +1019,8 @@ describe("API validation and health", () => {
       });
     });
 
-    const edit = await request(app).patch("/api/reviews/task_other_mutation").set(designerHeaders).send({ title: "Claimed" });
-    const withdraw = await request(app).post("/api/reviews/task_other_mutation/withdraw").set(designerHeaders).send({});
+    const edit = await testRequest().patch("/api/reviews/task_other_mutation").set(designerHeaders).send({ title: "Claimed" });
+    const withdraw = await testRequest().post("/api/reviews/task_other_mutation/withdraw").set(designerHeaders).send({});
 
     expect(edit.status).toBe(403);
     expect(withdraw.status).toBe(403);
@@ -1091,7 +1105,7 @@ describe("API validation and health", () => {
       );
     });
 
-    const response = await request(app).get("/api/reviews/task_annotation_filter").set(designerHeaders);
+    const response = await testRequest().get("/api/reviews/task_annotation_filter").set(designerHeaders);
 
     expect(response.status).toBe(200);
     expect(response.body.issues.find((issue: any) => issue.id === "issue_generic_annotation")).not.toHaveProperty("annotationSuggestion");
@@ -1176,6 +1190,9 @@ describe("storage adapter", () => {
 
   it("rejects Vercel mutations when Postgres is not configured", async () => {
     const tempCwd = fs.mkdtempSync(path.join(os.tmpdir(), "emke-vercel-cwd-"));
+    const tempRuntimeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "emke-vercel-runtime-"));
+    const originalTmpDir = process.env.TMPDIR;
+    process.env.TMPDIR = tempRuntimeRoot;
     const runtimeDir = path.join(os.tmpdir(), "emke-design-review");
     const runtimePath = path.join(runtimeDir, "reviews.json");
     fs.mkdirSync(path.join(tempCwd, "data"), { recursive: true });
@@ -1193,8 +1210,11 @@ describe("storage adapter", () => {
       })).rejects.toThrow("持久数据库");
       expect(fs.existsSync(runtimePath)).toBe(false);
     } finally {
+      if (originalTmpDir === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = originalTmpDir;
       cwdSpy.mockRestore();
       fs.rmSync(runtimeDir, { recursive: true, force: true });
+      fs.rmSync(tempRuntimeRoot, { recursive: true, force: true });
       fs.rmSync(tempCwd, { recursive: true, force: true });
     }
   });
