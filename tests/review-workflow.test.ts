@@ -117,4 +117,14 @@ describe("role navigation and dashboard queues", () => {
     expect(dashboardCommandCenter(tasks, { currentUserId: "operations" }, "运营").primaryAction.map((task) => task.id)).toEqual(["operations"]);
     expect(dashboardCommandCenter(tasks, { currentUserId: "admin" }, "管理员").primaryAction).toEqual([]);
   });
+
+  it("excludes recycled projects from every normal dashboard queue and count", () => {
+    const withRecycled = [...tasks, { id: "recycled", status: "recycled", submitterId: "designer-1", submitterName: "Hale", aiTotalScore: 99 }];
+    const dashboard = dashboardCommandCenter(withRecycled, currentDesigner, "设计师");
+
+    expect(dashboard.metrics.total).toBe(tasks.length);
+    expect(dashboard.metrics.averageScore).not.toBe(99);
+    expect(dashboard.primaryAction.map((task) => task.id)).not.toContain("recycled");
+    expect(dashboard.reference.map((task) => task.id)).not.toContain("recycled");
+  });
 });

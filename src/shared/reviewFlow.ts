@@ -97,19 +97,20 @@ export function dashboardCommandCenter<T extends ReviewFlowTask>(
   currentUser: ReviewFlowUser,
   role: ClientRole = "设计师"
 ) {
-  const primaryAction = tasks.filter((task) => {
+  const normalTasks = tasks.filter((task) => task.status !== "recycled");
+  const primaryAction = normalTasks.filter((task) => {
     if (role === "部门负责人") return task.status === "department_review";
     if (role === "运营") return task.status === "operation_review";
     if (role === "管理员") return false;
     if (!isCurrentUserTask(task, currentUser)) return false;
     return task.status === "needs_revision" || task.status === "final_review" || actionStatuses.has(task.status ?? "");
   });
-  const liveReview = tasks.filter((task) => liveReviewStatuses.has(task.status ?? ""));
+  const liveReview = normalTasks.filter((task) => liveReviewStatuses.has(task.status ?? ""));
   const revisionRisk = role === "设计师"
-    ? tasks.filter((task) => task.status === "needs_revision" && !isCurrentUserTask(task, currentUser))
+    ? normalTasks.filter((task) => task.status === "needs_revision" && !isCurrentUserTask(task, currentUser))
     : [];
-  const reference = tasks.filter((task) => referenceStatuses.has(task.status ?? ""));
-  const scoredTasks = tasks.filter((task) => typeof task.aiTotalScore === "number");
+  const reference = normalTasks.filter((task) => referenceStatuses.has(task.status ?? ""));
+  const scoredTasks = normalTasks.filter((task) => typeof task.aiTotalScore === "number");
   const averageScore = Math.round(scoredTasks.reduce((sum, task) => sum + Number(task.aiTotalScore), 0) / Math.max(1, scoredTasks.length));
 
   return {
@@ -118,12 +119,12 @@ export function dashboardCommandCenter<T extends ReviewFlowTask>(
     revisionRisk,
     reference,
     metrics: {
-      total: tasks.length,
+      total: normalTasks.length,
       primaryAction: primaryAction.length,
       liveReview: liveReview.length,
       revisionRisk: revisionRisk.length,
-      approved: tasks.filter((task) => task.status === "approved").length,
-      exceptions: tasks.filter((task) => task.status === "figma_read_failed" || task.status === "ai_review_failed").length,
+      approved: normalTasks.filter((task) => task.status === "approved").length,
+      exceptions: normalTasks.filter((task) => task.status === "figma_read_failed" || task.status === "ai_review_failed").length,
       averageScore: Number.isFinite(averageScore) ? averageScore : 0
     }
   };

@@ -4,6 +4,26 @@ export type Role = ClientRole;
 export type ReviewStatus = SharedReviewStatus;
 export type ContentType = "电商页面" | "Amazon A+ 页面" | "官网 Banner";
 
+export type ProjectDeletion = {
+  deletedAt: string;
+  purgeAfter: string;
+  deletedById: string;
+  deletedByName: string;
+  deletedByRole: "设计师" | "部门负责人" | "管理员";
+  deleteReason: string;
+  deletedFromStatus: Exclude<ReviewStatus, "recycled">;
+};
+
+export type DeletionCertificate = {
+  projectId: string;
+  deletedById: string;
+  deletedByRole: "设计师" | "部门负责人" | "管理员";
+  deletedAt: string;
+  purgedAt: string;
+  priorStatus: Exclude<ReviewStatus, "recycled">;
+  purgeType: "scheduled" | "catch_up" | "administrator";
+};
+
 export type TrustedAccount = {
   id: string;
   displayName: string;
@@ -40,6 +60,7 @@ export type ReviewTask = {
   updatedAt: string;
   submissionRound: number;
   writeGeneration?: number;
+  deletion?: ProjectDeletion;
 };
 
 export type ReviewSubmission = {

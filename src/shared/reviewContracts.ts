@@ -20,6 +20,7 @@ export const REVIEW_STATUSES = [
   "archived",
   "withdrawn",
   "voided",
+  "recycled",
   "figma_read_failed",
   "ai_review_failed"
 ] as const;

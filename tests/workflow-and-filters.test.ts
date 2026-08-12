@@ -104,10 +104,11 @@ describe("workflow guards", () => {
     expect(normalizeAiOnlyStatus("approved", 72)).toBe("approved");
   });
 
-  it("allows designers to delete their own tasks without an administrator bypass", () => {
+  it("uses the dedicated recoverable-delete permission matrix", () => {
     expect(() => assertCanDeleteTask("设计师", { submitterId: "EMKE-Hale", submitterName: "Hale" }, "EMKE-Hale")).not.toThrow();
     expect(() => assertCanDeleteTask("设计师", { submitterId: "Other", submitterName: "Other" }, "EMKE-Hale")).toThrow("当前身份无权删除他人任务");
-    expect(() => assertCanDeleteTask("管理员", { submitterId: "Other", submitterName: "Other" }, "Admin")).toThrow("当前身份无权删除任务");
+    expect(() => assertCanDeleteTask("部门负责人", { submitterId: "Other", submitterName: "Other" }, "Lead")).not.toThrow();
+    expect(() => assertCanDeleteTask("管理员", { submitterId: "Other", submitterName: "Other" }, "Admin")).not.toThrow();
   });
 
   it("uses the same ownership rule for every task mutation", () => {

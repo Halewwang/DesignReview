@@ -2,6 +2,9 @@ import type { LegacyReviewStatus } from "../../src/shared/reviewContracts.js";
 import { ReviewStatus, Role } from "../types.js";
 
 export function assertTransition(current: ReviewStatus, allowed: ReviewStatus[], action: string) {
+  if (current === "recycled" || allowed.includes("recycled")) {
+    throw new Error("回收项目不能使用普通工作流转换");
+  }
   if (!allowed.includes(current)) {
     throw new Error(`当前状态不允许${action}`);
   }
@@ -38,7 +41,17 @@ export function canDeleteTaskStatus(status: ReviewStatus) {
 type OwnedTask = { submitterId?: string; submitterName?: string; ownerMigrationState?: "mapped" | "unresolved" };
 
 export function assertCanDeleteTask(currentRole: Role, task: OwnedTask, actorName: string, trustedIdentity = false) {
-  assertTaskPermission(currentRole, task, actorName, "删除", trustedIdentity);
+  if (currentRole === "管理员" || currentRole === "部门负责人") return;
+  if (currentRole !== "设计师") throw new Error("当前身份无权删除任务");
+  const actor = normalizeActor(actorName);
+  const stableOwnerId = normalizeActor(task.submitterId);
+  if (task.ownerMigrationState === "unresolved") throw new Error("当前身份无权删除他人任务");
+  if (task.ownerMigrationState === "mapped" || trustedIdentity) {
+    if (!actor || !stableOwnerId || actor !== stableOwnerId) throw new Error("当前身份无权删除他人任务");
+    return;
+  }
+  const ownerIds = [task.submitterId, task.submitterName].map(normalizeActor).filter(Boolean);
+  if (!actor || !ownerIds.includes(actor)) throw new Error("当前身份无权删除他人任务");
 }
 
 export function canViewTask(
