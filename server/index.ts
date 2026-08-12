@@ -1281,8 +1281,9 @@ async function dispatchAiReviewJob(job: ReviewJob) {
     }
     const message = `AI 后台任务发布失败：${errorMessage(error)}`;
     const requestActor: RequestActor = { actorName: job.actorName, actorRole: job.actorRole, actorId: job.actorId };
-    await markAiReviewPublicationFailed(job, message, requestActor);
-    throw new Error(message);
+    const failedCurrentPublication = await markAiReviewPublicationFailed(job, message, requestActor);
+    if (failedCurrentPublication) throw new Error(message);
+    return;
   }
   await markAiReviewPublished(job.id, job.publicationToken);
 }
@@ -1300,7 +1301,7 @@ async function markAiReviewPublished(jobId: string, publicationToken?: string) {
 }
 
 async function markAiReviewPublicationFailed(job: ReviewJob, message: string, requestActor: RequestActor) {
-  await mutateDb((db) => {
+  return mutateDb((db) => {
     const currentJob = db.jobs.find((item) => item.id === job.id);
     if (
       !currentJob ||
@@ -1309,7 +1310,7 @@ async function markAiReviewPublicationFailed(job: ReviewJob, message: string, re
       !job.publicationToken ||
       currentJob.publicationToken !== job.publicationToken ||
       latestReviewJob(db.jobs.filter((item) => item.taskId === job.taskId && item.submissionRound === job.submissionRound))?.id !== job.id
-    ) return;
+    ) return false;
     const task = db.tasks.find((item) => item.id === job.taskId);
     const failedAt = now();
     if (task && task.status === "ai_reviewing" && task.submissionRound === job.submissionRound) {
@@ -1323,18 +1324,29 @@ async function markAiReviewPublicationFailed(job: ReviewJob, message: string, re
     currentJob.updatedAt = failedAt;
     currentJob.finishedAt = failedAt;
     delete currentJob.publicationToken;
+    return true;
   });
+}
+
+const AI_REVIEW_PUBLICATION_CLAIM_MS = 60_000;
+
+function hasRecoverableAiReviewPublication(job: ReviewJob, recoveryTimeMs: number) {
+  if (job.publishedAt || job.publicationStatus === "published") return false;
+  if (!job.publicationStatus) return true;
+  if (job.publicationStatus !== "publishing") return false;
+  const claimTimeMs = Date.parse(job.updatedAt);
+  return !Number.isFinite(claimTimeMs) || claimTimeMs <= recoveryTimeMs - AI_REVIEW_PUBLICATION_CLAIM_MS;
 }
 
 export async function recoverPersistedAiReviewJobs() {
   if (!usesVercelAiReviewQueue() || process.env.AI_REVIEW_DISABLE_BACKGROUND === "1") {
     return { attempted: 0, published: 0, failed: 0 };
   }
+  const recoveryTimeMs = Date.now();
   const snapshot = await readDb();
   const hasRecoverableJob = snapshot.jobs.some((job) => (
     job.status === "queued" &&
-    !job.publicationStatus &&
-    !job.publishedAt &&
+    hasRecoverableAiReviewPublication(job, recoveryTimeMs) &&
     latestReviewJob(snapshot.jobs.filter((candidate) => candidate.taskId === job.taskId && candidate.submissionRound === job.submissionRound))?.id === job.id &&
     snapshot.tasks.some((task) => task.id === job.taskId && task.status === "ai_reviewing" && task.submissionRound === job.submissionRound)
   ));
@@ -1342,14 +1354,15 @@ export async function recoverPersistedAiReviewJobs() {
   const jobs = await mutateDb((db) => {
     const recoverable = db.jobs.filter((job) => (
       job.status === "queued" &&
-      !job.publicationStatus &&
-      !job.publishedAt &&
+      hasRecoverableAiReviewPublication(job, recoveryTimeMs) &&
       latestReviewJob(db.jobs.filter((candidate) => candidate.taskId === job.taskId && candidate.submissionRound === job.submissionRound))?.id === job.id &&
       db.tasks.some((task) => task.id === job.taskId && task.status === "ai_reviewing" && task.submissionRound === job.submissionRound)
     ));
+    const claimedAt = new Date(recoveryTimeMs).toISOString();
     recoverable.forEach((job) => {
       job.publicationStatus = "publishing";
       job.publicationToken = crypto.randomUUID();
+      job.updatedAt = claimedAt;
     });
     return recoverable.map((job) => ({ ...job }));
   });

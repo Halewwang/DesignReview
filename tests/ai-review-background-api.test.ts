@@ -85,7 +85,8 @@ beforeEach(() => {
   delete process.env.OPENAI_API_KEY;
   delete process.env.AI_PROVIDER_BASE_URL;
   delete process.env.AI_REVIEW_PROVIDER_TIMEOUT_MS;
-  sendQueueMessage.mockClear();
+  sendQueueMessage.mockReset();
+  sendQueueMessage.mockResolvedValue({ messageId: "queue-message" });
 });
 
 afterEach(() => {
@@ -340,6 +341,128 @@ describe("automatic AI review worker", () => {
     const db = await readDb();
     expect(db.tasks.find((task) => task.id === upload.body.task.id)?.status).toBe("ai_reviewing");
     expect(db.jobs.find((job) => job.taskId === upload.body.task.id)).toMatchObject({ publicationStatus: "published", publishedAt: expect.any(String) });
+  });
+
+  it("reclaims and republishes an interrupted publication after its claim expires", async () => {
+    const created = await createUpload("Expired publication claim");
+    const job = (await readDb()).jobs.find((item) => item.taskId === created.body.task.id)!;
+    const interruptedToken = "interrupted-publication";
+    await mutateDb((db) => {
+      const persistedJob = db.jobs.find((item) => item.id === job.id)!;
+      persistedJob.publicationStatus = "publishing";
+      persistedJob.publicationToken = interruptedToken;
+      persistedJob.updatedAt = new Date(Date.now() - 120_000).toISOString();
+    });
+    process.env.AI_REVIEW_QUEUE_MODE = "vercel";
+    delete process.env.AI_REVIEW_DISABLE_BACKGROUND;
+    let reclaimedToken = "";
+    sendQueueMessage.mockImplementationOnce(async () => {
+      reclaimedToken = (await readDb()).jobs.find((item) => item.id === job.id)?.publicationToken || "";
+      return { messageId: "recovered-publication" };
+    });
+
+    const recovery = await recoverPersistedAiReviewJobs();
+
+    expect(recovery).toEqual({ attempted: 1, published: 1, failed: 0 });
+    expect(reclaimedToken).not.toBe(interruptedToken);
+    expect(reclaimedToken).not.toBe("");
+    expect(sendQueueMessage).toHaveBeenCalledWith("emke-ai-review", {
+      jobId: job.id,
+      taskId: job.taskId,
+      submissionRound: 1
+    }, expect.objectContaining({ idempotencyKey: job.id }));
+    expect((await readDb()).jobs.find((item) => item.id === job.id)).toMatchObject({
+      publicationStatus: "published",
+      publishedAt: expect.any(String)
+    });
+  });
+
+  it("does not reclaim or rewrite a publication whose claim is still fresh", async () => {
+    const created = await createUpload("Fresh publication claim");
+    const job = (await readDb()).jobs.find((item) => item.taskId === created.body.task.id)!;
+    await mutateDb((db) => {
+      const persistedJob = db.jobs.find((item) => item.id === job.id)!;
+      persistedJob.publicationStatus = "publishing";
+      persistedJob.publicationToken = "fresh-publication";
+      persistedJob.updatedAt = new Date().toISOString();
+    });
+    process.env.AI_REVIEW_QUEUE_MODE = "vercel";
+    delete process.env.AI_REVIEW_DISABLE_BACKGROUND;
+    const databasePath = process.env.REVIEWS_DB_PATH!;
+    const before = fs.statSync(databasePath).mtimeMs;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const recovery = await recoverPersistedAiReviewJobs();
+
+    expect(recovery).toEqual({ attempted: 0, published: 0, failed: 0 });
+    expect(sendQueueMessage).not.toHaveBeenCalled();
+    expect(fs.statSync(databasePath).mtimeMs).toBe(before);
+    expect((await readDb()).jobs.find((item) => item.id === job.id)).toMatchObject({
+      publicationStatus: "publishing",
+      publicationToken: "fresh-publication"
+    });
+  });
+
+  it.each(["success", "failure"] as const)("ignores an old publication attempt's %s after recovery", async (outcome) => {
+    process.env.AI_REVIEW_QUEUE_MODE = "vercel";
+    delete process.env.AI_REVIEW_DISABLE_BACKGROUND;
+    let resolveOldPublish: (result: { messageId: string }) => void = () => {};
+    let rejectOldPublish: (error: Error) => void = () => {};
+    const oldPublish = new Promise<{ messageId: string }>((resolve, reject) => {
+      resolveOldPublish = resolve;
+      rejectOldPublish = reject;
+    });
+    sendQueueMessage
+      .mockImplementationOnce(() => oldPublish)
+      .mockResolvedValueOnce({ messageId: "recovered-publication" });
+
+    const uploadPromise = createUpload(`Old publication ${outcome}`);
+    while (sendQueueMessage.mock.calls.length < 1) await new Promise((resolve) => setTimeout(resolve, 1));
+    const inFlightJob = (await readDb()).jobs[0];
+    const oldToken = inFlightJob.publicationToken;
+    await mutateDb((db) => {
+      db.jobs[0].updatedAt = new Date(Date.now() - 120_000).toISOString();
+    });
+
+    const recovery = await recoverPersistedAiReviewJobs();
+    const recoveredJob = (await readDb()).jobs[0];
+    if (outcome === "success") resolveOldPublish({ messageId: "late-old-publication" });
+    else rejectOldPublish(new Error("late old publication failed"));
+    const upload = await uploadPromise;
+
+    expect(recovery).toEqual({ attempted: 1, published: 1, failed: 0 });
+    expect(recoveredJob.publicationStatus).toBe("published");
+    expect(recoveredJob.publishedAt).toEqual(expect.any(String));
+    expect(upload.status).toBe(202);
+    const finalJob = (await readDb()).jobs[0];
+    expect(oldToken).toEqual(expect.any(String));
+    expect(finalJob).toMatchObject({
+      status: "queued",
+      publicationStatus: "published",
+      publishedAt: recoveredJob.publishedAt
+    });
+    expect(finalJob.error).toBeUndefined();
+    expect(finalJob).toEqual(recoveredJob);
+  });
+
+  it("lets only one recovery reclaim an expired publication", async () => {
+    const created = await createUpload("Concurrent expired publication recovery");
+    const job = (await readDb()).jobs.find((item) => item.taskId === created.body.task.id)!;
+    await mutateDb((db) => {
+      const persistedJob = db.jobs.find((item) => item.id === job.id)!;
+      persistedJob.publicationStatus = "publishing";
+      persistedJob.publicationToken = "expired-publication";
+      persistedJob.updatedAt = new Date(Date.now() - 120_000).toISOString();
+    });
+    process.env.AI_REVIEW_QUEUE_MODE = "vercel";
+    delete process.env.AI_REVIEW_DISABLE_BACKGROUND;
+
+    const recoveries = await Promise.all([recoverPersistedAiReviewJobs(), recoverPersistedAiReviewJobs()]);
+
+    expect(recoveries).toContainEqual({ attempted: 1, published: 1, failed: 0 });
+    expect(recoveries).toContainEqual({ attempted: 0, published: 0, failed: 0 });
+    expect(sendQueueMessage).toHaveBeenCalledTimes(1);
+    expect((await readDb()).jobs.find((item) => item.id === job.id)).toMatchObject({ publicationStatus: "published" });
   });
 
   it("lets only one recovery claim an unpublished legacy job", async () => {
