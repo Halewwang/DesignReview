@@ -3,8 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { app, drainAiReviewJobsForTest } from "../server/index.js";
-import { readStoreValue, setDirectStoreReadObserverForTest, setReviewStoreReadObserverForTest, writeStoreValue } from "../server/db.js";
-import { getReviewMediaLocator, rotateTaskMediaAccess, setReviewMediaAccessRevalidationObserverForTest, setTaskMediaAccess } from "../server/services/reviewMedia.js";
+import { mutateDb, readDb, readStoreValue, setDirectStoreReadObserverForTest, setReviewStoreReadObserverForTest, writeStoreValue } from "../server/db.js";
+import { createFinalReviewShareRecord, finalReviewCredential } from "../server/services/finalReviewShare.js";
+import { getReviewMediaLocator, getTaskMediaAccess, rotateTaskMediaAccess, setReviewMediaAccessRevalidationObserverForTest, setTaskMediaAccess } from "../server/services/reviewMedia.js";
 import { startTestApiServer } from "./helpers/testApiServer.js";
 
 let testApi: Awaited<ReturnType<typeof startTestApiServer>>;
@@ -14,6 +15,11 @@ const designerHeaders = {
   "x-access-code": "emke.de",
   "x-actor-name": encodeURIComponent("Hale"),
   "x-actor-role": encodeURIComponent("设计师")
+};
+const operationsHeaders = {
+  "x-access-code": "emke.de",
+  "x-actor-name": encodeURIComponent("Operations"),
+  "x-actor-role": encodeURIComponent("运营")
 };
 const mediaBytes = Buffer.from("signed-review-media");
 
@@ -47,6 +53,7 @@ beforeEach(() => {
   process.env.NODE_ENV = "test";
   process.env.REVIEWS_DB_PATH = path.join(temporaryDirectory, "reviews.json");
   process.env.REVIEW_MEDIA_LINK_SECRET = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  process.env.FINAL_REVIEW_LINK_SECRET = "test-final-review-link-secret-with-more-than-32-characters";
   process.env.AI_REVIEW_DISABLE_BACKGROUND = "1";
   delete process.env.DATABASE_URL;
   delete process.env.POSTGRES_URL;
@@ -71,6 +78,44 @@ afterEach(async () => {
 });
 
 describe("signed review media", () => {
+  async function createPublicMediaShare() {
+    const taskId = await createMediaTask();
+    let credential = "";
+    await mutateDb((db) => {
+      const task = db.tasks.find((item) => item.id === taskId)!;
+      task.status = "final_review";
+      const share = createFinalReviewShareRecord(taskId, task.submissionRound);
+      db.finalReviewShares.push(share);
+      credential = finalReviewCredential(share);
+    });
+    const [publicId, signature] = credential.split(".");
+    return { taskId, credential, publicId, signature };
+  }
+
+  async function openPublicMediaUrl(share: Awaited<ReturnType<typeof createPublicMediaShare>>) {
+    const response = await testRequest().get(`/api/final-review/${share.publicId}`).set("X-Final-Review-Signature", share.signature);
+    expect(response.status).toBe(200);
+    const serialized = JSON.stringify(response.body);
+    expect(serialized).not.toMatch(/thumbnailMedia|exportedMedia|sha256|data:image|media-access/);
+    expect(serialized).not.toContain(share.taskId);
+    expect(response.body.frames[0].exportedImageUrl).toMatch(/^\/api\/review-media\//);
+    const mediaUrl = response.body.frames[0].exportedImageUrl as string;
+    const expiresAt = Number(new URL(mediaUrl, "https://review.invalid").searchParams.get("expires"));
+    const storedShare = (await readDb()).finalReviewShares.find((item) => item.publicId === share.publicId)!;
+    expect(expiresAt).toBeLessThanOrEqual(Math.floor(Date.parse(storedShare.expiresAt) / 1000));
+    expect(expiresAt).toBeLessThanOrEqual(Math.floor((Date.now() + 300_000) / 1000));
+    return mediaUrl;
+  }
+
+  function publicPost(share: Awaited<ReturnType<typeof createPublicMediaShare>>, suffix: string) {
+    return testRequest().post(`/api/final-review/${share.publicId}${suffix}`).set("X-Final-Review-Signature", share.signature);
+  }
+
+  async function claimPublicShare(share: Awaited<ReturnType<typeof createPublicMediaShare>>) {
+    const response = await publicPost(share, "/claim").send({ reviewerName: "Fiona" });
+    expect(response.status).toBe(200);
+  }
+
   it("projects one short-lived opaque URL into an authorized detail without exposing raw refs", async () => {
     const taskId = await createMediaTask();
     const directReads: string[] = [];
@@ -313,5 +358,265 @@ describe("signed review media", () => {
 
     expect(response.status).toBe(404);
     expect(response.body).toEqual({ error: "媒体不可用", code: "REVIEW_MEDIA_UNAVAILABLE" });
+  });
+
+  it("serves signed media to an active public final-review share", async () => {
+    const share = await createPublicMediaShare();
+    const mediaUrl = await openPublicMediaUrl(share);
+
+    const response = await testRequest().get(mediaUrl);
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual(mediaBytes);
+  });
+
+  it("keeps one public media URL valid through claim, draft annotation changes, and supplemental-only submission", async () => {
+    const share = await createPublicMediaShare();
+    const mediaUrl = await openPublicMediaUrl(share);
+    const initialAccess = (await getTaskMediaAccess(share.taskId))!;
+    const opened = await testRequest().get(`/api/final-review/${share.publicId}`).set("X-Final-Review-Signature", share.signature);
+    const frameId = opened.body.frames[0].id as string;
+
+    await claimPublicShare(share);
+    expect((await getTaskMediaAccess(share.taskId))?.version).toBe(initialAccess.version);
+    expect((await testRequest().get(mediaUrl)).status).toBe(200);
+
+    const created = await publicPost(share, "/annotations").send({
+      reviewerName: "Fiona",
+      frameId,
+      kind: "supplemental",
+      annotation: { type: "point", xPercent: 20, yPercent: 30 },
+      comment: "Optional refinement"
+    });
+    expect(created.status).toBe(201);
+    expect((await getTaskMediaAccess(share.taskId))?.version).toBe(initialAccess.version);
+    expect((await testRequest().get(mediaUrl)).status).toBe(200);
+
+    const updated = await testRequest()
+      .patch(`/api/final-review/${share.publicId}/annotations/${created.body.annotation.id}`)
+      .set("X-Final-Review-Signature", share.signature)
+      .send({ reviewerName: "Fiona", comment: "Optional refinement updated" });
+    expect(updated.status).toBe(200);
+    expect((await getTaskMediaAccess(share.taskId))?.version).toBe(initialAccess.version);
+    expect((await testRequest().get(mediaUrl)).status).toBe(200);
+
+    const submitted = await publicPost(share, "/submit-feedback").send({ reviewerName: "Fiona" });
+    expect(submitted.status).toBe(200);
+    expect(submitted.body).toMatchObject({ outcome: "supplemental_submitted" });
+    expect((await getTaskMediaAccess(share.taskId))?.version).toBe(initialAccess.version);
+    expect((await testRequest().get(mediaUrl)).status).toBe(200);
+  });
+
+  it.each(["public", "internal"] as const)("expires a share through the real %s read and invalidates its existing media URL atomically", async (entrypoint) => {
+    const share = await createPublicMediaShare();
+    const mediaUrl = await openPublicMediaUrl(share);
+    const initialVersion = (await getTaskMediaAccess(share.taskId))!.version;
+    await mutateDb((db) => {
+      db.finalReviewShares.find((item) => item.publicId === share.publicId)!.expiresAt = "2020-01-01T00:00:00.000Z";
+    });
+
+    const expired = entrypoint === "public"
+      ? await testRequest().get(`/api/final-review/${share.publicId}`).set("X-Final-Review-Signature", share.signature)
+      : await testRequest().get(`/api/reviews/${share.taskId}/final-share`).set(designerHeaders).query({ submissionRound: 1 });
+
+    expect(expired.status).toBe(410);
+    expect(expired.body).toMatchObject({ state: "expired" });
+    expect((await readDb()).finalReviewShares.find((item) => item.publicId === share.publicId)?.status).toBe("expired");
+    expect((await getTaskMediaAccess(share.taskId))?.version).toBe(initialVersion + 1);
+    expect((await testRequest().get(mediaUrl)).status).toBe(404);
+  });
+
+  it("renews one expired share with a new media grant while the pre-expiry URL remains invalid", async () => {
+    const share = await createPublicMediaShare();
+    const oldMediaUrl = await openPublicMediaUrl(share);
+    const initialVersion = (await getTaskMediaAccess(share.taskId))!.version;
+    await mutateDb((db) => {
+      db.finalReviewShares.find((item) => item.publicId === share.publicId)!.expiresAt = "2020-01-01T00:00:00.000Z";
+    });
+    const expired = await testRequest().get(`/api/final-review/${share.publicId}`).set("X-Final-Review-Signature", share.signature);
+    expect(expired.status).toBe(410);
+
+    const renewed = await testRequest()
+      .post(`/api/reviews/${share.taskId}/final-share/renew`)
+      .set(designerHeaders)
+      .send({ submissionRound: 1, reason: "Final reviewer needs another review window." });
+    const newMediaUrl = await openPublicMediaUrl(share);
+
+    expect(renewed.status).toBe(200);
+    expect((await getTaskMediaAccess(share.taskId))?.version).toBe(initialVersion + 2);
+    expect(newMediaUrl).not.toBe(oldMediaUrl);
+    expect((await testRequest().get(newMediaUrl)).status).toBe(200);
+    expect((await testRequest().get(oldMediaUrl)).status).toBe(404);
+  });
+
+  it("invalidates public media when the workflow returns final review to design", async () => {
+    const share = await createPublicMediaShare();
+    const mediaUrl = await openPublicMediaUrl(share);
+    const initialVersion = (await getTaskMediaAccess(share.taskId))!.version;
+    await mutateDb((db) => { db.tasks.find((item) => item.id === share.taskId)!.status = "operation_review"; });
+
+    const returned = await testRequest()
+      .post(`/api/reviews/${share.taskId}/workflow-actions`)
+      .set(operationsHeaders)
+      .send({ action: "request_design_revision", submissionRound: 1, reason: "Correct the unsupported product claim." });
+
+    expect(returned.status).toBe(200);
+    expect(returned.body.task).toMatchObject({ status: "needs_revision" });
+    expect((await readDb()).finalReviewShares.find((item) => item.publicId === share.publicId)).toMatchObject({ status: "revoked" });
+    expect((await getTaskMediaAccess(share.taskId))?.version).toBe(initialVersion + 1);
+    expect((await testRequest().get(mediaUrl)).status).toBe(404);
+  });
+
+  it("creates a public-media-capable final share through the normal operations workflow", async () => {
+    const taskId = await createMediaTask();
+    const initialVersion = (await getTaskMediaAccess(taskId))!.version;
+    await mutateDb((db) => { db.tasks.find((item) => item.id === taskId)!.status = "operation_review"; });
+
+    const submitted = await testRequest()
+      .post(`/api/reviews/${taskId}/workflow-actions`)
+      .set(operationsHeaders)
+      .send({ action: "submit_operations", submissionRound: 1 });
+    const internal = await testRequest().get(`/api/reviews/${taskId}/final-share`).set(designerHeaders).query({ submissionRound: 1 });
+    const publicResponse = await testRequest()
+      .get(`/api/final-review/${internal.body.share.publicId}`)
+      .set("X-Final-Review-Signature", internal.body.signature);
+    const serialized = JSON.stringify(publicResponse.body);
+
+    expect(submitted.status).toBe(200);
+    expect(internal.status).toBe(200);
+    expect(publicResponse.status).toBe(200);
+    expect(serialized).not.toContain(taskId);
+    expect(serialized).not.toMatch(/thumbnailMedia|exportedMedia|sha256|data:image|media-access/);
+    expect(publicResponse.body.frames[0].exportedImageUrl).toMatch(/^\/api\/review-media\//);
+    expect((await testRequest().get(publicResponse.body.frames[0].exportedImageUrl)).status).toBe(200);
+    expect((await getTaskMediaAccess(taskId))?.version).toBe(initialVersion + 1);
+  });
+
+  it.each(["revoke", "regenerate", "withdraw", "delete"] as const)("invalidates an existing media URL through the real %s route", async (operation) => {
+    const share = await createPublicMediaShare();
+    const mediaUrl = await openPublicMediaUrl(share);
+    if (operation === "withdraw" || operation === "delete") {
+      await mutateDb((db) => { db.tasks.find((item) => item.id === share.taskId)!.status = "needs_revision"; });
+    }
+    let lifecycleResponse;
+    if (operation === "revoke") lifecycleResponse = await testRequest().post(`/api/reviews/${share.taskId}/final-share/revoke`).set(designerHeaders).send({ submissionRound: 1 });
+    else if (operation === "regenerate") lifecycleResponse = await testRequest().post(`/api/reviews/${share.taskId}/final-share/regenerate`).set(designerHeaders).send({ submissionRound: 1 });
+    else if (operation === "withdraw") lifecycleResponse = await testRequest().post(`/api/reviews/${share.taskId}/withdraw`).set(designerHeaders).send({});
+    else lifecycleResponse = await testRequest().delete(`/api/reviews/${share.taskId}`).set(designerHeaders);
+
+    const oldMedia = await testRequest().get(mediaUrl);
+
+    expect(lifecycleResponse.status).toBe(200);
+    expect(oldMedia.status).toBe(404);
+    expect(oldMedia.body).toEqual({ error: "媒体不可用", code: "REVIEW_MEDIA_UNAVAILABLE" });
+  });
+
+  it("rotates media access when a public review is paused and again when the same share resumes", async () => {
+    const share = await createPublicMediaShare();
+    const oldMediaUrl = await openPublicMediaUrl(share);
+    await claimPublicShare(share);
+
+    const paused = await publicPost(share, "/request-operations-supplement").send({ reviewerName: "Fiona", reason: "Please add channel evidence." });
+    const oldWhilePaused = await testRequest().get(oldMediaUrl);
+    const blockedOpen = await testRequest().get(`/api/final-review/${share.publicId}`).set("X-Final-Review-Signature", share.signature);
+
+    expect(paused.status).toBe(200);
+    expect(oldWhilePaused.status).toBe(404);
+    expect(blockedOpen.status).toBe(423);
+
+    const resumed = await testRequest().post(`/api/reviews/${share.taskId}/workflow-actions`).set(operationsHeaders).send({ action: "complete_review_supplement", submissionRound: 1 });
+    const newMediaUrl = await openPublicMediaUrl(share);
+    const newMedia = await testRequest().get(newMediaUrl);
+    const oldAfterResume = await testRequest().get(oldMediaUrl);
+
+    expect(resumed.status).toBe(200);
+    expect(newMedia.status).toBe(200);
+    expect(oldAfterResume.status).toBe(404);
+    expect(newMediaUrl).not.toBe(oldMediaUrl);
+  });
+
+  it.each(["approve", "must-fix"] as const)("invalidates public media when final review ends through %s", async (operation) => {
+    const share = await createPublicMediaShare();
+    const open = await testRequest().get(`/api/final-review/${share.publicId}`).set("X-Final-Review-Signature", share.signature);
+    const mediaUrl = open.body.frames[0].exportedImageUrl as string;
+    const frameId = open.body.frames[0].id as string;
+    await claimPublicShare(share);
+    let completed;
+    if (operation === "approve") completed = await publicPost(share, "/approve").send({ reviewerName: "Fiona" });
+    else {
+      const annotation = await publicPost(share, "/annotations").send({
+        reviewerName: "Fiona",
+        frameId,
+        kind: "must_fix",
+        annotation: { type: "point", xPercent: 50, yPercent: 50 },
+        comment: "Must change"
+      });
+      expect(annotation.status).toBe(201);
+      completed = await publicPost(share, "/submit-feedback").send({ reviewerName: "Fiona", reason: "Please revise." });
+    }
+
+    const oldMedia = await testRequest().get(mediaUrl);
+
+    expect(completed.status).toBe(200);
+    expect(oldMedia.status).toBe(404);
+  });
+
+  it.each(["recycled", "purged"] as const)("rolls back share regeneration when media access is %s", async (state) => {
+    const share = await createPublicMediaShare();
+    await setTaskMediaAccess(share.taskId, state);
+    const before = structuredClone(await readDb());
+    const accessBefore = structuredClone(await getTaskMediaAccess(share.taskId));
+
+    const response = await testRequest().post(`/api/reviews/${share.taskId}/final-share/regenerate`).set(designerHeaders).send({ submissionRound: 1 });
+    const after = await readDb();
+
+    expect(response.status).toBe(409);
+    expect(after).toEqual(before);
+    expect(await getTaskMediaAccess(share.taskId)).toEqual(accessBefore);
+  });
+
+  it.each(["recycled", "purged"] as const)("rolls back a public pause when media access is %s", async (state) => {
+    const share = await createPublicMediaShare();
+    await claimPublicShare(share);
+    await setTaskMediaAccess(share.taskId, state);
+    const before = structuredClone(await readDb());
+    const accessBefore = structuredClone(await getTaskMediaAccess(share.taskId));
+
+    const response = await publicPost(share, "/request-operations-supplement").send({ reviewerName: "Fiona", reason: "Need operations evidence." });
+
+    expect(response.status).toBe(500);
+    expect(await readDb()).toEqual(before);
+    expect(await getTaskMediaAccess(share.taskId)).toEqual(accessBefore);
+  });
+
+  it.each(["recycled", "purged"] as const)("rolls back workflow design return when media access is %s", async (state) => {
+    const share = await createPublicMediaShare();
+    await mutateDb((db) => { db.tasks.find((item) => item.id === share.taskId)!.status = "operation_review"; });
+    await setTaskMediaAccess(share.taskId, state);
+    const before = structuredClone(await readDb());
+    const accessBefore = structuredClone(await getTaskMediaAccess(share.taskId));
+
+    const response = await testRequest()
+      .post(`/api/reviews/${share.taskId}/workflow-actions`)
+      .set(operationsHeaders)
+      .send({ action: "request_design_revision", submissionRound: 1, reason: "Return without partial writes." });
+
+    expect(response.status).toBe(409);
+    expect(await readDb()).toEqual(before);
+    expect(await getTaskMediaAccess(share.taskId)).toEqual(accessBefore);
+  });
+
+  it.each(["recycled", "purged"] as const)("rolls back forced withdrawal when media access is %s", async (state) => {
+    const share = await createPublicMediaShare();
+    await mutateDb((db) => { db.tasks.find((item) => item.id === share.taskId)!.status = "needs_revision"; });
+    await setTaskMediaAccess(share.taskId, state);
+    const before = structuredClone(await readDb());
+    const accessBefore = structuredClone(await getTaskMediaAccess(share.taskId));
+
+    const response = await testRequest().post(`/api/reviews/${share.taskId}/withdraw`).set(designerHeaders).send({});
+
+    expect(response.status).toBe(409);
+    expect(await readDb()).toEqual(before);
+    expect(await getTaskMediaAccess(share.taskId)).toEqual(accessBefore);
   });
 });

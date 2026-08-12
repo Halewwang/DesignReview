@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET } from "../../src/shared/uploads.js";
-import { mutateDbWithStore, mutateDirectStore, readStoreValue, StoreConflictError, type DirectStoreTransaction } from "../db.js";
+import { mutateDbWithStore, mutateDirectStore, readStoreValue, StoreConflictError, type Database, type DirectStoreTransaction } from "../db.js";
 import type { ReviewFrame, ReviewMediaBlob, ReviewMediaLocator, ReviewMediaRecord, ReviewMediaRef, TaskMediaAccess } from "../types.js";
 
 type MediaVariant = "thumbnail" | "exported";
@@ -191,6 +191,18 @@ export function rotateTaskMediaAccessInStore(store: DirectStoreTransaction, inpu
   const next: TaskMediaAccess = { taskId, state: "active", version: current.version + 1, updatedAt: input.now };
   store.write(accessKey, next);
   return next;
+}
+
+export function rotateTaskMediaAccessForCoreInStore(database: Pick<Database, "frames">, store: DirectStoreTransaction, taskIdInput: string, changedAt: string) {
+  const taskId = normalizeMediaId(taskIdInput, "任务");
+  const hasMedia = hasAnyTaskCoreMediaReference(database.frames, taskId);
+  const current = readTaskMediaAccessFromStore(store, taskId);
+  if (!current) {
+    if (hasMedia) throw new ReviewMediaConflictError();
+    return undefined;
+  }
+  if (!hasMedia) return undefined;
+  return rotateTaskMediaAccessInStore(store, { taskId, now: changedAt });
 }
 
 export async function getTaskMediaAccess(taskId: string) {

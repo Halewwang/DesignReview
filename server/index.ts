@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import dotenv from "dotenv";
 import express from "express";
-import { deleteStoreValue, ensureReviewSubmission, getStorageMode, isDurableStorage, mutateDb, now, readDb, readStoreValue, uid, writeStoreValue, type Database } from "./db.js";
+import { deleteStoreValue, ensureReviewSubmission, getStorageMode, isDurableStorage, mutateDb, mutateDbWithStore, now, readDb, readStoreValue, uid, writeStoreValue, type Database } from "./db.js";
 import { loadBrandStandardAsync, parseMarkdownSections, saveUploadedBrandStandardAsync } from "./services/vis.js";
 import { aiReviewExecutionTimeoutMs, getAiProviderConfig, getAiProviderConfigAsync, getDefaultAiModel, getDefaultAiModelAsync, resolveAiIssueFrame, runAiReview, runWithDeadline, saveAiProviderConfigAsync, toReviewIssue } from "./services/aiReview.js";
 import { ContentType, IssueModeration, ReviewFrame, ReviewIssue, ReviewJob, ReviewSession, ReviewTask, Role } from "./types.js";
@@ -20,7 +20,7 @@ import { LoginRateLimitError, reserveLoginAttempt, resetLoginAttempts } from "./
 import { createRequestMetrics } from "./services/requestMetrics.js";
 import { createReviewSnapshot, projectDashboard, projectDetail, projectTaskForBrowser, reviewSnapshotRounds, type ReviewSnapshot } from "./services/reviewSnapshot.js";
 import { cleanupPreparedReceipts, hydrateFrameMediaForAi, migrateReviewMediaStorage, prepareInlineFrameMedia } from "./services/reviewMediaMigration.js";
-import { getReviewMediaForActiveAccess, getReviewMediaLocator, getTaskMediaAccess } from "./services/reviewMedia.js";
+import { getReviewMediaForActiveAccess, getReviewMediaLocator, getTaskMediaAccess, readTaskMediaAccessFromStore, rotateTaskMediaAccessForCoreInStore, taskMediaAccessKey } from "./services/reviewMedia.js";
 import { projectFramesWithSignedMedia, projectFramesWithoutMedia, ReviewMediaGrantError, ReviewMediaSigningError, verifyReviewMediaGrant } from "./services/reviewMediaSigning.js";
 import { applyOwnershipMigration, OwnershipMigrationStaleError, planOwnershipMigration, type OwnershipMigrationPlan } from "./services/accountOwnershipMigration.js";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
@@ -140,6 +140,10 @@ function matchesIfNoneMatch(header: string | undefined, etag: string) {
   if (header.trim() === "*") return true;
   const expected = etag.replace(/^W\//, "");
   return header.split(",").some((candidate) => candidate.trim().replace(/^W\//, "") === expected);
+}
+
+function safeProjectedMediaUrl(value: unknown) {
+  return typeof value === "string" && (/^https:\/\//i.test(value) || value.startsWith("/api/review-media/")) ? value : undefined;
 }
 app.use(cors());
 
@@ -280,6 +284,7 @@ const finalReviewRateLimits = new Map<string, { count: number; resetAt: number }
 const finalReviewIpRateLimits = new Map<string, { count: number; resetAt: number }>();
 const finalReviewPublicJson = express.json({ limit: "32kb" });
 let finalReviewRateLimitConfig = "";
+const finalReviewBindings = new WeakMap<express.Request, Readonly<{ taskId: string; submissionRound: number; publicId: string }>>();
 
 function finalReviewPublicIdParam(req: express.Request) {
   return typeof req.params.publicId === "string" ? req.params.publicId : "";
@@ -302,7 +307,7 @@ async function guardFinalReviewPublicRequest(req: express.Request, res: express.
     const credentialLimitError = finalReviewCredentialRateLimit(req);
     if (credentialLimitError) return sendFinalReviewError(res, credentialLimitError);
     const db = await readDb();
-    preverifyFinalReviewCredential(db, finalReviewCredentialParam(req));
+    finalReviewBindings.set(req, preverifyFinalReviewCredential(db, finalReviewCredentialParam(req)));
     return next();
   } catch (error) {
     return sendFinalReviewError(res, asFinalReviewError(error));
@@ -486,7 +491,29 @@ function finalReviewPublicJsonOnly(req: express.Request, res: express.Response, 
 
 finalReviewPublicRouter.get("/:publicId", guardFinalReviewPublicRequest, async (req, res) => {
   try {
-    const result = await mutateDb((db) => openFinalReviewShare(db, finalReviewCredentialParam(req)));
+    const binding = requiredFinalReviewBinding(req);
+    const result = await mutateDbWithStore([taskMediaAccessKey(binding.taskId)], ({ database, store }) => {
+      const before = finalReviewMediaCapability(database, binding.taskId);
+      const access = readTaskMediaAccessFromStore(store, binding.taskId);
+      const opened = openFinalReviewShare(database, finalReviewCredentialParam(req), {
+        projectFrames: ({ task, share, frames }) => projectFramesWithSignedMedia({
+          task,
+          frames,
+          access,
+          maximumExpiresAt: Date.parse(share.expiresAt)
+        }).map((frame) => ({
+          id: frame.id,
+          frameName: frame.frameName,
+          width: frame.width,
+          height: frame.height,
+          thumbnailUrl: safeProjectedMediaUrl(frame.thumbnailUrl),
+          exportedImageUrl: safeProjectedMediaUrl(frame.exportedImageUrl),
+          sortOrder: frame.sortOrder
+        }))
+      });
+      rotateMediaIfFinalCapabilityChanged(database, store, binding.taskId, before);
+      return opened;
+    });
     if (result.error) return sendFinalReviewError(res, result.error);
     return res.json(result.payload);
   } catch (error) {
@@ -495,15 +522,15 @@ finalReviewPublicRouter.get("/:publicId", guardFinalReviewPublicRequest, async (
 });
 
 finalReviewPublicRouter.post("/:publicId/claim", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
-  return runFinalReviewMutation(res, (db) => claimFinalReviewShare(db, finalReviewCredentialParam(req), req.body));
+  return runFinalReviewMutation(req, res, (db) => claimFinalReviewShare(db, finalReviewCredentialParam(req), req.body));
 });
 
 finalReviewPublicRouter.post("/:publicId/annotations", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
-  return runFinalReviewMutation(res, (db) => createFinalReviewAnnotation(db, finalReviewCredentialParam(req), req.body), 201);
+  return runFinalReviewMutation(req, res, (db) => createFinalReviewAnnotation(db, finalReviewCredentialParam(req), req.body), 201);
 });
 
 finalReviewPublicRouter.patch("/:publicId/annotations/:annotationId", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
-  return runFinalReviewMutation(res, (db) => updateFinalReviewAnnotation(
+  return runFinalReviewMutation(req, res, (db) => updateFinalReviewAnnotation(
     db,
     finalReviewCredentialParam(req),
     typeof req.params.annotationId === "string" ? req.params.annotationId : "",
@@ -512,15 +539,15 @@ finalReviewPublicRouter.patch("/:publicId/annotations/:annotationId", guardFinal
 });
 
 finalReviewPublicRouter.post("/:publicId/submit-feedback", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
-  return runFinalReviewMutation(res, (db) => submitFinalReviewFeedback(db, finalReviewCredentialParam(req), req.body));
+  return runFinalReviewMutation(req, res, (db) => submitFinalReviewFeedback(db, finalReviewCredentialParam(req), req.body));
 });
 
 finalReviewPublicRouter.post("/:publicId/request-operations-supplement", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
-  return runFinalReviewMutation(res, (db) => requestFinalReviewOperationsSupplement(db, finalReviewCredentialParam(req), req.body));
+  return runFinalReviewMutation(req, res, (db) => requestFinalReviewOperationsSupplement(db, finalReviewCredentialParam(req), req.body));
 });
 
 finalReviewPublicRouter.post("/:publicId/approve", guardFinalReviewPublicRequest, finalReviewPublicJsonOnly, async (req, res) => {
-  return runFinalReviewMutation(res, (db) => approveFinalReview(db, finalReviewCredentialParam(req), req.body));
+  return runFinalReviewMutation(req, res, (db) => approveFinalReview(db, finalReviewCredentialParam(req), req.body));
 });
 
 finalReviewPublicRouter.use(requireAccess);
@@ -900,7 +927,7 @@ app.get("/api/reviews/:id/final-share", async (req, res) => {
     const submissionRound = parseSubmissionRound(req.query.submissionRound, "query");
     const currentActor = actor(req);
     assertRole(currentActor.actorRole, ["设计师", "部门负责人", "运营", "管理员"], "查看终审分享");
-    const outcome = await mutateDb((db) => persistFinalReviewStateError(() => {
+    const outcome = await mutateReviewWithMediaCapability(req.params.id, (db) => persistFinalReviewStateError(() => {
       const task = db.tasks.find((item) => item.id === req.params.id);
       if (!task) throw new FinalReviewRequestError("任务不存在", 404);
       assertTaskViewPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName, currentActor.trusted === true);
@@ -924,7 +951,7 @@ app.post("/api/reviews/:id/final-share/regenerate", async (req, res) => {
     const submissionRound = parseSubmissionRound(req.body?.submissionRound, "body");
     const currentActor = actor(req);
     assertRole(currentActor.actorRole, ["设计师"], "重新生成终审分享");
-    const outcome = await mutateDb((db) => persistFinalReviewStateError(() => {
+    const outcome = await mutateReviewWithMediaCapability(req.params.id, (db) => persistFinalReviewStateError(() => {
       const task = db.tasks.find((item) => item.id === req.params.id);
       if (!task) throw new FinalReviewRequestError("任务不存在", 404);
       assertTaskPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName, "重新生成终审分享", currentActor.trusted === true);
@@ -952,7 +979,7 @@ app.post("/api/reviews/:id/final-share/revoke", async (req, res) => {
     assertOnlyKeys(req.body, ["submissionRound", "reason"], "终审分享参数不合法");
     const submissionRound = parseSubmissionRound(req.body?.submissionRound, "body");
     const currentActor = actor(req);
-    const outcome = await mutateDb((db) => persistFinalReviewStateError(() => {
+    const outcome = await mutateReviewWithMediaCapability(req.params.id, (db) => persistFinalReviewStateError(() => {
       const task = db.tasks.find((item) => item.id === req.params.id);
       if (!task) throw new FinalReviewRequestError("任务不存在", 404);
       if (task.status === "operation_review") {
@@ -991,7 +1018,7 @@ app.post("/api/reviews/:id/final-share/renew", async (req, res) => {
     const submissionRound = parseSubmissionRound(req.body?.submissionRound, "body");
     const currentActor = actor(req);
     assertRole(currentActor.actorRole, ["设计师"], "续期终审分享");
-    const outcome = await mutateDb((db) => persistFinalReviewStateError(() => {
+    const outcome = await mutateReviewWithMediaCapability(req.params.id, (db) => persistFinalReviewStateError(() => {
       const task = db.tasks.find((item) => item.id === req.params.id);
       if (!task) throw new FinalReviewRequestError("任务不存在", 404);
       assertTaskPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName, "续期终审分享", currentActor.trusted === true);
@@ -1237,7 +1264,7 @@ app.patch("/api/reviews/:id", async (req, res) => {
 app.post("/api/reviews/:id/withdraw", async (req, res) => {
   try {
     assertRole(actor(req).actorRole, ["设计师"], "撤回任务");
-    const saved = await mutateDb((db) => {
+    const saved = await mutateReviewWithMediaCapability(req.params.id, (db) => {
       const task = db.tasks.find((item) => item.id === req.params.id);
       if (!task) throw new Error("任务不存在");
       assertTaskActorPermission(req, task, "撤回");
@@ -1249,7 +1276,7 @@ app.post("/api/reviews/:id/withdraw", async (req, res) => {
       revokeFinalReviewShares(db, task.id, changedAt);
       db.logs.unshift({ id: uid("log"), taskId: task.id, ...actor(req), action: "撤回审核任务", createdAt: changedAt });
       return task;
-    });
+    }, true);
     res.json(projectTaskForBrowser(saved));
   } catch (error) {
     res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
@@ -1260,7 +1287,7 @@ app.delete("/api/reviews/:id", async (req, res) => {
   try {
     const currentActor = actor(req);
     assertRole(currentActor.actorRole, ["设计师"], "删除任务");
-    await mutateDb((db) => {
+    await mutateReviewWithMediaCapability(req.params.id, (db) => {
       const task = db.tasks.find((item) => item.id === req.params.id);
       if (!task) throw new Error("任务不存在");
       if (!canDeleteTaskStatus(normalizeAiOnlyStatus(task.status, task.aiTotalScore))) throw new Error("当前状态不允许删除任务");
@@ -1271,7 +1298,7 @@ app.delete("/api/reviews/:id", async (req, res) => {
       cancelActiveReviewJobs(db, task.id);
       revokeFinalReviewShares(db, task.id, changedAt);
       db.logs.unshift({ id: uid("log"), taskId: task.id, ...currentActor, action: "作废审核任务", createdAt: changedAt });
-    });
+    }, true);
     res.json({ ok: true });
   } catch (error) {
     res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
@@ -1357,7 +1384,7 @@ app.post("/api/reviews/:id/workflow-actions", async (req, res) => {
   try {
     const currentActor = actor(req);
     const input = parseWorkflowActionInput(req.body);
-    const result = await mutateDb((db) => executeWorkflowAction(db, req.params.id, input, currentActor));
+    const result = await mutateReviewWithMediaCapability(req.params.id, (db) => executeWorkflowAction(db, req.params.id, input, currentActor));
     res.json({ ...result, task: projectTaskForBrowser(result.task) });
   } catch (error) {
     res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
@@ -1979,17 +2006,60 @@ function errorMessage(error: unknown) {
 }
 
 async function runFinalReviewMutation<T>(
+  req: express.Request,
   res: express.Response,
   mutation: (db: Database) => T,
   successStatus = 200
 ) {
   try {
-    const outcome = await mutateDb((db) => persistFinalReviewStateError(() => mutation(db)));
+    const binding = requiredFinalReviewBinding(req);
+    const outcome = await mutateDbWithStore([taskMediaAccessKey(binding.taskId)], ({ database, store }) => {
+      const before = finalReviewMediaCapability(database, binding.taskId);
+      const result = persistFinalReviewStateError(() => mutation(database));
+      rotateMediaIfFinalCapabilityChanged(database, store, binding.taskId, before);
+      return result;
+    });
     if (!outcome.ok) return sendFinalReviewError(res, outcome.error);
     return res.status(successStatus).json(outcome.result);
   } catch (error) {
     return sendFinalReviewError(res, asFinalReviewError(error));
   }
+}
+
+function requiredFinalReviewBinding(req: express.Request) {
+  const binding = finalReviewBindings.get(req);
+  if (!binding) throw new FinalReviewRequestError("终审链接已失效", 410, "unavailable");
+  return binding;
+}
+
+function finalReviewMediaCapability(db: Database, taskId: string) {
+  return JSON.stringify(db.finalReviewShares
+    .filter((share) => share.taskId === taskId)
+    .map((share) => ({
+      id: share.id,
+      publicId: share.publicId,
+      submissionRound: share.submissionRound,
+      status: share.status,
+      expiresAt: share.expiresAt,
+      outcome: share.outcome,
+      completedAt: share.completedAt
+    }))
+    .sort((left, right) => left.id.localeCompare(right.id)));
+}
+
+function rotateMediaIfFinalCapabilityChanged(database: Database, store: Parameters<typeof readTaskMediaAccessFromStore>[0], taskId: string, before: string) {
+  if (finalReviewMediaCapability(database, taskId) === before) return undefined;
+  return rotateTaskMediaAccessForCoreInStore(database, store, taskId, now());
+}
+
+async function mutateReviewWithMediaCapability<T>(taskId: string, mutation: (database: Database) => T | Promise<T>, forceRotate = false) {
+  return mutateDbWithStore([taskMediaAccessKey(taskId)], async ({ database, store }) => {
+    const before = finalReviewMediaCapability(database, taskId);
+    const result = await mutation(database);
+    if (forceRotate) rotateTaskMediaAccessForCoreInStore(database, store, taskId, now());
+    else rotateMediaIfFinalCapabilityChanged(database, store, taskId, before);
+    return result;
+  });
 }
 
 function persistFinalReviewStateError<T>(operation: () => T) {
@@ -2355,7 +2425,7 @@ function accountErrorStatus(error: unknown) {
 }
 
 function errorStatus(error: unknown) {
-  if (error && typeof error === "object" && ["MEDIA_MIGRATION_BUSY", "MEDIA_MIGRATION_INCOMPLETE", "MEDIA_CLEANUP_FAILED"].includes(String((error as { code?: unknown }).code))) return 409;
+  if (error && typeof error === "object" && ["STORE_CONFLICT", "MEDIA_MIGRATION_BUSY", "MEDIA_MIGRATION_INCOMPLETE", "MEDIA_CLEANUP_FAILED"].includes(String((error as { code?: unknown }).code))) return 409;
   if (error instanceof UploadRequestConflictError) return 409;
   if (error instanceof OwnershipMigrationStaleError) return 409;
   if (error instanceof ReviewIssueRequestError) return error.status;

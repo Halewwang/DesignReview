@@ -6,6 +6,7 @@ import type {
   FinalReviewShare,
   IssueModerationSnapshot,
   ReviewIssue,
+  ReviewFrame,
   ReviewTask,
   Role
 } from "../types.js";
@@ -76,7 +77,8 @@ export function assertFinalReviewCredentialFormat(credential: string) {
 }
 
 export function preverifyFinalReviewCredential(db: Database, credential: string) {
-  verifiedCredentialShare(db, credential);
+  const share = verifiedCredentialShare(db, credential);
+  return Object.freeze({ taskId: share.taskId, submissionRound: share.submissionRound, publicId: share.publicId });
 }
 
 export function internalFinalReviewShare(db: Database, taskId: string, submissionRound: number) {
@@ -254,7 +256,9 @@ export function revokeFinalReviewShare(
   };
 }
 
-export function openFinalReviewShare(db: Database, credential: string) {
+export function openFinalReviewShare(db: Database, credential: string, options: {
+  projectFrames?: (input: { task: ReviewTask; share: FinalReviewShare; frames: ReviewFrame[] }) => unknown[];
+} = {}) {
   const share = verifiedCredentialShare(db, credential);
   try {
     const expiration = expireActiveSharesForRound(db, share.taskId, share.submissionRound);
@@ -263,7 +267,7 @@ export function openFinalReviewShare(db: Database, credential: string) {
     if (expiryError) return { error: expiryError } as const;
     const task = assertUsableShare(db, share, "read");
     if (!share.firstOpenedAt) share.firstOpenedAt = now();
-    return { payload: buildSafePayload(db, task, share) } as const;
+    return { payload: buildSafePayload(db, task, share, options.projectFrames) } as const;
   } catch (error) {
     return { error: asFinalReviewError(error) } as const;
   }
@@ -840,7 +844,7 @@ function retireShare(share: FinalReviewShare, status: "revoked", changedAt: stri
   delete share.outcome;
 }
 
-function buildSafePayload(db: Database, task: ReviewTask, share: FinalReviewShare) {
+function buildSafePayload(db: Database, task: ReviewTask, share: FinalReviewShare, projectFrames?: (input: { task: ReviewTask; share: FinalReviewShare; frames: ReviewFrame[] }) => unknown[]) {
   const round = share.submissionRound;
   const submission = db.submissions.find((item) => item.taskId === task.id && item.submissionRound === round);
   const result = db.results.find((item) => item.taskId === task.id && item.submissionRound === round);
@@ -852,6 +856,9 @@ function buildSafePayload(db: Database, task: ReviewTask, share: FinalReviewShar
   const priorSubmissions = db.submissions
     .filter((item) => item.taskId === task.id && item.submissionRound < round)
     .sort((left, right) => left.submissionRound - right.submissionRound);
+  const frames = db.frames
+    .filter((frame) => frame.taskId === task.id && frame.submissionRound === round && frame.selected)
+    .sort((left, right) => left.sortOrder - right.sortOrder);
   return {
     state: "active",
     share: safeShareState(share),
@@ -864,10 +871,7 @@ function buildSafePayload(db: Database, task: ReviewTask, share: FinalReviewShar
       submissionRound: finiteNumber(round),
       version: `V${round}`
     },
-    frames: db.frames
-      .filter((frame) => frame.taskId === task.id && frame.submissionRound === round && frame.selected)
-      .sort((left, right) => left.sortOrder - right.sortOrder)
-      .map((frame) => ({
+    frames: projectFrames ? projectFrames({ task, share, frames }) : frames.map((frame) => ({
         id: stringValue(frame.id),
         frameName: stringValue(frame.frameName),
         width: finiteNumber(frame.width),
