@@ -1194,7 +1194,9 @@ describe("API validation and health", () => {
         : testRequest()[denied.method](denied.path).set(authorization).send(denied.body);
       const response = await pending;
 
-      expect(response.status, denied.name).toBe(denied.name === "administrator approval" ? 410 : 403);
+      expect(response.status, denied.name).toBe(
+        denied.name === "administrator approval" || denied.name === "delete or void" ? 410 : 403
+      );
       expect(await readDb(), `${denied.name} database state`).toEqual(beforeDb);
       expect(
         { ai: fileSnapshot(aiConfigPath), vis: fileSnapshot(visUploadPath) },
@@ -1254,7 +1256,7 @@ describe("API validation and health", () => {
     expect(db.logs).toEqual([]);
   });
 
-  it("soft-deletes owned tasks while preserving their audit history", async () => {
+  it("keeps the retired delete endpoint as a non-mutating refresh-required response", async () => {
     await mutateDb((db) => {
       db.tasks.push(
         {
@@ -1295,12 +1297,11 @@ describe("API validation and health", () => {
     const otherResponse = await testRequest().delete("/api/reviews/task_other_delete").set(designerHeaders);
     const adminResponse = await testRequest().delete("/api/reviews/task_other_delete").set(adminHeaders);
 
-    expect(ownResponse.status).toBe(200);
-    expect(otherResponse.status).toBe(403);
-    expect(otherResponse.body.error).toContain("无权删除他人任务");
-    expect(adminResponse.status).toBe(403);
+    expect(ownResponse.status).toBe(410);
+    expect(otherResponse.status).toBe(410);
+    expect(adminResponse.status).toBe(410);
     const db = await readDb();
-    expect(db.tasks.find((task) => task.id === "task_own_delete")?.status).toBe("voided");
+    expect(db.tasks.find((task) => task.id === "task_own_delete")?.status).toBe("needs_revision");
     expect(db.tasks.find((task) => task.id === "task_other_delete")?.status).toBe("needs_revision");
     expect(db.logs.some((item) => item.id === "log_own_delete")).toBe(true);
   });

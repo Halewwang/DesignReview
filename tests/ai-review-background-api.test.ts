@@ -6,6 +6,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { app, processAiReviewQueueMessage, recoverPersistedAiReviewJobs, startLocalAiReviewWorker } from "../server/index";
 import { createEmptyDb, mutateDb, readDb } from "../server/db";
 import { buildVisionContent } from "../server/services/aiReview";
+import { hashAccessCode } from "../server/services/accessCodeHash";
+import { createTrustedAccount } from "../server/services/trustedAccounts";
 import { startTestApiServer } from "./helpers/testApiServer";
 
 const { sendQueueMessage } = vi.hoisted(() => ({
@@ -144,6 +146,42 @@ function validProviderReview() {
 }
 
 describe("automatic AI review worker", () => {
+  it("does not let a queued AI callback write after the project is recycled", async () => {
+    const created = await createUpload("Recycle late AI callback");
+    expect(created.status).toBe(202);
+    const task = created.body.task as { id: string; updatedAt: string };
+    const job = (await readDb()).jobs.find((item) => item.taskId === task.id)!;
+    await mutateDb((db) => {
+      const current = db.tasks.find((item) => item.id === task.id)!;
+      current.submitterId = "designer.recycle";
+      current.ownerMigrationState = "mapped";
+    });
+    await createTrustedAccount({
+      id: "designer.recycle",
+      displayName: "Recycle Designer",
+      role: "设计师",
+      active: true,
+      accessCodeHash: await hashAccessCode("test-only-access-code"),
+      legacyAliases: [],
+      createdById: "test-bootstrap"
+    });
+    const access = await testApi.request.post("/api/access").send({ accountId: "designer.recycle", accessCode: "test-only-access-code" });
+    expect(access.status).toBe(200);
+    const current = (await readDb()).tasks.find((item) => item.id === task.id)!;
+    const recycled = await testApi.request
+      .post(`/api/reviews/${task.id}/recycle`)
+      .set({ Authorization: `Bearer ${access.body.session.token}` })
+      .send({ reason: "Cancel queued AI", expectedUpdatedAt: current.updatedAt });
+    expect(recycled.status).toBe(200);
+
+    const late = await processAiReviewQueueMessage({ jobId: job.id, taskId: job.taskId, submissionRound: job.submissionRound });
+    const db = await readDb();
+    expect(late).toMatchObject({ claimed: false });
+    expect(db.tasks.find((item) => item.id === task.id)).toMatchObject({ status: "recycled" });
+    expect(db.results.filter((item) => item.taskId === task.id)).toHaveLength(0);
+    expect(db.issues.filter((item) => item.taskId === task.id)).toHaveLength(0);
+  });
+
   it("labels each review image with its durable Frame identity", () => {
     const heroFrame = {
       id: "frame-hero",

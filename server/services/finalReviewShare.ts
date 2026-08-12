@@ -16,7 +16,7 @@ import { isTransientDatabaseError } from "./databaseErrors.js";
 
 export const DEVELOPMENT_FINAL_REVIEW_LINK_SECRET = "development-only-final-review-secret-change-me";
 const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
-const terminalTaskStatuses = new Set(["approved", "archived", "withdrawn", "voided"]);
+const terminalTaskStatuses = new Set(["approved", "archived", "withdrawn", "voided", "recycled"]);
 const dimensionKeys = [
   "brand_consistency",
   "layout_standard",

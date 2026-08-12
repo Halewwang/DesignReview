@@ -85,9 +85,12 @@ export async function migrateReviewMediaStorage(options: { dryRun: boolean; batc
   let scannedFrames = 0;
   try {
     await heartbeat.checkpoint();
-    const candidates = (await readDb()).frames.filter(hasInlineMedia).slice(0, options.batchSize);
+    const source = await readDb();
+    const sourceTasksById = new Map(source.tasks.map((task) => [task.id, task]));
+    const candidates = source.frames.filter(hasInlineMedia).slice(0, options.batchSize);
     scannedFrames += candidates.length;
     for (const frame of candidates) {
+        const expectedWriteGeneration = sourceTasksById.get(frame.taskId)?.writeGeneration ?? 1;
         await heartbeat.checkpoint();
         let prepared: PreparedInlineFrameMedia;
         try { prepared = await prepareInlineFrameMedia(frame); }
@@ -101,6 +104,8 @@ export async function migrateReviewMediaStorage(options: { dryRun: boolean; batc
           await heartbeat.checkpoint();
           const changed = await mutateDbWithStore([migrationLeaseKey], ({ database, store }) => {
             assertMigrationLease(store, leaseToken);
+            const task = new Map(database.tasks.map((candidate) => [candidate.id, candidate])).get(frame.taskId);
+            if (!task || task.status === "recycled" || (task.writeGeneration ?? 1) !== expectedWriteGeneration) return false;
             const current = database.frames.find((candidate) => candidate.id === frame.id && candidate.taskId === frame.taskId && candidate.submissionRound === frame.submissionRound);
             if (!current || !sameMediaPreimage(current, frame)) return false;
             applyPreparedMediaFields(current, prepared.frame);

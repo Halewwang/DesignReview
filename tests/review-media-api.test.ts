@@ -5,7 +5,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { app, drainAiReviewJobsForTest } from "../server/index.js";
 import { mutateDb, readDb, readStoreValue, setDirectStoreReadObserverForTest, setReviewStoreReadObserverForTest, writeStoreValue } from "../server/db.js";
 import { createFinalReviewShareRecord, finalReviewCredential } from "../server/services/finalReviewShare.js";
+import { hashAccessCode } from "../server/services/accessCodeHash.js";
 import { getReviewMediaLocator, getTaskMediaAccess, rotateTaskMediaAccess, setReviewMediaAccessRevalidationObserverForTest, setTaskMediaAccess } from "../server/services/reviewMedia.js";
+import { createTrustedAccount } from "../server/services/trustedAccounts.js";
 import { startTestApiServer } from "./helpers/testApiServer.js";
 
 let testApi: Awaited<ReturnType<typeof startTestApiServer>>;
@@ -114,6 +116,26 @@ describe("signed review media", () => {
   async function claimPublicShare(share: Awaited<ReturnType<typeof createPublicMediaShare>>) {
     const response = await publicPost(share, "/claim").send({ reviewerName: "Fiona" });
     expect(response.status).toBe(200);
+  }
+
+  async function trustedRecycleHeaders(taskId: string) {
+    await mutateDb((db) => {
+      const task = db.tasks.find((item) => item.id === taskId)!;
+      task.submitterId = "designer.media";
+      task.ownerMigrationState = "mapped";
+    });
+    await createTrustedAccount({
+      id: "designer.media",
+      displayName: "Hale",
+      role: "设计师",
+      active: true,
+      accessCodeHash: await hashAccessCode("test-only-access-code"),
+      legacyAliases: [],
+      createdById: "test-bootstrap"
+    });
+    const access = await testRequest().post("/api/access").send({ accountId: "designer.media", accessCode: "test-only-access-code" });
+    expect(access.status).toBe(200);
+    return { Authorization: `Bearer ${access.body.session.token}` };
   }
 
   it("projects one short-lived opaque URL into an authorized detail without exposing raw refs", async () => {
@@ -492,17 +514,24 @@ describe("signed review media", () => {
     expect((await getTaskMediaAccess(taskId))?.version).toBe(initialVersion + 1);
   });
 
-  it.each(["revoke", "regenerate", "withdraw", "delete"] as const)("invalidates an existing media URL through the real %s route", async (operation) => {
+  it.each(["revoke", "regenerate", "withdraw", "recycle"] as const)("invalidates an existing media URL through the real %s route", async (operation) => {
     const share = await createPublicMediaShare();
     const mediaUrl = await openPublicMediaUrl(share);
-    if (operation === "withdraw" || operation === "delete") {
+    if (operation === "withdraw" || operation === "recycle") {
       await mutateDb((db) => { db.tasks.find((item) => item.id === share.taskId)!.status = "needs_revision"; });
     }
     let lifecycleResponse;
     if (operation === "revoke") lifecycleResponse = await testRequest().post(`/api/reviews/${share.taskId}/final-share/revoke`).set(designerHeaders).send({ submissionRound: 1 });
     else if (operation === "regenerate") lifecycleResponse = await testRequest().post(`/api/reviews/${share.taskId}/final-share/regenerate`).set(designerHeaders).send({ submissionRound: 1 });
     else if (operation === "withdraw") lifecycleResponse = await testRequest().post(`/api/reviews/${share.taskId}/withdraw`).set(designerHeaders).send({});
-    else lifecycleResponse = await testRequest().delete(`/api/reviews/${share.taskId}`).set(designerHeaders);
+    else {
+      const recycleHeaders = await trustedRecycleHeaders(share.taskId);
+      const task = (await readDb()).tasks.find((item) => item.id === share.taskId)!;
+      lifecycleResponse = await testRequest()
+        .post(`/api/reviews/${share.taskId}/recycle`)
+        .set(recycleHeaders)
+        .send({ reason: "Invalidate media access", expectedUpdatedAt: task.updatedAt });
+    }
 
     const oldMedia = await testRequest().get(mediaUrl);
 

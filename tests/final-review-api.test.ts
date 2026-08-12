@@ -2948,7 +2948,7 @@ describe("feedback, supplement, and approval mutations", () => {
     expect(db.logs.filter((item: any) => item.action === "终审通过并归档")).toHaveLength(0);
   });
 
-  it("retires anomalous live final-review shares in the same mutation that withdraws or voids a task", async () => {
+  it("retires anomalous live final-review shares when withdrawing and keeps the retired delete endpoint non-mutating", async () => {
     await seedFinalReview({ status: "needs_revision", shareStatus: "active" });
     await mutateDb((db) => { db.finalReviewShares[0].outcome = "approved"; });
 
@@ -2973,14 +2973,12 @@ describe("feedback, supplement, and approval mutations", () => {
       .set(designerHeaders);
     db = await readDb();
 
-    expect(voided.status).toBe(200);
-    expect(db.tasks[0].status).toBe("voided");
+    expect(voided.status).toBe(410);
+    expect(db.tasks[0].status).toBe("archived");
     expect(db.finalReviewShares[0]).toMatchObject({
-      status: "revoked",
-      lastActionAt: NOW,
-      completedAt: NOW
+      status: "paused"
     });
-    expect(db.finalReviewShares[0].outcome).toBeUndefined();
+    expect(db.finalReviewShares[0].outcome).toBe("revision_requested");
   });
 
   it("clears stale outcomes from withdrawn or voided live, revoked, and expired shares while preserving true terminal history", async () => {

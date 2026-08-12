@@ -15,6 +15,15 @@ export type RecycleTask = {
   deletion?: ProjectDeletion;
 };
 
+export class RecycledProjectError extends Error {
+  code = "RECYCLED_PROJECT" as const;
+
+  constructor() {
+    super("项目已移至回收站");
+    this.name = "RecycledProjectError";
+  }
+}
+
 export function purgeAfterFor(deletedAt: string) {
   const time = Date.parse(deletedAt);
   if (!Number.isFinite(time)) throw new Error("删除时间无效");
@@ -54,6 +63,11 @@ export function restoredStatusFor(status: ReviewStatus): Exclude<ReviewStatus, "
   if (status === "ai_reviewing") return "ai_review_failed";
   if (status === "voided" || status === "recycled") throw new Error("作废或回收任务无法恢复");
   return status;
+}
+
+/** Guards every project-content mutation against a completed recycle move. */
+export function assertProjectWritable(task: Pick<RecycleTask, "status">) {
+  if (task.status === "recycled") throw new RecycledProjectError();
 }
 
 function assertTrustedActor(actor: RecycleActor) {

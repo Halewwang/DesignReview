@@ -29,7 +29,7 @@ export function createReviewSnapshot(database: Database, readAt = new Date().toI
 export function projectDashboard(snapshot: ReviewSnapshot, session: ReviewSession): ReviewListItem[] {
   const db = snapshot.database;
   return db.tasks
-    .filter((task) => canViewTask(session.role, task, session.userId || session.name, session.trusted === true))
+    .filter((task) => task.status !== "recycled" && canViewTask(session.role, task, session.userId || session.name, session.trusted === true))
     .map((task) => {
       const activeIssues = effectiveIssuesForTask(db, task)
         .filter((issue) => issue.submissionRound === task.submissionRound && !issue.excluded);

@@ -143,6 +143,27 @@ describe("review media migration", () => {
     expect(await readStoreValue(mediaRecordKey("task_migration", "frame_migration", "thumbnail"))).toBeUndefined();
   });
 
+  it("does not apply prepared media after recycle wins the write-generation race", async () => {
+    useLocalStore();
+    await mutateDb((db) => {
+      Object.assign(db, createEmptyDb());
+      db.tasks.push({ id: "task_migration", title: "Migration", contentType: "官网 Banner", description: "", source: "upload", status: "draft", priority: "普通", submitterName: "Hale", submitterRole: "设计师", createdAt: "2026-08-12T00:00:00.000Z", updatedAt: "2026-08-12T00:00:00.000Z", submissionRound: 1, writeGeneration: 1 });
+      db.frames.push(inlineFrame());
+    });
+    setMediaMigrationBeforeCoreCommitForTest(async () => {
+      await mutateDb((db) => {
+        const task = db.tasks[0]!;
+        task.status = "recycled";
+        task.writeGeneration = 2;
+      });
+    });
+
+    await expect(migrateReviewMediaStorage({ dryRun: false, batchSize: 1 })).rejects.toMatchObject({ code: "MEDIA_MIGRATION_INCOMPLETE" });
+    expect((await readDb()).tasks[0]).toMatchObject({ status: "recycled", writeGeneration: 2 });
+    expect((await readDb()).frames[0]).toMatchObject({ thumbnailUrl: image, exportedImageUrl: image });
+    expect(await readStoreValue(mediaRecordKey("task_migration", "frame_migration", "thumbnail"))).toBeUndefined();
+  });
+
   it("recovers an unreferenced media record left before core commit when the inline image changes", async () => {
     useLocalStore();
     const oldReceipt = await putReviewMedia({ taskId: "task_migration", frameId: "frame_migration", variant: "thumbnail", dataUrl: image, width: 640, height: 480 });

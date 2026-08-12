@@ -21,7 +21,7 @@ function cloneRecords(records: Map<string, unknown>) {
 function createPostgresFixture(records: Map<string, unknown>, failure: PostgresFailure) {
   const sql = vi.fn(async (strings: unknown, ...values: unknown[]) => {
     const text = queryText(strings);
-    if (text.startsWith("create table") || text.includes("set_config")) return [];
+    if (text.startsWith("create table") || text.startsWith("create or replace function") || text.startsWith("do $$") || text.includes("set_config")) return [];
     if (text.includes("pg_advisory_xact_lock")) {
       failure.locks?.push(String(values[0]));
       return [];
@@ -532,7 +532,7 @@ describe("review media storage", () => {
 
     await store.mutateDbWithStore(["z-key", "a-key"], () => undefined);
 
-    expect(failure.locks).toEqual(["reviews", "a-key", "z-key"]);
+    expect(failure.locks.filter((key) => key !== "emke_recycled_review_fence_schema_v1")).toEqual(["reviews", "a-key", "z-key"]);
   });
 
   it("deduplicates only physical bytes globally while retaining independent task records and locators", async () => {

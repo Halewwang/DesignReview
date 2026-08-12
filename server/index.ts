@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import dotenv from "dotenv";
 import express from "express";
-import { deleteStoreValue, ensureReviewSubmission, getStorageMode, isDurableStorage, mutateDb, mutateDbWithStore, now, readDb, readStoreValue, uid, writeStoreValue, type Database } from "./db.js";
+import { deleteStoreValue, ensureReviewSubmission, getStorageMode, isDurableStorage, mutateDb, mutateDbWithStore, now, readDb, readStoreValue, RecycledProjectMutationError, StoreConflictError, uid, writeStoreValue, type Database } from "./db.js";
 import { loadBrandStandardAsync, parseMarkdownSections, saveUploadedBrandStandardAsync } from "./services/vis.js";
 import { aiReviewExecutionTimeoutMs, getAiProviderConfig, getAiProviderConfigAsync, getDefaultAiModel, resolveAiIssueFrame, runAiReview, runWithDeadline, saveAiProviderConfigAsync, toReviewIssue } from "./services/aiReview.js";
 import { ContentType, IssueModeration, ReviewFrame, ReviewIssue, ReviewJob, ReviewSession, ReviewTask, Role } from "./types.js";
@@ -21,11 +21,12 @@ import { createRequestMetrics } from "./services/requestMetrics.js";
 import { createReviewSnapshot, projectDashboard, projectDetail, projectTaskForBrowser, reviewSnapshotRounds, type ReviewSnapshot } from "./services/reviewSnapshot.js";
 import { canSessionViewReviewStatus, projectReviewStatus, projectVisibleReviewStatuses, type ReviewStatusQuery } from "./services/reviewStatus.js";
 import { cleanupPreparedReceipts, hydrateFrameMediaForAi, migrateReviewMediaStorage, prepareInlineFrameMedia } from "./services/reviewMediaMigration.js";
-import { getReviewMediaForActiveAccess, getReviewMediaLocator, getTaskMediaAccess, readTaskMediaAccessFromStore, rotateTaskMediaAccessForCoreInStore, taskMediaAccessKey } from "./services/reviewMedia.js";
+import { getReviewMediaForActiveAccess, getReviewMediaLocator, getTaskMediaAccess, readTaskMediaAccessFromStore, rotateTaskMediaAccessForCoreInStore, taskMediaAccessKey, transitionTaskMediaAccessInStore } from "./services/reviewMedia.js";
 import { projectFramesWithSignedMedia, projectFramesWithoutMedia, ReviewMediaGrantError, ReviewMediaSigningError, verifyReviewMediaGrant } from "./services/reviewMediaSigning.js";
 import { applyOwnershipMigration, OwnershipMigrationStaleError, planOwnershipMigration, type OwnershipMigrationPlan } from "./services/accountOwnershipMigration.js";
 import { readHealthProviderFacts, saveAndPublishHealthProviderFacts } from "./services/healthSnapshot.js";
-import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
+import { assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
+import { assertCanRecycleTask, assertProjectWritable, RecycledProjectError, purgeAfterFor } from "./services/recycleBin.js";
 import { issueSubmissionRound, parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
 import { assertCanAppendOperationReview, executeWorkflowAction, parseOperationReviewInput, parseWorkflowActionInput, resolveOpenDesignReturn, revokeFinalReviewShares, ReviewLifecycleRequestError } from "./services/reviewLifecycle.js";
 import {
@@ -195,7 +196,8 @@ function legacyHeaderActor(req: express.Request): RequestActor | undefined {
   };
 }
 
-function assertTaskActorPermission(req: express.Request, task: Pick<ReviewTask, "submitterId" | "submitterName" | "ownerMigrationState">, action: string) {
+function assertTaskActorPermission(req: express.Request, task: Pick<ReviewTask, "submitterId" | "submitterName" | "ownerMigrationState" | "status">, action: string) {
+  assertProjectWritable(task);
   const requestActor = actor(req);
   assertTaskPermission(requestActor.actorRole, task, requestActor.actorId ?? requestActor.actorName, action, requestActor.trusted === true);
 }
@@ -1320,26 +1322,57 @@ app.post("/api/reviews/:id/withdraw", async (req, res) => {
   }
 });
 
-app.delete("/api/reviews/:id", async (req, res) => {
+app.post("/api/reviews/:id/recycle", async (req, res) => {
   try {
     const currentActor = actor(req);
-    assertRole(currentActor.actorRole, ["设计师"], "删除任务");
-    await mutateReviewWithMediaCapability(req.params.id, (db) => {
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) throw new Error("回收参数不合法");
+    if (Object.keys(req.body).some((key) => key !== "reason" && key !== "expectedUpdatedAt")) throw new Error("回收参数不合法");
+    const reason = typeof req.body.reason === "string" ? req.body.reason : "";
+    const expectedUpdatedAt = typeof req.body.expectedUpdatedAt === "string" ? req.body.expectedUpdatedAt : "";
+    if (!expectedUpdatedAt) throw new Error("expectedUpdatedAt 不能为空");
+    const outcome = await mutateDbWithStore([taskMediaAccessKey(req.params.id)], ({ database: db, store }) => {
       const task = db.tasks.find((item) => item.id === req.params.id);
       if (!task) throw new Error("任务不存在");
-      if (!canDeleteTaskStatus(normalizeAiOnlyStatus(task.status, task.aiTotalScore))) throw new Error("当前状态不允许删除任务");
-      assertCanDeleteTask(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName, currentActor.trusted === true);
+      assertCanRecycleTask({
+        role: currentActor.actorRole,
+        accountId: currentActor.actorId ?? "",
+        trusted: currentActor.trusted === true
+      }, task, reason);
+      if (task.status === "recycled") {
+        if (!task.deletion) throw new Error("回收项目缺少删除资料");
+        return { task, alreadyRecycled: true };
+      }
+      if (task.status === "voided") throw new Error("旧作废任务不能自动进入回收站");
+      if (task.updatedAt !== expectedUpdatedAt) throw new StoreConflictError();
       const changedAt = now();
-      task.status = "voided";
+      const deletedFromStatus = task.status;
+      task.status = "recycled";
       task.updatedAt = changedAt;
+      task.writeGeneration = (task.writeGeneration ?? 1) + 1;
+      task.deletion = {
+        deletedAt: changedAt,
+        purgeAfter: purgeAfterFor(changedAt),
+        deletedById: currentActor.actorId ?? "",
+        deletedByName: currentActor.actorName,
+        deletedByRole: currentActor.actorRole as "设计师" | "部门负责人" | "管理员",
+        deleteReason: reason.trim(),
+        deletedFromStatus
+      };
       cancelActiveReviewJobs(db, task.id);
       revokeFinalReviewShares(db, task.id, changedAt);
-      db.logs.unshift({ id: uid("log"), taskId: task.id, ...currentActor, action: "作废审核任务", createdAt: changedAt });
-    }, true);
-    res.json({ ok: true });
+      transitionTaskMediaAccessInStore(store, { taskId: task.id, state: "recycled", now: changedAt });
+      db.logs.unshift({ id: uid("log"), taskId: task.id, ...currentActor, action: "移至回收站", createdAt: changedAt });
+      return { task, alreadyRecycled: false };
+    });
+    const deletion = outcome.task.deletion!;
+    res.json({ projectId: outcome.task.id, deletedAt: deletion.deletedAt, purgeAfter: deletion.purgeAfter, updatedAt: outcome.task.updatedAt, alreadyRecycled: outcome.alreadyRecycled });
   } catch (error) {
     res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
+});
+
+app.delete("/api/reviews/:id", (_req, res) => {
+  res.status(410).json({ error: "删除操作已改为回收，请刷新后使用回收功能", code: "RECYCLE_REQUIRED" });
 });
 
 app.post("/api/reviews/:id/start-ai-review", async (req, res) => {
@@ -1360,6 +1393,7 @@ app.post("/api/reviews/:id/start-ai-review", async (req, res) => {
     const current = await mutateDb((currentDb) => {
       const currentTask = currentDb.tasks.find((item) => item.id === task.id);
       if (!currentTask) throw new Error("任务不存在");
+      assertProjectWritable(currentTask);
       assertTransition(currentTask.status, ["ai_review_failed"], "重新 AI 初审");
       currentTask.status = "ai_reviewing";
       currentTask.updatedAt = now();
@@ -1460,6 +1494,7 @@ app.post("/api/reviews/:id/resubmit", async (req, res) => {
         if (replay) return { ...replay, replayed: true };
         const current = db.tasks.find((item) => item.id === existing.id);
         if (!current) throw new Error("任务不存在");
+        assertProjectWritable(current);
         const currentStatus = normalizeAiOnlyStatus(current.status);
         const advancesRound = currentStatus === "needs_revision";
         assertTransition(currentStatus, ["needs_revision", "draft", "figma_reading", "figma_read_failed", "frame_selection", "ai_review_failed"], "上传图片继续审核");
@@ -1580,6 +1615,8 @@ async function markAiReviewPublished(jobId: string, publicationToken?: string) {
   await mutateDb((db) => {
     const job = db.jobs.find((item) => item.id === jobId);
     if (!job || job.publicationStatus !== "publishing" || !publicationToken || job.publicationToken !== publicationToken) return;
+    const task = db.tasks.find((item) => item.id === job.taskId);
+    if (!task || task.status !== "ai_reviewing" || task.submissionRound !== job.submissionRound || (task.writeGeneration ?? 1) !== (job.taskWriteGeneration ?? 1) || job.status !== "queued") return;
     const publishedAt = now();
     job.publicationStatus = "published";
     job.publishedAt = publishedAt;
@@ -1922,6 +1959,8 @@ function cancelActiveReviewJobs(db: Database, taskId: string) {
 
 async function logWithActor(taskId: string | undefined, requestActor: RequestActor, action: string) {
   await mutateDb((db) => {
+    const task = taskId ? db.tasks.find((item) => item.id === taskId) : undefined;
+    if (task) assertProjectWritable(task);
     db.logs.unshift({ id: uid("log"), taskId, ...requestActor, action, createdAt: now() });
   });
 }
@@ -1936,6 +1975,7 @@ async function setTaskStatus(id: string, status: ReviewTask["status"], action?: 
   return mutateDb((db) => {
     const task = db.tasks.find((item) => item.id === id);
     if (!task) throw new Error("任务不存在");
+    assertProjectWritable(task);
     task.status = status;
     task.updatedAt = now();
     if (action) {
@@ -2051,6 +2091,7 @@ async function runFinalReviewMutation<T>(
   try {
     const binding = requiredFinalReviewBinding(req);
     const outcome = await mutateDbWithStore([taskMediaAccessKey(binding.taskId)], ({ database, store }) => {
+      assertFinalReviewTaskWritable(database, binding.taskId);
       const before = finalReviewMediaCapability(database, binding.taskId);
       const result = persistFinalReviewStateError(() => mutation(database));
       rotateMediaIfFinalCapabilityChanged(database, store, binding.taskId, before);
@@ -2091,12 +2132,18 @@ function rotateMediaIfFinalCapabilityChanged(database: Database, store: Paramete
 
 async function mutateReviewWithMediaCapability<T>(taskId: string, mutation: (database: Database) => T | Promise<T>, forceRotate = false) {
   return mutateDbWithStore([taskMediaAccessKey(taskId)], async ({ database, store }) => {
+    assertFinalReviewTaskWritable(database, taskId);
     const before = finalReviewMediaCapability(database, taskId);
     const result = await mutation(database);
     if (forceRotate) rotateTaskMediaAccessForCoreInStore(database, store, taskId, now());
     else rotateMediaIfFinalCapabilityChanged(database, store, taskId, before);
     return result;
   });
+}
+
+function assertFinalReviewTaskWritable(database: Database, taskId: string) {
+  const task = database.tasks.find((item) => item.id === taskId);
+  if (task?.status === "recycled") throw new FinalReviewRequestError("项目已移至回收站", 410, "unavailable");
 }
 
 function persistFinalReviewStateError<T>(operation: () => T) {
@@ -2343,6 +2390,7 @@ function effectiveIssuesForTask(db: Database, task: ReviewTask) {
 function departmentReviewTask(db: Database, taskId: string, submissionRound: number) {
   const task = db.tasks.find((item) => item.id === taskId);
   if (!task) throw new ReviewIssueRequestError("任务不存在", 404);
+  assertProjectWritable(task);
   if (normalizeAiOnlyStatus(task.status, task.aiTotalScore) !== "department_review") {
     throw new ReviewIssueRequestError("审核阶段已变化，请刷新后重试", 409);
   }
@@ -2485,6 +2533,9 @@ function accountErrorStatus(error: unknown) {
 }
 
 function errorStatus(error: unknown) {
+  if (error instanceof RecycledProjectError) return 410;
+  if (error instanceof RecycledProjectMutationError) return 410;
+  if (error && typeof error === "object" && String((error as { code?: unknown; message?: unknown }).code) === "P0001" && String((error as { message?: unknown }).message) === "RECYCLED_PROJECT") return 410;
   if (error && typeof error === "object" && ["STORE_CONFLICT", "MEDIA_MIGRATION_BUSY", "MEDIA_MIGRATION_INCOMPLETE", "MEDIA_CLEANUP_FAILED"].includes(String((error as { code?: unknown }).code))) return 409;
   if (error instanceof UploadRequestConflictError) return 409;
   if (error instanceof OwnershipMigrationStaleError) return 409;

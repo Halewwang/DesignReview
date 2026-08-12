@@ -7,6 +7,7 @@ type Failure = {
   failReviewUpsert?: boolean;
   failAfterCommit?: boolean;
   lockGroups: string[][];
+  queries: string[];
 };
 
 function queryText(strings: unknown) {
@@ -20,7 +21,8 @@ function cloneRecords(records: Map<string, unknown>) {
 function createPostgresFixture(records: Map<string, unknown>, failure: Failure, locks: string[] = []) {
   const sql = vi.fn(async (strings: unknown, ...values: unknown[]) => {
     const text = queryText(strings);
-    if (text.startsWith("create table") || text.includes("set_config")) return [];
+    failure.queries.push(text);
+    if (text.startsWith("create table") || text.startsWith("create or replace function") || text.startsWith("do $$") || text.includes("set_config")) return [];
     if (text.includes("pg_advisory_xact_lock")) {
       locks.push(String(values[0]));
       return [];
@@ -80,6 +82,16 @@ async function loadPostgresMigration(failure: Failure) {
   return { db, migration, media, records };
 }
 
+async function loadIsolatedPostgresDb(failure: Failure, records: Map<string, unknown>) {
+  vi.resetModules();
+  postgresMock.factory.mockImplementation(() => createPostgresFixture(records, failure));
+  process.env.DATABASE_URL = "postgresql://fixture.invalid/reviews";
+  delete process.env.POSTGRES_URL;
+  delete process.env.POSTGRES_PRISMA_URL;
+  delete process.env.VERCEL;
+  return import("../server/db.js");
+}
+
 const image = `data:image/png;base64,${Buffer.from("postgres-migration").toString("base64")}`;
 
 function frame() {
@@ -115,7 +127,7 @@ afterEach(() => {
 
 describe("review media migration PostgreSQL parity", () => {
   it("fences the lease and review-core CAS in the same transaction", async () => {
-    const failure: Failure = { lockGroups: [] };
+    const failure: Failure = { lockGroups: [], queries: [] };
     const { db, migration } = await loadPostgresMigration(failure);
     await seed(db);
     failure.lockGroups.length = 0;
@@ -127,7 +139,7 @@ describe("review media migration PostgreSQL parity", () => {
   });
 
   it("rolls back a failed core CAS and removes only the unreferenced prepared media", async () => {
-    const failure: Failure = { lockGroups: [] };
+    const failure: Failure = { lockGroups: [], queries: [] };
     const { db, migration, media } = await loadPostgresMigration(failure);
     await seed(db);
     failure.failReviewUpsert = true;
@@ -139,7 +151,7 @@ describe("review media migration PostgreSQL parity", () => {
   });
 
   it("does not delete referenced media when the commit succeeded but its result was unknown", async () => {
-    const failure: Failure = { lockGroups: [] };
+    const failure: Failure = { lockGroups: [], queries: [] };
     const { db, migration, media } = await loadPostgresMigration(failure);
     await seed(db);
     failure.failAfterCommit = true;
@@ -149,5 +161,45 @@ describe("review media migration PostgreSQL parity", () => {
     const storedFrame = (await db.readDb()).frames[0]!;
     expect(storedFrame).toMatchObject({ exportedMedia: expect.any(Object) });
     expect(await db.readStoreValue(media.mediaRecordKey("task_pg_migration", "frame_pg_migration", "exported"))).toBeDefined();
+  });
+
+  it("rejects a legacy PostgreSQL writer that revives a recycled project or appends its old Frame", async () => {
+    const failure: Failure = { lockGroups: [], queries: [] };
+    const { db } = await loadPostgresMigration(failure);
+    await seed(db);
+    await db.mutateDb((database) => {
+      database.tasks[0]!.status = "recycled";
+      database.tasks[0]!.deletion = {
+        deletedAt: "2026-08-12T01:00:00.000Z",
+        purgeAfter: "2026-08-19T01:00:00.000Z",
+        deletedById: "designer.hale",
+        deletedByName: "Hale",
+        deletedByRole: "设计师",
+        deleteReason: "race fence",
+        deletedFromStatus: "draft"
+      };
+    });
+    const before = await db.readDb();
+
+    await expect(db.mutateDb((database) => {
+      database.tasks[0]!.status = "frame_selection";
+      database.frames.push({ ...frame(), id: "late-pg-frame", frameName: "late.png" });
+    })).rejects.toMatchObject({ code: "RECYCLED_PROJECT" });
+
+    expect(await db.readDb()).toEqual(before);
+  });
+
+  it("installs the PostgreSQL fence idempotently under a transaction-scoped schema lock without a trigger gap", async () => {
+    const failure: Failure = { lockGroups: [], queries: [] };
+    const records = new Map<string, unknown>();
+    const first = await loadIsolatedPostgresDb(failure, records);
+    const second = await loadIsolatedPostgresDb(failure, records);
+
+    await Promise.all([first.readDb(), second.readDb()]);
+
+    expect(failure.lockGroups.filter((group) => group.includes("emke_recycled_review_fence_schema_v1"))).toHaveLength(2);
+    expect(failure.queries.filter((text) => text.startsWith("create or replace function emke_reject_recycled_review_mutation"))).toHaveLength(2);
+    expect(failure.queries.filter((text) => text.startsWith("do $$"))).toHaveLength(2);
+    expect(failure.queries.some((text) => text.startsWith("drop trigger"))).toBe(false);
   });
 });

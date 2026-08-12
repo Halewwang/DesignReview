@@ -81,6 +81,16 @@ export class StoreConflictError extends Error {
   }
 }
 
+/** A project that has entered the recycle bin is immutable until a future restore transaction. */
+export class RecycledProjectMutationError extends Error {
+  code = "RECYCLED_PROJECT" as const;
+
+  constructor() {
+    super("项目已移至回收站");
+    this.name = "RecycledProjectMutationError";
+  }
+}
+
 export function setReviewStoreReadObserverForTest(observer: (() => void) | undefined) {
   reviewStoreReadObserver = observer;
 }
@@ -170,13 +180,62 @@ function initialJsonDb(targetPath: string) {
 
 async function ensurePostgresSchema(url: string) {
   if (schemaReadyForUrl === url) return;
-  await withPostgresClientRecovery(url, (sql) => withPostgresTimeout(sql`
+  await withPostgresClientRecovery(url, (sql) => runPostgresStorageTransaction(sql, async (transactionSql) => {
+    await transactionSql`select pg_advisory_xact_lock(hashtext(${"emke_recycled_review_fence_schema_v1"}))`;
+    await transactionSql`
       create table if not exists emke_design_review_store (
         key text primary key,
         value jsonb not null,
         updated_at timestamptz not null default now()
       )
-    `));
+    `;
+    // The application fence below protects current writers. This trigger is
+    // intentionally database-resident so an older deployed binary, which can
+    // only replace the reviews JSON row, cannot revive or append to a recycled
+    // project after a rolling deployment.
+    await transactionSql`
+      create or replace function emke_reject_recycled_review_mutation()
+      returns trigger language plpgsql as $$
+      declare old_task jsonb;
+      declare next_task jsonb;
+      declare relation_name text;
+      declare old_records jsonb;
+      declare next_records jsonb;
+      begin
+        if NEW.key <> 'reviews' or TG_OP <> 'UPDATE' then return NEW; end if;
+        for old_task in select value from jsonb_array_elements(coalesce(OLD.value->'tasks', '[]'::jsonb)) loop
+          if old_task->>'status' <> 'recycled' then continue; end if;
+          select value into next_task from jsonb_array_elements(coalesce(NEW.value->'tasks', '[]'::jsonb)) where value->>'id' = old_task->>'id';
+          if next_task is distinct from old_task then
+            raise exception 'RECYCLED_PROJECT' using errcode = 'P0001';
+          end if;
+          foreach relation_name in array array['submissions','frames','results','issues','issueModerations','operationReviews','reviewReturns','finalReviewShares','finalReviewAnnotations','directorDecisions','logs','jobs'] loop
+            select coalesce(jsonb_agg(value order by value::text), '[]'::jsonb) into old_records from jsonb_array_elements(coalesce(OLD.value->relation_name, '[]'::jsonb)) where value->>'taskId' = old_task->>'id';
+            select coalesce(jsonb_agg(value order by value::text), '[]'::jsonb) into next_records from jsonb_array_elements(coalesce(NEW.value->relation_name, '[]'::jsonb)) where value->>'taskId' = old_task->>'id';
+            if next_records is distinct from old_records then
+              raise exception 'RECYCLED_PROJECT' using errcode = 'P0001';
+            end if;
+          end loop;
+        end loop;
+        return NEW;
+      end $$
+    `;
+    await transactionSql`
+      do $$
+      begin
+        if not exists (
+          select 1 from pg_trigger
+          where tgrelid = 'emke_design_review_store'::regclass
+            and tgname = 'emke_reject_recycled_review_mutation_trigger'
+            and not tgisinternal
+        ) then
+          create trigger emke_reject_recycled_review_mutation_trigger
+          before update on emke_design_review_store
+          for each row execute function emke_reject_recycled_review_mutation();
+        end if;
+      end $$
+    `;
+  }));
   schemaReadyForUrl = url;
 }
 
@@ -539,6 +598,7 @@ export async function mutateDbWithStore<T>(keys: string[], mutator: (transaction
       const store = directStoreTransaction(normalizedKeys, values, changed);
       const result = await mutator({ database: currentDatabase, store });
       const persistedDatabase = migrateDatabaseForStorage(currentDatabase).database;
+      assertRecycledProjectsFrozen(beforeDatabase, persistedDatabase);
       if (!isDeepStrictEqual(beforeDatabase, persistedDatabase)) {
         await transactionSql`
           insert into emke_design_review_store (key, value, updated_at)
@@ -570,6 +630,7 @@ export async function mutateDbWithStore<T>(keys: string[], mutator: (transaction
     const store = directStoreTransaction(normalizedKeys, values, changed);
     const result = await mutator({ database, store });
     const persistedDatabase = migrateDatabaseForStorage(database).database;
+    assertRecycledProjectsFrozen(beforeDatabase, persistedDatabase);
     const allKeys = [storeKey, ...normalizedKeys];
     const allValues = new Map<string, unknown>([[storeKey, persistedDatabase], ...values]);
     const allInitialValues = new Map<string, unknown>([[storeKey, beforeDatabase], ...initialValues]);
@@ -1044,12 +1105,14 @@ export async function mutateDb<T>(mutator: (db: Database) => T | Promise<T>): Pr
             const rows = await transactionSql`select value from emke_design_review_store where key = ${storeKey} limit 1 for update`;
             timings.readMs = Date.now() - phaseStartedAt;
             const db = migrateDatabaseForStorage(rows[0]?.value).database;
+            const beforeDatabase = structuredClone(db);
             phaseStartedAt = Date.now();
             mutatorStarted = true;
             const result = await mutator(db);
             timings.mutateMs = Date.now() - phaseStartedAt;
             phaseStartedAt = Date.now();
             const persisted = migrateDatabaseForStorage(db).database;
+            assertRecycledProjectsFrozen(beforeDatabase, persisted);
             payload = databasePayloadSummary(persisted);
             timings.prepareMs = Date.now() - phaseStartedAt;
             phaseStartedAt = Date.now();
@@ -1081,7 +1144,9 @@ export async function mutateDb<T>(mutator: (db: Database) => T | Promise<T>): Pr
   }
   const runMutation = async () => {
     const db = await readJsonDatabase();
+    const beforeDatabase = structuredClone(db);
     const result = await mutator(db);
+    assertRecycledProjectsFrozen(beforeDatabase, db);
     await writeDb(db);
     return result;
   };
@@ -1097,6 +1162,40 @@ function databasePayloadSummary(db: Database) {
     imageCharacters: db.frames.reduce((total, frame) => (
       total + (frame.exportedImageUrl?.length ?? 0) + (frame.thumbnailUrl?.length ?? 0)
     ), 0)
+  };
+}
+
+/**
+ * This is the storage-level late-writer fence. It deliberately runs after a
+ * legacy callback mutates its in-memory snapshot but before either local or
+ * PostgreSQL storage is written, so old deployments cannot revive or append
+ * content to a recycled project.
+ */
+function assertRecycledProjectsFrozen(before: Database, after: Database) {
+  const nextTasksById = new Map(after.tasks.map((task) => [task.id, task]));
+  for (const task of before.tasks) {
+    if (task.status !== "recycled") continue;
+    const nextTask = nextTasksById.get(task.id);
+    if (!nextTask || !isDeepStrictEqual(task, nextTask) || !isDeepStrictEqual(projectContent(before, task.id), projectContent(after, task.id))) {
+      throw new RecycledProjectMutationError();
+    }
+  }
+}
+
+function projectContent(database: Database, taskId: string) {
+  return {
+    submissions: database.submissions.filter((item) => item.taskId === taskId),
+    frames: database.frames.filter((item) => item.taskId === taskId),
+    results: database.results.filter((item) => item.taskId === taskId),
+    issues: database.issues.filter((item) => item.taskId === taskId),
+    issueModerations: database.issueModerations.filter((item) => item.taskId === taskId),
+    operationReviews: database.operationReviews.filter((item) => item.taskId === taskId),
+    reviewReturns: database.reviewReturns.filter((item) => item.taskId === taskId),
+    finalReviewShares: database.finalReviewShares.filter((item) => item.taskId === taskId),
+    finalReviewAnnotations: database.finalReviewAnnotations.filter((item) => item.taskId === taskId),
+    directorDecisions: database.directorDecisions.filter((item) => item.taskId === taskId),
+    logs: database.logs.filter((item) => item.taskId === taskId),
+    jobs: database.jobs.filter((item) => item.taskId === taskId)
   };
 }
 

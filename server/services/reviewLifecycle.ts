@@ -4,6 +4,7 @@ import type { FinalReviewShare, ReviewReturn, ReviewStatus, Role, WorkflowAction
 import { WORKFLOW_ACTIONS } from "../types.js";
 import { createFinalReviewShareRecord } from "./finalReviewShare.js";
 import { assertCanSubmitDepartmentReview } from "./reviewIssues.js";
+import { assertProjectWritable } from "./recycleBin.js";
 
 export type WorkflowActor = {
   actorName: string;
@@ -63,6 +64,7 @@ export function executeWorkflowAction(
 ) {
   const task = db.tasks.find((item) => item.id === taskId);
   if (!task) throw new ReviewLifecycleRequestError("任务不存在", 404);
+  assertProjectWritable(task);
   if (task.submissionRound !== input.submissionRound) {
     throw conflict("审核版本已变化，请刷新后重试");
   }
@@ -172,6 +174,7 @@ export function executeWorkflowAction(
 export function assertCanAppendOperationReview(db: Database, taskId: string, submissionRound: number) {
   const task = db.tasks.find((item) => item.id === taskId);
   if (!task) throw new ReviewLifecycleRequestError("任务不存在", 404);
+  assertProjectWritable(task);
   if (task.submissionRound !== submissionRound) throw conflict("审核版本已变化，请刷新后重试");
   if (task.status !== "operation_review") throw conflict("当前阶段不允许提交运营补充评价");
   const openReturns = currentOpenReturns(db, task.id, task.submissionRound);
