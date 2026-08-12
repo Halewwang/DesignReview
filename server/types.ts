@@ -31,6 +31,7 @@ export type ReviewTask = {
   priority: "普通" | "加急";
   submitterName: string;
   submitterId?: string;
+  ownerMigrationState?: "mapped" | "unresolved";
   submitterRole: "设计师";
   aiTotalScore?: number;
   finalDecision?: "通过" | "退回";

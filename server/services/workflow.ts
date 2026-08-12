@@ -35,36 +35,50 @@ export function canDeleteTaskStatus(status: ReviewStatus) {
   return ["draft", "figma_reading", "frame_selection", "ai_reviewing", "needs_revision", "resubmitted", "approved", "figma_read_failed", "ai_review_failed", "archived", "withdrawn"].includes(status);
 }
 
-export function assertCanDeleteTask(currentRole: Role, task: { submitterId?: string; submitterName?: string }, actorName: string) {
-  assertTaskPermission(currentRole, task, actorName, "删除");
+type OwnedTask = { submitterId?: string; submitterName?: string; ownerMigrationState?: "mapped" | "unresolved" };
+
+export function assertCanDeleteTask(currentRole: Role, task: OwnedTask, actorName: string, trustedIdentity = false) {
+  assertTaskPermission(currentRole, task, actorName, "删除", trustedIdentity);
 }
 
 export function canViewTask(
   currentRole: Role,
-  task: { submitterId?: string; submitterName?: string },
-  actorIdentity: string
+  task: OwnedTask,
+  actorIdentity: string,
+  trustedIdentity = false
 ) {
   if (currentRole === "部门负责人" || currentRole === "运营" || currentRole === "管理员") return true;
   if (currentRole !== "设计师") return false;
   const actor = normalizeActor(actorIdentity);
   const submitterId = normalizeActor(task.submitterId);
+  if (task.ownerMigrationState === "unresolved") return false;
+  if (task.ownerMigrationState === "mapped" || trustedIdentity) return Boolean(actor && submitterId && submitterId === actor);
   const ownerIdentity = submitterId || normalizeActor(task.submitterName);
   return Boolean(actor && ownerIdentity === actor);
 }
 
 export function assertTaskViewPermission(
   currentRole: Role,
-  task: { submitterId?: string; submitterName?: string },
-  actorIdentity: string
+  task: OwnedTask,
+  actorIdentity: string,
+  trustedIdentity = false
 ) {
-  if (!canViewTask(currentRole, task, actorIdentity)) {
+  if (!canViewTask(currentRole, task, actorIdentity, trustedIdentity)) {
     throw new Error("当前身份无权查看他人任务");
   }
 }
 
-export function assertTaskPermission(currentRole: Role, task: { submitterId?: string; submitterName?: string }, actorIdentity: string, action: string) {
+export function assertTaskPermission(currentRole: Role, task: OwnedTask, actorIdentity: string, action: string, trustedIdentity = false) {
   if (currentRole !== "设计师") throw new Error(`当前身份无权${action}任务`);
   const actor = normalizeActor(actorIdentity);
+  const stableOwnerId = normalizeActor(task.submitterId);
+  if (task.ownerMigrationState === "unresolved") {
+    throw new Error(`当前身份无权${action}他人任务`);
+  }
+  if (task.ownerMigrationState === "mapped" || trustedIdentity) {
+    if (!actor || !stableOwnerId || actor !== stableOwnerId) throw new Error(`当前身份无权${action}他人任务`);
+    return;
+  }
   const ownerIds = [task.submitterId, task.submitterName].map(normalizeActor).filter(Boolean);
   if (!actor || !ownerIds.includes(actor)) {
     throw new Error(`当前身份无权${action}他人任务`);

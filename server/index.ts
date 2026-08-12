@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import dotenv from "dotenv";
 import express from "express";
-import { ensureReviewSubmission, getStorageMode, isDurableStorage, mutateDb, now, readDb, uid, type Database } from "./db.js";
+import { deleteStoreValue, ensureReviewSubmission, getStorageMode, isDurableStorage, mutateDb, now, readDb, readStoreValue, uid, writeStoreValue, type Database } from "./db.js";
 import { getFrameImages, parseFigmaUrl, readFileStructure } from "./services/figma.js";
 import { loadBrandStandardAsync, parseMarkdownSections, saveUploadedBrandStandardAsync } from "./services/vis.js";
 import { aiReviewExecutionTimeoutMs, getAiProviderConfig, getAiProviderConfigAsync, getDefaultAiModel, getDefaultAiModelAsync, resolveAiIssueFrame, runAiReview, runWithDeadline, saveAiProviderConfigAsync, toReviewIssue } from "./services/aiReview.js";
@@ -18,6 +18,7 @@ import { hashAccessCode, verifyAccessCodeWithFallback } from "./services/accessC
 import { createFirstTrustedAdministrator, createManagedTrustedAccount, hasActiveTrustedAdministrator, listTrustedAccounts, publicTrustedAccount, readTrustedAccount, resetTrustedAccountAccessCode, trustedAccountsInitialized, updateManagedTrustedAccount } from "./services/trustedAccounts.js";
 import { consumeSession, createSession, purgeLegacySessionsIfInitialized, readSession } from "./services/sessionStore.js";
 import { LoginRateLimitError, reserveLoginAttempt, resetLoginAttempts } from "./services/loginRateLimit.js";
+import { applyOwnershipMigration, OwnershipMigrationStaleError, planOwnershipMigration, type OwnershipMigrationPlan } from "./services/accountOwnershipMigration.js";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
 import { issueSubmissionRound, parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
 import { assertCanAppendOperationReview, executeWorkflowAction, parseOperationReviewInput, parseWorkflowActionInput, resolveOpenDesignReturn, revokeFinalReviewShares, ReviewLifecycleRequestError } from "./services/reviewLifecycle.js";
@@ -48,7 +49,7 @@ dotenv.config();
 
 export const app = express();
 const port = Number(process.env.API_PORT ?? 8787);
-type RequestActor = { actorName: string; actorRole: Role; actorId?: string; bootstrap?: boolean };
+type RequestActor = { actorName: string; actorRole: Role; actorId?: string; bootstrap?: boolean; trusted?: boolean };
 export type AiReviewQueueMessage = { jobId: string; taskId: string; submissionRound: number };
 export const AI_REVIEW_QUEUE_TOPIC = "emke-ai-review";
 const requestActors = new WeakMap<express.Request, RequestActor>();
@@ -72,9 +73,9 @@ function legacyHeaderActor(req: express.Request): RequestActor | undefined {
   };
 }
 
-function assertTaskActorPermission(req: express.Request, task: Pick<ReviewTask, "submitterId" | "submitterName">, action: string) {
+function assertTaskActorPermission(req: express.Request, task: Pick<ReviewTask, "submitterId" | "submitterName" | "ownerMigrationState">, action: string) {
   const requestActor = actor(req);
-  assertTaskPermission(requestActor.actorRole, task, requestActor.actorId ?? requestActor.actorName, action);
+  assertTaskPermission(requestActor.actorRole, task, requestActor.actorId ?? requestActor.actorName, action, requestActor.trusted === true);
 }
 
 function bearerToken(req: express.Request) {
@@ -111,7 +112,7 @@ async function requireAccess(req: express.Request, res: express.Response, next: 
       if (session.bootstrap && await trustedAccountsInitialized()) {
         return res.status(401).json({ error: "会话已失效，请重新登录" });
       }
-      requestActors.set(req, { actorName: session.name, actorRole: session.role, actorId: session.accountId, bootstrap: session.bootstrap });
+      requestActors.set(req, { actorName: session.name, actorRole: session.role, actorId: session.accountId, bootstrap: session.bootstrap, trusted: !session.bootstrap });
       if (session.bootstrap && !(req.path === "/api/accounts" && req.method === "POST")) {
         return res.status(403).json({ error: "Bootstrap 管理员只能创建首个可信管理员帐户" });
       }
@@ -479,6 +480,54 @@ app.get("/api/accounts", async (req, res) => {
   return res.json({ accounts: accounts.map(publicTrustedAccount) });
 });
 
+type OwnershipMigrationScan = {
+  version: 1;
+  createdAt: string;
+  expiresAt: string;
+  plan: OwnershipMigrationPlan;
+};
+
+const ownershipMigrationScanTtlMs = 15 * 60 * 1000;
+
+app.post("/api/accounts/ownership-migration/dry-run", async (req, res) => {
+  const requestActor = actor(req);
+  if (requestActor.bootstrap || requestActor.actorRole !== "管理员") return res.status(403).json({ error: "仅可信管理员可迁移项目归属" });
+  try {
+    const [db, accounts] = await Promise.all([readDb(), listTrustedAccounts()]);
+    const plan = planOwnershipMigration(db.tasks, accounts);
+    const scanId = crypto.randomUUID();
+    const createdAt = now();
+    const expiresAt = new Date(Date.parse(createdAt) + ownershipMigrationScanTtlMs).toISOString();
+    await writeStoreValue<OwnershipMigrationScan>(ownershipMigrationScanKey(scanId), { version: 1, createdAt, expiresAt, plan });
+    ownershipMigrationAudit(requestActor.actorId, "dry-run", plan.report);
+    return res.json({ scanId, expiresAt, report: plan.report });
+  } catch (error) {
+    return res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
+  }
+});
+
+app.post("/api/accounts/ownership-migration/apply", async (req, res) => {
+  const requestActor = actor(req);
+  if (requestActor.bootstrap || requestActor.actorRole !== "管理员") return res.status(403).json({ error: "仅可信管理员可迁移项目归属" });
+  const scanId = typeof req.body?.scanId === "string" ? req.body.scanId.trim().toLowerCase() : "";
+  if (!scanId || !/^[a-f0-9-]{1,64}$/.test(scanId)) return res.status(400).json({ error: "scanId 不合法" });
+  const scanKey = ownershipMigrationScanKey(scanId);
+  try {
+    const scan = await readStoreValue<OwnershipMigrationScan>(scanKey);
+    if (!scan) return res.status(404).json({ error: "迁移扫描不存在或已失效" });
+    if (Date.parse(scan.expiresAt) <= Date.now()) {
+      await deleteStoreValue(scanKey);
+      return res.status(404).json({ error: "迁移扫描不存在或已失效" });
+    }
+    const report = await mutateDb((db) => applyOwnershipMigration(db.tasks, scan.plan, now()));
+    await deleteStoreValue(scanKey);
+    ownershipMigrationAudit(requestActor.actorId, "apply", report);
+    return res.json({ report });
+  } catch (error) {
+    return res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
+  }
+});
+
 app.post("/api/accounts", async (req, res) => {
   const requestActor = actor(req);
   if (!requestActor.bootstrap && requestActor.actorRole !== "管理员") return res.status(403).json({ error: "仅可信管理员可管理帐户" });
@@ -627,7 +676,7 @@ app.get("/api/reviews", async (req, res) => {
   const requestActor = actor(req);
   const identity = requestActor.actorId ?? requestActor.actorName;
   const tasks = db.tasks
-    .filter((task) => canViewTask(requestActor.actorRole, task, identity))
+    .filter((task) => canViewTask(requestActor.actorRole, task, identity, requestActor.trusted === true))
     .map((task) => {
       const activeIssues = effectiveIssuesForTask(db, task)
         .filter((issue) => issue.submissionRound === task.submissionRound && !issue.excluded);
@@ -653,7 +702,7 @@ app.get("/api/reviews/:id", async (req, res) => {
   if (!snapshotTask) return res.status(404).json({ error: "任务不存在" });
   try {
     const requestActor = actor(req);
-    assertTaskViewPermission(requestActor.actorRole, snapshotTask, requestActor.actorId ?? requestActor.actorName);
+    assertTaskViewPermission(requestActor.actorRole, snapshotTask, requestActor.actorId ?? requestActor.actorName, requestActor.trusted === true);
   } catch (error) {
     return res.status(403).json({ error: errorMessage(error) });
   }
@@ -707,7 +756,7 @@ app.get("/api/reviews/:id/final-share", async (req, res) => {
     const outcome = await mutateDb((db) => persistFinalReviewStateError(() => {
       const task = db.tasks.find((item) => item.id === req.params.id);
       if (!task) throw new FinalReviewRequestError("任务不存在", 404);
-      assertTaskViewPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName);
+      assertTaskViewPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName, currentActor.trusted === true);
       return internalFinalReviewShare(db, task.id, submissionRound);
     }));
     if (!outcome.ok) return sendFinalReviewError(res, outcome.error);
@@ -731,7 +780,7 @@ app.post("/api/reviews/:id/final-share/regenerate", async (req, res) => {
     const outcome = await mutateDb((db) => persistFinalReviewStateError(() => {
       const task = db.tasks.find((item) => item.id === req.params.id);
       if (!task) throw new FinalReviewRequestError("任务不存在", 404);
-      assertTaskPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName, "重新生成终审分享");
+      assertTaskPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName, "重新生成终审分享", currentActor.trusted === true);
       const regenerated = regenerateFinalReviewShare(db, task.id, submissionRound);
       db.logs.unshift({
         id: uid("log"),
@@ -762,7 +811,7 @@ app.post("/api/reviews/:id/final-share/revoke", async (req, res) => {
       if (task.status === "operation_review") {
         assertRole(currentActor.actorRole, ["运营"], "取消暂停的终审运营补充");
       } else {
-        assertTaskPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName, "停用终审分享");
+        assertTaskPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName, "停用终审分享", currentActor.trusted === true);
       }
       const revoked = revokeFinalReviewShare(db, task.id, submissionRound, currentActor, req.body?.reason);
       const auditParts = [
@@ -798,7 +847,7 @@ app.post("/api/reviews/:id/final-share/renew", async (req, res) => {
     const outcome = await mutateDb((db) => persistFinalReviewStateError(() => {
       const task = db.tasks.find((item) => item.id === req.params.id);
       if (!task) throw new FinalReviewRequestError("任务不存在", 404);
-      assertTaskPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName, "续期终审分享");
+      assertTaskPermission(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName, "续期终审分享", currentActor.trusted === true);
       const renewed = renewFinalReviewShare(db, task.id, submissionRound, req.body?.reason);
       db.logs.unshift({
         id: uid("log"),
@@ -965,6 +1014,7 @@ app.post("/api/reviews", async (req, res) => {
       priority: req.body.priority ?? "普通",
       submitterName: actorName,
       submitterId: requestActor.actorId ?? actorName,
+      ownerMigrationState: requestActor.trusted ? "mapped" : undefined,
       submitterRole: "设计师",
       createdAt: now(),
       updatedAt: now(),
@@ -1002,6 +1052,7 @@ app.post("/api/reviews/upload-images", async (req, res) => {
         priority: req.body.priority ?? "普通",
         submitterName: requestActor.actorName,
         submitterId: requestActor.actorId ?? requestActor.actorName,
+        ownerMigrationState: requestActor.trusted ? "mapped" : undefined,
         submitterRole: "设计师",
         createdAt: now(),
         updatedAt: now(),
@@ -1084,7 +1135,7 @@ app.delete("/api/reviews/:id", async (req, res) => {
       const task = db.tasks.find((item) => item.id === req.params.id);
       if (!task) throw new Error("任务不存在");
       if (!canDeleteTaskStatus(normalizeAiOnlyStatus(task.status, task.aiTotalScore))) throw new Error("当前状态不允许删除任务");
-      assertCanDeleteTask(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName);
+      assertCanDeleteTask(currentActor.actorRole, task, currentActor.actorId ?? currentActor.actorName, currentActor.trusted === true);
       const changedAt = now();
       task.status = "voided";
       task.updatedAt = changedAt;
@@ -2205,6 +2256,23 @@ function accountAudit(actorId: string | undefined, accountId: string, action: "c
   console.info(JSON.stringify({ event: "trusted_account_change", actorId: actorId ?? "unknown", accountId, action, timestamp: now() }));
 }
 
+function ownershipMigrationScanKey(scanId: string) {
+  return `ownership-scan:${scanId}`;
+}
+
+function ownershipMigrationAudit(actorId: string | undefined, action: "dry-run" | "apply", report: OwnershipMigrationPlan["report"]) {
+  console.info(JSON.stringify({
+    event: "review_ownership_migration",
+    actorId: actorId ?? "unknown",
+    action,
+    scannedTasks: report.scannedTasks,
+    mappedTasks: report.mappedTasks,
+    alreadyMappedTasks: report.alreadyMappedTasks,
+    unresolvedTasks: report.unresolvedTasks.length,
+    timestamp: now()
+  }));
+}
+
 function accountErrorStatus(error: unknown) {
   const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
   if (code === "ACCOUNT_NOT_FOUND") return 404;
@@ -2214,6 +2282,7 @@ function accountErrorStatus(error: unknown) {
 
 function errorStatus(error: unknown) {
   if (error instanceof UploadRequestConflictError) return 409;
+  if (error instanceof OwnershipMigrationStaleError) return 409;
   if (error instanceof ReviewIssueRequestError) return error.status;
   if (error instanceof ReviewLifecycleRequestError) return error.status;
   if (error instanceof FinalReviewRequestError) return error.status;

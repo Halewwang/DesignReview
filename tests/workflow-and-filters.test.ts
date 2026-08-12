@@ -145,6 +145,17 @@ describe("workflow guards", () => {
 
     expect(canViewTask("设计师", task, "Legacy Hale")).toBe(true);
   });
+
+  it("requires stable ownership for trusted designer sessions without falling back to display names", () => {
+    expect(canViewTask("设计师", { submitterName: "Hale" }, "Hale", true)).toBe(false);
+    expect(canViewTask("设计师", { submitterId: "designer.hale", submitterName: "Someone Else" }, "designer.hale", true)).toBe(true);
+    expect(canViewTask("设计师", { submitterId: "designer.hale", submitterName: "Hale", ownerMigrationState: "unresolved" }, "designer.hale", true)).toBe(false);
+    expect(canViewTask("设计师", { submitterId: "designer.hale", submitterName: "Someone Else", ownerMigrationState: "mapped" }, "designer.hale", true)).toBe(true);
+    expect(() => assertTaskPermission("设计师", { submitterName: "designer.hale" }, "designer.hale", "编辑", true)).toThrow("当前身份无权编辑他人任务");
+    expect(() => assertTaskPermission("设计师", { submitterId: "designer.hale" }, "designer.hale", "编辑", true)).not.toThrow();
+    expect(() => assertTaskPermission("设计师", { submitterId: "designer.hale", ownerMigrationState: "mapped" }, "designer.hale", "编辑", true)).not.toThrow();
+    expect(canViewTask("部门负责人", { ownerMigrationState: "unresolved" }, "department.lead", true)).toBe(true);
+  });
 });
 
 describe("AI schema validation", () => {
