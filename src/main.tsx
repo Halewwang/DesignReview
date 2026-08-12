@@ -72,8 +72,6 @@ type Task = {
 type Frame = {
   id: string;
   submissionRound?: number;
-  thumbnailMedia?: { id: string; mimeType: string; sha256: string; width?: number; height?: number };
-  exportedMedia?: { id: string; mimeType: string; sha256: string; width?: number; height?: number };
   pageName: string;
   frameName: string;
   width: number;
@@ -82,6 +80,11 @@ type Frame = {
   exportedImageUrl?: string;
   selected: boolean;
 };
+
+function isReviewMediaUrl(value?: string) {
+  return typeof value === "string" && value.startsWith("/api/review-media/");
+}
+
 type Issue = {
   id: string;
   frameId?: string;
@@ -1265,7 +1268,7 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
     issues: detailData?.issues ?? []
   });
   const { rounds, currentRound, result, issues } = roundData;
-  const frames = filterReviewFramesByRound(detailData?.frames ?? [], currentRound).filter((frame) => frame.selected || frame.exportedImageUrl || frame.exportedMedia || frame.thumbnailMedia);
+  const frames = filterReviewFramesByRound(detailData?.frames ?? [], currentRound).filter((frame) => frame.selected || frame.exportedImageUrl || frame.thumbnailUrl);
   const activeFrame = frames.find((frame) => frame.id === activeFrameId) ?? frames[0];
   const roundOperationReviews = (detailData?.operationReviews ?? []).filter((review) => review.submissionRound === currentRound);
   const roundSubmission = (detailData?.submissions ?? []).find((submission) => submission.submissionRound === currentRound);
@@ -1403,7 +1406,7 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
   });
   const canWithdraw = canManageTask && ["frame_selection", "needs_revision", "resubmitted", "figma_read_failed", "ai_review_failed"].includes(detailData.task.status);
   const canDelete = canManageTask && ["draft", "figma_reading", "frame_selection", "ai_reviewing", "needs_revision", "resubmitted", "approved", "archived", "withdrawn", "figma_read_failed", "ai_review_failed"].includes(detailData.task.status);
-  const currentFramesHaveInternalMedia = frames.length > 0 && frames.every((frame) => Boolean(frame.exportedMedia || frame.thumbnailMedia));
+  const currentFramesHaveInternalMedia = frames.length > 0 && frames.every((frame) => isReviewMediaUrl(frame.exportedImageUrl) || isReviewMediaUrl(frame.thumbnailUrl));
   const uploadRecoveryStatuses = ["draft", "figma_reading", "figma_read_failed", "frame_selection", "needs_revision"];
   const needsUploadRecovery = uploadRecoveryStatuses.includes(detailData.task.status)
     || (detailData.task.status === "ai_review_failed" && !currentFramesHaveInternalMedia);

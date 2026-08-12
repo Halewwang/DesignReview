@@ -34,7 +34,7 @@ export function projectDashboard(snapshot: ReviewSnapshot, session: ReviewSessio
       const activeIssues = effectiveIssuesForTask(db, task)
         .filter((issue) => issue.submissionRound === task.submissionRound && !issue.excluded);
       return {
-        ...safeTaskForResponse(task),
+        ...projectTaskForBrowser(task),
         frameCount: db.frames.filter((frame) => frame.taskId === task.id && frame.submissionRound === task.submissionRound).length,
         issueCount: activeIssues.length,
         mustFixCount: activeIssues.filter((issue) => issue.mustFix).length
@@ -53,7 +53,7 @@ export function projectDetail(snapshot: ReviewSnapshot, session: ReviewSession, 
   const detailRound = round ?? task.submissionRound;
   const activeRoundIssues = effectiveIssues.filter((issue) => issue.submissionRound === detailRound && !issue.excluded);
   return {
-    task: safeTaskForResponse(task, true),
+    task: projectTaskForBrowser(task, true),
     submissions: db.submissions.filter((submission) => submission.taskId === task.id).sort((left, right) => left.submissionRound - right.submissionRound),
     frames: db.frames
       .filter((frame) => frame.taskId === task.id && frame.submissionRound === detailRound)
@@ -94,7 +94,7 @@ function latestDatabaseUpdate(database: Database) {
   return values.at(-1);
 }
 
-function safeTaskForResponse(task: ReviewTask, includeHistoricalFileName = false): ReviewTask {
+export function projectTaskForBrowser(task: ReviewTask, includeHistoricalFileName = false): ReviewTask {
   const { figmaUrl: _figmaUrl, figmaFileKey: _figmaFileKey, figmaFileName, ...safe } = task;
   return {
     ...safe,

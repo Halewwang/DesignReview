@@ -39,6 +39,7 @@ let mutationQueue: Promise<unknown> = Promise.resolve();
 let sessionMutationQueue: Promise<unknown> = Promise.resolve();
 let directStoreMutationQueue: Promise<unknown> = Promise.resolve();
 let reviewStoreReadObserver: (() => void) | undefined;
+let directStoreReadObserver: ((key: string) => void) | undefined;
 const postgresTimeoutMs = 8000;
 const postgresIdleTransactionTimeoutMs = 60_000;
 
@@ -82,6 +83,10 @@ export class StoreConflictError extends Error {
 
 export function setReviewStoreReadObserverForTest(observer: (() => void) | undefined) {
   reviewStoreReadObserver = observer;
+}
+
+export function setDirectStoreReadObserverForTest(observer: ((key: string) => void) | undefined) {
+  directStoreReadObserver = observer;
 }
 
 export const createEmptyDb = (): Database => ({
@@ -307,6 +312,7 @@ export async function deleteLegacySessionStore(): Promise<boolean> {
 
 export async function readStoreValue<T>(key: string): Promise<T | undefined> {
   assertStoreKey(key);
+  directStoreReadObserver?.(key);
   const url = databaseUrl();
   if (url) {
     await ensurePostgresSchema(url);

@@ -18,8 +18,10 @@ import { createFirstTrustedAdministrator, createManagedTrustedAccount, hasActive
 import { consumeSession, createSession, purgeLegacySessionsIfInitialized, readSession } from "./services/sessionStore.js";
 import { LoginRateLimitError, reserveLoginAttempt, resetLoginAttempts } from "./services/loginRateLimit.js";
 import { createRequestMetrics } from "./services/requestMetrics.js";
-import { createReviewSnapshot, projectDashboard, projectDetail, reviewSnapshotRounds, type ReviewSnapshot } from "./services/reviewSnapshot.js";
+import { createReviewSnapshot, projectDashboard, projectDetail, projectTaskForBrowser, reviewSnapshotRounds, type ReviewSnapshot } from "./services/reviewSnapshot.js";
 import { cleanupPreparedReceipts, hydrateFrameMediaForAi, migrateReviewMediaStorage, prepareInlineFrameMedia } from "./services/reviewMediaMigration.js";
+import { getReviewMediaForActiveAccess, getReviewMediaLocator, getTaskMediaAccess } from "./services/reviewMedia.js";
+import { projectFramesWithSignedMedia, projectFramesWithoutMedia, ReviewMediaGrantError, ReviewMediaSigningError, verifyReviewMediaGrant } from "./services/reviewMediaSigning.js";
 import { applyOwnershipMigration, OwnershipMigrationStaleError, planOwnershipMigration, type OwnershipMigrationPlan } from "./services/accountOwnershipMigration.js";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
 import { issueSubmissionRound, parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
@@ -95,6 +97,50 @@ app.use((req, res, next) => {
   }) as typeof res.end;
   next();
 });
+
+async function serveReviewMedia(req: express.Request, res: express.Response) {
+  res.setHeader("Cache-Control", "no-store");
+  const unavailable = (status = 404) => res.status(status).json({ error: "媒体不可用", code: "REVIEW_MEDIA_UNAVAILABLE" });
+  try {
+    const mediaId = typeof req.params.mediaId === "string" ? req.params.mediaId : "";
+    if (!/^media_[A-Za-z0-9_-]{24,128}$/.test(mediaId)) throw new ReviewMediaGrantError();
+    const search = new URL(req.originalUrl, "http://review.invalid").searchParams;
+    if ([...search.keys()].some((key) => key !== "expires" && key !== "grant") || search.getAll("expires").length !== 1 || search.getAll("grant").length !== 1) throw new ReviewMediaGrantError();
+    const expiresValue = search.get("expires") ?? "";
+    const grant = search.get("grant") ?? "";
+    if (!/^[1-9][0-9]{0,15}$/.test(expiresValue)) throw new ReviewMediaGrantError();
+    const expiresAt = Number(expiresValue);
+    if (!Number.isSafeInteger(expiresAt)) throw new ReviewMediaGrantError();
+    const locator = await getReviewMediaLocator(mediaId);
+    if (!locator) throw new ReviewMediaGrantError();
+    const access = await getTaskMediaAccess(locator.taskId);
+    if (!access) throw new ReviewMediaGrantError();
+    verifyReviewMediaGrant({ mediaId, locator, access, expiresAt, grant });
+    const record = await getReviewMediaForActiveAccess({ opaqueId: mediaId, expectedLocator: locator, expectedAccessVersion: access.version });
+    if (!record) throw new ReviewMediaGrantError();
+    const bytes = Buffer.from(record.base64, "base64");
+    const etag = `"${record.sha256}"`;
+    const maxAge = Math.max(0, Math.min(300, expiresAt - Math.floor(Date.now() / 1000)));
+    res.setHeader("Content-Type", record.mimeType);
+    res.setHeader("Content-Length", String(bytes.byteLength));
+    res.setHeader("Cache-Control", `private, max-age=${maxAge}, immutable`);
+    res.setHeader("ETag", etag);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    if (matchesIfNoneMatch(req.header("if-none-match"), etag)) return res.status(304).end();
+    if (req.method === "HEAD") return res.status(200).end();
+    return res.status(200).send(bytes);
+  } catch (error) {
+    if (error instanceof ReviewMediaSigningError || isTransientDatabaseError(error)) return unavailable(503);
+    return unavailable();
+  }
+}
+
+function matchesIfNoneMatch(header: string | undefined, etag: string) {
+  if (!header) return false;
+  if (header.trim() === "*") return true;
+  const expected = etag.replace(/^W\//, "");
+  return header.split(",").some((candidate) => candidate.trim().replace(/^W\//, "") === expected);
+}
 app.use(cors());
 
 function requestMetrics(req: express.Request): ReturnType<typeof createRequestMetrics> {
@@ -506,6 +552,7 @@ app.use((req, res, next) => {
     res.status(404).json({ error: "终审接口不存在" });
   }).catch(next);
 });
+app.route("/api/review-media/:mediaId").get(serveReviewMedia).head(serveReviewMedia);
 app.use(express.json({ limit: process.env.API_JSON_LIMIT ?? "240mb" }));
 app.use(requireAccess);
 
@@ -831,8 +878,19 @@ app.get("/api/reviews/:id", async (req, res) => {
   if (requestedRound !== undefined && !snapshotRounds.includes(requestedRound)) {
     return res.status(404).json({ error: "审核版本不存在" });
   }
-  scheduleReviewMaintenance(res, reconciliation.maintenance);
-  res.json(projectDetail(reconciliation.snapshot, reviewProjectionSession(req), req.params.id, requestedRound));
+  try {
+    const detail = projectDetail(reconciliation.snapshot, reviewProjectionSession(req), req.params.id, requestedRound);
+    const frames = detail.frames as ReviewFrame[];
+    const access = frames.some((frame) => frame.thumbnailMedia || frame.exportedMedia)
+      ? await getTaskMediaAccess(snapshotTask.id)
+      : undefined;
+    detail.frames = projectFramesWithSignedMedia({ task: snapshotTask, frames, access });
+    scheduleReviewMaintenance(res, reconciliation.maintenance);
+    return res.json(detail);
+  } catch (error) {
+    if (error instanceof ReviewMediaSigningError || isTransientDatabaseError(error)) return res.status(503).json({ error: "媒体暂时不可用" });
+    return res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
+  }
 });
 
 app.get("/api/reviews/:id/final-share", async (req, res) => {
@@ -1096,7 +1154,7 @@ app.post("/api/reviews/upload-images", async (req, res) => {
       const replay = await mutateDb((db) => replayUploadRequest(db, requestKey, requestFingerprint, "upload_create"));
       if (replay) {
         if (replay.shouldDispatch && replay.job.publicationStatus !== "published") await dispatchAiReviewJob(replay.job);
-        return res.status(202).json({ accepted: true, task: replay.task, frames: replay.frames });
+        return res.status(202).json({ accepted: true, task: projectTaskForBrowser(replay.task), frames: projectFramesWithoutMedia(replay.frames) });
       }
     }
     const task: ReviewTask = {
@@ -1152,7 +1210,7 @@ app.post("/api/reviews/upload-images", async (req, res) => {
     }
     if (created.replayed) await cleanupPreparedReceipts(prepared.receipts);
     if (created.shouldDispatch && created.job.publicationStatus !== "published") await dispatchAiReviewJob(created.job);
-    res.status(202).json({ accepted: true, task: created.task, frames: created.frames });
+    res.status(202).json({ accepted: true, task: projectTaskForBrowser(created.task), frames: projectFramesWithoutMedia(created.frames) });
   } catch (error) {
     res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
@@ -1170,7 +1228,7 @@ app.patch("/api/reviews/:id", async (req, res) => {
       db.logs.unshift({ id: uid("log"), taskId: task.id, ...actor(req), action: "更新任务名称", createdAt: now() });
       return task;
     });
-    res.json(saved);
+    res.json(projectTaskForBrowser(saved));
   } catch (error) {
     res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
@@ -1192,7 +1250,7 @@ app.post("/api/reviews/:id/withdraw", async (req, res) => {
       db.logs.unshift({ id: uid("log"), taskId: task.id, ...actor(req), action: "撤回审核任务", createdAt: changedAt });
       return task;
     });
-    res.json(saved);
+    res.json(projectTaskForBrowser(saved));
   } catch (error) {
     res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
@@ -1246,7 +1304,7 @@ app.post("/api/reviews/:id/start-ai-review", async (req, res) => {
       return { task: currentTask, job };
     });
     await dispatchAiReviewJob(current.job);
-    res.status(202).json({ accepted: true, task: current.task, frames: selectedFrames });
+    res.status(202).json({ accepted: true, task: projectTaskForBrowser(current.task), frames: projectFramesWithoutMedia(selectedFrames) });
   } catch (error) {
     res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
@@ -1300,7 +1358,7 @@ app.post("/api/reviews/:id/workflow-actions", async (req, res) => {
     const currentActor = actor(req);
     const input = parseWorkflowActionInput(req.body);
     const result = await mutateDb((db) => executeWorkflowAction(db, req.params.id, input, currentActor));
-    res.json(result);
+    res.json({ ...result, task: projectTaskForBrowser(result.task) });
   } catch (error) {
     res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
@@ -1321,7 +1379,7 @@ app.post("/api/reviews/:id/resubmit", async (req, res) => {
       const replay = await mutateDb((db) => replayUploadRequest(db, requestKey, requestFingerprint, "upload_resubmit", existing.id));
       if (replay) {
         if (replay.shouldDispatch && replay.job.publicationStatus !== "published") await dispatchAiReviewJob(replay.job);
-        return res.status(202).json({ accepted: true, task: replay.task, frames: replay.frames });
+        return res.status(202).json({ accepted: true, task: projectTaskForBrowser(replay.task), frames: projectFramesWithoutMedia(replay.frames) });
       }
     }
     const nextSubmissionRound = existing.submissionRound + 1;
@@ -1365,7 +1423,7 @@ app.post("/api/reviews/:id/resubmit", async (req, res) => {
     }
     if (created.replayed) await cleanupPreparedReceipts(prepared.receipts);
     if (created.shouldDispatch && created.job.publicationStatus !== "published") await dispatchAiReviewJob(created.job);
-    return res.status(202).json({ accepted: true, task: created.task, frames: created.frames });
+    return res.status(202).json({ accepted: true, task: projectTaskForBrowser(created.task), frames: projectFramesWithoutMedia(created.frames) });
   } catch (error) {
     res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }

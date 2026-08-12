@@ -48,6 +48,11 @@ const mediaIdPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const opaqueIdPattern = /^media_[A-Za-z0-9_-]{24,128}$/;
 const generationPattern = /^[a-f0-9-]{36}$/;
 const mediaStates = new Set<TaskMediaAccess["state"]>(["active", "recycled", "purged"]);
+let accessRevalidationObserver: (() => void | Promise<void>) | undefined;
+
+export function setReviewMediaAccessRevalidationObserverForTest(observer: (() => void | Promise<void>) | undefined) {
+  accessRevalidationObserver = observer;
+}
 
 export class ReviewMediaConflictError extends StoreConflictError {
   constructor() {
@@ -176,6 +181,18 @@ export function transitionTaskMediaAccessInStore(
   return next;
 }
 
+export function rotateTaskMediaAccessInStore(store: DirectStoreTransaction, input: { taskId: string; now: string }) {
+  const taskId = normalizeMediaId(input.taskId, "任务");
+  if (!Number.isFinite(Date.parse(input.now))) throw new ReviewMediaConflictError();
+  const accessKey = taskMediaAccessKey(taskId);
+  const current = readTaskMediaAccessFromStore(store, taskId);
+  if (!current) return undefined;
+  if (current.state !== "active") throw new ReviewMediaConflictError();
+  const next: TaskMediaAccess = { taskId, state: "active", version: current.version + 1, updatedAt: input.now };
+  store.write(accessKey, next);
+  return next;
+}
+
 export async function getTaskMediaAccess(taskId: string) {
   const normalized = normalizeMediaId(taskId, "任务");
   return normalizeTaskMediaAccess(await readStoreValue(taskMediaAccessKey(normalized)), normalized);
@@ -199,6 +216,30 @@ export async function getReviewMediaByOpaqueId(opaqueId: string) {
   const blob = normalizeBlob(blobValue);
   if (!blob || !sameBlob(blob, record.mimeType, record.sha256)) throw new ReviewMediaConflictError();
   return { ...record, base64: blob.base64 };
+}
+
+/** Revalidates locator, record, blob, and active access in one direct-store transaction. */
+export async function getReviewMediaForActiveAccess(input: { opaqueId: string; expectedLocator: ReviewMediaLocator; expectedAccessVersion: number }) {
+  if (!Number.isSafeInteger(input.expectedAccessVersion) || input.expectedAccessVersion < 1) throw new ReviewMediaConflictError();
+  await accessRevalidationObserver?.();
+  const locator = normalizeLocator(input.expectedLocator);
+  if (!locator || locator.opaqueId !== input.opaqueId) throw new ReviewMediaConflictError();
+  const record = normalizeRecord(await readStoreValue(locator.recordKey));
+  if (!record || !matchesLocatorRecord(locator, record)) throw new ReviewMediaConflictError();
+  const locatorKey = mediaLocatorKey(input.opaqueId);
+  const accessKey = taskMediaAccessKey(locator.taskId);
+  return mutateDirectStore([locatorKey, locator.recordKey, record.blobKey, accessKey], (store) => {
+    const currentLocator = normalizeLocator(store.read(locatorKey));
+    const currentRecord = normalizeRecord(store.read(locator.recordKey));
+    const currentBlob = normalizeBlob(store.read(record.blobKey));
+    const currentAccess = readTaskMediaAccessFromStore(store, locator.taskId);
+    if (!currentLocator || !currentRecord || !currentBlob || !currentAccess ||
+      !sameLocator(currentLocator, locator) ||
+      !matchesLocatorRecord(currentLocator, currentRecord) ||
+      !sameBlob(currentBlob, currentRecord.mimeType, currentRecord.sha256) ||
+      currentAccess.state !== "active" || currentAccess.version !== input.expectedAccessVersion) return undefined;
+    return { ...currentRecord, base64: currentBlob.base64 };
+  });
 }
 
 export async function getReviewMedia(receipt: ReviewMediaReceipt) {
@@ -321,6 +362,11 @@ export async function setTaskMediaAccess(taskId: string, state: TaskMediaAccess[
     state,
     now: new Date().toISOString()
   }));
+}
+
+export async function rotateTaskMediaAccess(taskId: string) {
+  const normalized = normalizeMediaId(taskId, "任务");
+  return mutateDirectStore([taskMediaAccessKey(normalized)], (store) => rotateTaskMediaAccessInStore(store, { taskId: normalized, now: new Date().toISOString() }));
 }
 
 export function withReviewFrameMediaReference(frame: ReviewFrame, variant: MediaVariant, ref: ReviewMediaRef): ReviewFrame {
@@ -465,6 +511,7 @@ function matchesEntry(entry: TaskMediaIndexEntry, recordKey: string, record: Rev
 function sameDimensions(value: Dimensions, dimensions: Dimensions) { return value.width === dimensions.width && value.height === dimensions.height; }
 function sameMediaIdentity(record: ReviewMediaRecord, mimeType: string, sha256: string, dimensions: Dimensions) { return record.mimeType === mimeType && record.sha256 === sha256 && sameDimensions(record, dimensions); }
 function sameBlob(blob: ReviewMediaBlob, mimeType: string, sha256: string) { return blob.mimeType === mimeType && blob.sha256 === sha256; }
+function sameLocator(left: ReviewMediaLocator, right: ReviewMediaLocator) { return left.opaqueId === right.opaqueId && left.taskId === right.taskId && left.frameId === right.frameId && left.variant === right.variant && left.recordKey === right.recordKey && left.mimeType === right.mimeType && left.sha256 === right.sha256 && left.generation === right.generation && sameDimensions(left, right); }
 function matchesLocatorRecord(locator: ReviewMediaLocator, record: ReviewMediaRecord) { return locator.opaqueId === record.id && locator.taskId === record.taskId && locator.frameId === record.frameId && locator.variant === record.variant && locator.mimeType === record.mimeType && locator.sha256 === record.sha256 && locator.generation === record.generation && sameDimensions(locator, record) && locator.recordKey === mediaRecordKey(record.taskId, record.frameId, record.variant); }
 
 function receiptFromRecord(record: ReviewMediaRecord, recordKey: string, access: TaskMediaAccess, created: boolean, accessCreated: boolean): ReviewMediaReceipt {

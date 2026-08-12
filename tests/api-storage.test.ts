@@ -444,6 +444,7 @@ describe("API validation and health", () => {
 
   it("keeps legacy Figma records readable and converts their next submission to uploaded images", async () => {
     process.env.AI_REVIEW_DISABLE_BACKGROUND = "1";
+    const remoteFetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("historical remote media must not be fetched"));
     await mutateDb((db) => {
       db.tasks.push({
         id: "legacy-figma",
@@ -495,9 +496,12 @@ describe("API validation and health", () => {
     expect(resubmitted.status).toBe(202);
     expect(resubmitted.body.task).toMatchObject({ id: "legacy-figma", source: "figma", status: "ai_reviewing", submissionRound: 2 });
     expect(resubmitted.body.frames).toEqual([
-      expect.objectContaining({ taskId: "legacy-figma", submissionRound: 2, exportedMedia: expect.any(Object) })
+      expect.objectContaining({ taskId: "legacy-figma", submissionRound: 2, frameName: "replacement.png" })
     ]);
+    expect(JSON.stringify(resubmitted.body)).not.toMatch(/figmaNodeId|figmaUrl|figmaFileKey|thumbnailMedia|exportedMedia|sha256|data:image|images\.example/);
     expect(JSON.stringify(await readDb())).not.toContain("data:image/");
+    expect(remoteFetch).not.toHaveBeenCalled();
+    remoteFetch.mockRestore();
   });
 
   it.each(["draft", "figma_reading", "figma_read_failed", "frame_selection", "ai_review_failed"] as const)("recovers a legacy %s project with uploaded images in its current round", async (status) => {
@@ -577,13 +581,12 @@ describe("API validation and health", () => {
       expect.arrayContaining([
         expect.objectContaining({
           frameName: "hero.png",
-          figmaNodeId: "upload_1",
           pageName: "上传图片",
-          selected: true,
-          exportedMedia: expect.objectContaining({ id: expect.stringMatching(/^media_/), mimeType: "image/png", sha256: expect.stringMatching(/^[a-f0-9]{64}$/) })
+          selected: true
         })
       ])
     );
+    expect(JSON.stringify(response.body.frames)).not.toMatch(/figmaNodeId|thumbnailMedia|exportedMedia|sha256|data:image/);
     expect(response.body.frames[0]).not.toHaveProperty("thumbnailUrl");
     expect(response.body.frames[0]).not.toHaveProperty("exportedImageUrl");
     expect(response.body).not.toHaveProperty("result");
@@ -599,7 +602,10 @@ describe("API validation and health", () => {
     expect(detail.body.task.status).toBe("ai_reviewing");
     expect(detail.body.frames).toHaveLength(2);
     expect(detail.body.frames[0]).not.toHaveProperty("thumbnailUrl");
-    expect(detail.body.frames[0]).not.toHaveProperty("exportedImageUrl");
+    expect(detail.body.frames[0].exportedImageUrl).toMatch(/^\/api\/review-media\/media_[A-Za-z0-9_-]+\?expires=[0-9]+&grant=[A-Za-z0-9_-]{43}$/);
+    expect(detail.body.frames[0]).not.toHaveProperty("thumbnailMedia");
+    expect(detail.body.frames[0]).not.toHaveProperty("exportedMedia");
+    expect(JSON.stringify(detail.body.frames[0])).not.toMatch(/sha256|data:image|base64/);
     expect(detail.body.results).toHaveLength(0);
     expect(detail.body.job).toMatchObject({ status: "queued", stage: "queued" });
   });
@@ -839,6 +845,7 @@ describe("API validation and health", () => {
     expect(response.status).toBe(202);
     expect(response.body.task.status).toBe("ai_reviewing");
     expect(response.body.accepted).toBe(true);
+    expect(JSON.stringify(response.body.frames)).not.toMatch(/figmaNodeId|thumbnailMedia|exportedMedia|sha256|data:image/);
 
     await drainAiReviewJobsForTest();
     const detail = await testRequest().get(`/api/reviews/${taskId}`).set(designerHeaders);
@@ -917,10 +924,9 @@ describe("API validation and health", () => {
     expect(response.body.frames).toHaveLength(1);
     expect(response.body.frames[0]).toMatchObject({
       frameName: "round-2.jpg",
-      figmaNodeId: "upload_1",
-      selected: true,
-      exportedMedia: expect.objectContaining({ id: expect.stringMatching(/^media_/), mimeType: "image/jpeg" })
+      selected: true
     });
+    expect(JSON.stringify(response.body.frames[0])).not.toMatch(/figmaNodeId|thumbnailMedia|exportedMedia|sha256|data:image/);
     expect(response.body.frames[0]).not.toHaveProperty("exportedImageUrl");
     expect(response.body).not.toHaveProperty("result");
 
