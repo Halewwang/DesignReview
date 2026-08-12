@@ -20,7 +20,7 @@ type AppShellProps = {
   view: ReviewAppView;
   onView: (view: ReviewAppView) => void;
   onLogout: () => void;
-  onSwitchRole: () => void;
+  onSwitchAccount: () => void;
   translate: (key: string) => string;
   label: (value: string) => string;
   children: React.ReactNode;
@@ -35,7 +35,7 @@ export function AppShell({
   view,
   onView,
   onLogout,
-  onSwitchRole,
+  onSwitchAccount,
   translate: t,
   label,
   children
@@ -48,9 +48,9 @@ export function AppShell({
   const triggerAccountSettings = (event: React.MouseEvent<HTMLButtonElement>) => {
     accountSettings.toggleFrom(event.currentTarget);
   };
-  const switchRoleFromSettings = () => {
+  const switchAccountFromSettings = () => {
     accountSettings.close({ restoreFocus: false });
-    onSwitchRole();
+    onSwitchAccount();
   };
   const logoutFromSettings = () => {
     accountSettings.close({ restoreFocus: false });
@@ -136,13 +136,13 @@ export function AppShell({
               appearance: t("Appearance"),
               light: t("Light theme"),
               dark: t("Dark theme"),
-              switchRole: t("Switch role"),
+              switchAccount: t("Switch account"),
               logout: t("Log out")
             }}
             onLanguageChange={onLanguageChange}
             onThemeChange={onThemeChange}
             onClose={() => accountSettings.close()}
-            onSwitchRole={switchRoleFromSettings}
+            onSwitchAccount={switchAccountFromSettings}
             onLogout={logoutFromSettings}
           />
         </>

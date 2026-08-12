@@ -16,13 +16,13 @@ export type AccountSettingsLabels = {
   appearance: string;
   light: string;
   dark: string;
-  switchRole: string;
+  switchAccount: string;
   logout: string;
 };
 
 export function AccountSettingsPanel({
   id, panelRef, name, role, avatar, language, theme, labels,
-  onLanguageChange, onThemeChange, onClose, onSwitchRole, onLogout
+  onLanguageChange, onThemeChange, onClose, onSwitchAccount, onLogout
 }: {
   id: string;
   panelRef: Ref<HTMLElement>;
@@ -35,7 +35,7 @@ export function AccountSettingsPanel({
   onLanguageChange: (language: Language) => void;
   onThemeChange: (theme: Theme) => void;
   onClose: () => void;
-  onSwitchRole: () => void;
+  onSwitchAccount: () => void;
   onLogout: () => void;
 }) {
   return (
@@ -66,7 +66,7 @@ export function AccountSettingsPanel({
         />
       </div>
       <div className="account-settings-actions">
-        <button type="button" onClick={onSwitchRole}><RefreshCcw aria-hidden="true" size={16} />{labels.switchRole}</button>
+        <button type="button" onClick={onSwitchAccount}><RefreshCcw aria-hidden="true" size={16} />{labels.switchAccount}</button>
         <button className="account-settings-logout" type="button" onClick={onLogout}><LogOut aria-hidden="true" size={16} />{labels.logout}</button>
       </div>
     </section>

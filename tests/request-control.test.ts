@@ -106,18 +106,14 @@ describe("createSingleFlightByKey", () => {
 });
 
 describe("createRequestIdentityKey", () => {
-  it("separates legacy access-code sessions by role and identity", () => {
+  it("separates trusted accounts requesting the same URL", () => {
     const designer = createRequestIdentityKey("/api/reviews", {
-      accessCode: "shared-code",
-      role: "设计师",
-      userId: "designer-1",
-      name: "Hale"
+      token: "token-a",
+      accountId: "designer-1"
     });
     const operator = createRequestIdentityKey("/api/reviews", {
-      accessCode: "shared-code",
-      role: "运营",
-      userId: "operator-1",
-      name: "Yman"
+      token: "token-b",
+      accountId: "operator-1"
     });
 
     expect(operator).not.toBe(designer);
@@ -126,15 +122,11 @@ describe("createRequestIdentityKey", () => {
   it("separates bearer sessions even when they request the same URL", () => {
     const first = createRequestIdentityKey("/api/reviews", {
       token: "token-a",
-      role: "设计师",
-      userId: "designer-1",
-      name: "Hale"
+      accountId: "designer-1"
     });
     const second = createRequestIdentityKey("/api/reviews", {
       token: "token-b",
-      role: "设计师",
-      userId: "designer-1",
-      name: "Hale"
+      accountId: "designer-1"
     });
 
     expect(second).not.toBe(first);

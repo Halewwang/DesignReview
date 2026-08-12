@@ -2,20 +2,14 @@ export type SingleFlightRunner = <T>(key: string, operation: () => Promise<T>) =
 
 type RequestIdentity = {
   token?: string;
-  accessCode?: string;
-  role?: string;
-  userId?: string;
-  name?: string;
+  accountId?: string;
 };
 
 export function createRequestIdentityKey(url: string, identity: RequestIdentity) {
   return JSON.stringify([
     url,
+    identity.accountId ?? "",
     identity.token ?? "",
-    identity.accessCode ?? "",
-    identity.role ?? "",
-    identity.userId ?? "",
-    identity.name ?? ""
   ]);
 }
 

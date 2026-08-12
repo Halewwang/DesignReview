@@ -19,7 +19,7 @@ const labels = {
   appearance: "Appearance",
   light: "Light theme",
   dark: "Dark theme",
-  switchRole: "Switch role",
+  switchAccount: "Switch account",
   logout: "Log out"
 };
 
@@ -40,7 +40,7 @@ describe("AccountSettingsPanel", () => {
     const onLanguageChange = vi.fn();
     const onThemeChange = vi.fn();
     const onClose = vi.fn();
-    const onSwitchRole = vi.fn();
+    const onSwitchAccount = vi.fn();
     const onLogout = vi.fn();
     const host = document.createElement("div");
     document.body.append(host);
@@ -59,7 +59,7 @@ describe("AccountSettingsPanel", () => {
         onLanguageChange={onLanguageChange}
         onThemeChange={onThemeChange}
         onClose={onClose}
-        onSwitchRole={onSwitchRole}
+        onSwitchAccount={onSwitchAccount}
         onLogout={onLogout}
       />
     ));
@@ -70,13 +70,13 @@ describe("AccountSettingsPanel", () => {
     await act(async () => (host.querySelector('[aria-label="English language"]') as HTMLButtonElement).click());
     await act(async () => (host.querySelector('[aria-label="Dark theme"]') as HTMLButtonElement).click());
     await act(async () => (host.querySelector('[aria-label="Close account settings"]') as HTMLButtonElement).click());
-    await act(async () => Array.from(host.querySelectorAll("button")).find((button) => button.textContent?.includes("Switch role"))!.click());
+    await act(async () => Array.from(host.querySelectorAll("button")).find((button) => button.textContent?.includes("Switch account"))!.click());
     await act(async () => Array.from(host.querySelectorAll("button")).find((button) => button.textContent?.includes("Log out"))!.click());
 
     expect(onLanguageChange).toHaveBeenCalledWith("en");
     expect(onThemeChange).toHaveBeenCalledWith("dark");
     expect(onClose).toHaveBeenCalledOnce();
-    expect(onSwitchRole).toHaveBeenCalledOnce();
+    expect(onSwitchAccount).toHaveBeenCalledOnce();
     expect(onLogout).toHaveBeenCalledOnce();
     await act(async () => root.unmount());
   });
@@ -100,7 +100,7 @@ describe("AccountSettingsPanel", () => {
         onLanguageChange={() => undefined}
         onThemeChange={() => undefined}
         onClose={() => undefined}
-        onSwitchRole={() => undefined}
+        onSwitchAccount={() => undefined}
         onLogout={() => undefined}
       />
     ));
@@ -144,7 +144,7 @@ describe("AccountSettingsPanel", () => {
         onLanguageChange={() => undefined}
         onThemeChange={() => undefined}
         onClose={() => undefined}
-        onSwitchRole={() => undefined}
+        onSwitchAccount={() => undefined}
         onLogout={() => undefined}
       />
     ));

@@ -71,7 +71,7 @@ describe("AccessPreferences", () => {
     expect(dialog.classList.contains("access-preferences-panel")).toBe(true);
     expect(dialog.textContent).toContain("Language");
     expect(dialog.textContent).toContain("Appearance");
-    expect(dialog.textContent).not.toContain("Switch role");
+    expect(dialog.textContent).not.toContain("Switch account");
     expect(dialog.textContent).not.toContain("Log out");
 
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="English language"]')!.click());

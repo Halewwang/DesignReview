@@ -20,13 +20,12 @@ import { ThemeSwitcher } from "./ThemeSwitcher";
 import { VisOutlineNavigation } from "./VisOutlineNavigation";
 import "./styles.css";
 import { formatDeductionItem } from "./shared/aiDisplay";
-import { encodeHeaderValue } from "./shared/headerEncoding";
 import { defaultTaskFilters, filterIssues, filterTasks, IssueFilters, TaskFilters } from "./shared/filters";
 import { canManageReviewTask, dashboardCommandCenter, filterReviewFramesByRound, locateReviewIssue, normalizeStoredReviewNavigation, reviewRoundNavigation, reviewUiPermissions, selectReviewRoundData, sortIssuesByPriority, type ReviewAppView } from "./shared/reviewFlow";
 import { scoreTone } from "./shared/scoreDisplay";
 import { detectPreferredLanguage, languageLabel, localizeDynamicText, type Language } from "./shared/i18n";
 import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
-import { accessCodeForRoleSelection, normalizeStoredSession, type StoredSession } from "./shared/session";
+import { normalizeStoredSession, type StoredSession } from "./shared/session";
 import { applyTheme, persistTheme, readStoredTheme, type Theme } from "./shared/theme";
 import { DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET, partitionImageFiles, prepareUploadImageDrafts, uploadRequestErrorMessage, uploadRequestKey, uploadRequestSignature, validateImageFiles, type UploadRequestKeyCache } from "./shared/uploads";
 import { createLatestRequestController, createRequestIdentityKey } from "./shared/requestControl";
@@ -59,6 +58,7 @@ type Task = {
   priority: "普通" | "加急";
   submitterName: string;
   submitterId?: string;
+  ownerMigrationState?: "mapped" | "unresolved";
   aiTotalScore?: number;
   finalDecision?: string;
   finalReason?: string;
@@ -171,7 +171,6 @@ const aiRubric = [
   { key: "delivery_standard", label: "交付规范", maxScore: 15, definition: "尺寸、安全区、文案准确性、素材完整性和导出质量是否达标。" },
   { key: "design_system_discipline", label: "设计系统纪律", maxScore: 10, definition: "是否以 EMKE VIS 为最高依据，保持网格、字体层级、留白、组件/模块和跨 Frame 视觉系统一致。" }
 ];
-const defaultAccessCode = "emke.de";
 const languageStorageKey = "emke-language";
 const navigationStorageKey = "emke-navigation:v1";
 const primaryQueueDescription: Record<Role, string> = {
@@ -184,12 +183,8 @@ const primaryQueueDescription: Record<Role, string> = {
 const uiCopy: Record<Language, Record<string, string>> = {
   zh: {
     "Internal design review command center. Use the access code to create tasks, select Frames, and view AI pre-review results.": "内部设计审核工作台。使用访问口令进入后，可创建任务、选择 Frame 并查看 AI 初审结果。",
+    "Account ID": "账户 ID",
     "Access code": "访问口令",
-    "Administrator access code": "管理员访问口令",
-    "Use the dedicated administrator code configured by the server": "请输入服务端配置的管理员专用口令",
-    "Current role": "当前身份",
-    "Name": "姓名",
-    "Used in activity logs": "用于操作记录",
     "Enter workspace": "进入工作台",
     "Page render failed": "页面显示失败",
     "The current data contains fields that cannot be rendered directly, so the app prevented a blank screen.": "当前数据包含无法直接渲染的字段，系统已拦截黑屏。",
@@ -209,7 +204,7 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Appearance": "界面主题",
     "Light theme": "浅色主题",
     "Dark theme": "深色主题",
-    "Switch role": "切换身份",
+    "Switch account": "切换账户",
     "Log out": "退出登录",
     "Track review queues, AI pre-review results, revision risks, and VIS sources.": "跟踪审核队列、AI 初审结果、修改风险和 VIS 标准源。",
     "New review task": "新建审核任务",
@@ -633,14 +628,16 @@ function App() {
     return () => window.removeEventListener("emke-session-expired", onSessionExpired);
   }, []);
 
-  async function leaveSession() {
-    if (session?.token) {
-      await fetch("/api/session", {
+  function leaveSession() {
+    const token = session?.token;
+    clearSession();
+    if (token) {
+      void fetch("/api/session", {
         method: "DELETE",
-        headers: { Authorization: `Bearer ${session.token}` }
+        headers: { Authorization: `Bearer ${token}` },
+        keepalive: true
       }).catch(() => undefined);
     }
-    clearSession();
   }
 
   useEffect(() => {
@@ -668,7 +665,7 @@ function App() {
   return (
     <I18nContext.Provider value={i18n}>
       <AppErrorBoundary resetKey={`${view}:${activeTaskId ?? ""}`} onDashboard={() => navigate("dashboard")}>
-        <Shell theme={theme} onThemeChange={setTheme} session={session} view={view} onView={navigate} onLogout={leaveSession} onSwitchRole={leaveSession}>
+        <Shell theme={theme} onThemeChange={setTheme} session={session} view={view} onView={navigate} onLogout={leaveSession} onSwitchAccount={leaveSession}>
           {view === "dashboard" && <Dashboard session={session} onNew={() => navigate("new")} onOpen={(id) => navigate("detail", id)} />}
           {view === "new" && <NewTask session={session} onBack={() => navigate("dashboard")} onFrames={(id) => navigate("frames", id)} onDetail={(id) => navigate("detail", id)} />}
           {view === "frames" && activeTaskId && <FrameSelection session={session} taskId={activeTaskId} onBack={() => navigate("dashboard")} onDetail={() => navigate("detail", activeTaskId)} />}
@@ -712,28 +709,36 @@ class AppErrorBoundary extends React.Component<{ children: React.ReactNode; rese
 }
 
 function AccessScreen({ theme, onThemeChange, onEnter }: { theme: Theme; onThemeChange: (theme: Theme) => void; onEnter: (session: Session) => void }) {
-  const { t, label, language, setLanguage } = useI18n();
-  const [accessCode, setAccessCode] = useState(defaultAccessCode);
-  const [role, setRole] = useState<Role>("设计师");
-  const [name, setName] = useState("");
+  const { t, language, setLanguage } = useI18n();
+  const [accountId, setAccountId] = useState("");
+  const [accessCode, setAccessCode] = useState("");
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submitInFlight = useRef(false);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (submitInFlight.current) return;
+    submitInFlight.current = true;
+    setBusy(true);
     setError("");
     try {
-      const response = await fetch("/api/access", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accessCode, role, name }) });
-      const result = await response.json().catch(() => ({}));
+      const response = await fetch("/api/access", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountId: accountId.trim().toLowerCase(), accessCode }) });
       if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
         setError(result.error ?? t("Request failed"));
         return;
       }
+      const result = await response.json().catch(() => ({}));
       const session = normalizeStoredSession(result.session);
       if (!session) throw new Error(t("Request failed"));
       localStorage.setItem("emke-session", JSON.stringify(session));
       onEnter(session);
     } catch (error) {
       setError(error instanceof Error ? error.message : t("Request failed"));
+    } finally {
+      submitInFlight.current = false;
+      setBusy(false);
     }
   }
 
@@ -756,27 +761,22 @@ function AccessScreen({ theme, onThemeChange, onEnter }: { theme: Theme; onTheme
         onLanguageChange={setLanguage}
         onThemeChange={onThemeChange}
       />
-      <form className="access-card" onSubmit={submit}>
+      <form className="access-card" onSubmit={submit} aria-busy={busy}>
         <h1 className="access-brand-heading">EMKE DESIGN REVIEW</h1>
         <div className="access-brand-logo-support">
           <BrandLogo variant="wordmark" className="access-brand-logo" />
         </div>
         <p>{t("Internal design review command center. Use the access code to create tasks, select Frames, and view AI pre-review results.")}</p>
-        <label>
-          {t(role === "管理员" ? "Administrator access code" : "Access code")}
-          <input type="password" value={accessCode} onChange={(event) => setAccessCode(event.target.value)} placeholder={role === "管理员" ? t("Use the dedicated administrator code configured by the server") : defaultAccessCode} required />
-          {role === "管理员" && <small className="meta">{t("Use the dedicated administrator code configured by the server")}</small>}
-        </label>
-        <label>{t("Current role")}<select value={role} onChange={(event) => { const nextRole = event.target.value as Role; setRole(nextRole); setAccessCode(accessCodeForRoleSelection(nextRole, defaultAccessCode)); setError(""); }}><option value="设计师">{label("设计师")}</option><option value="部门负责人">{label("部门负责人")}</option><option value="运营">{label("运营")}</option><option value="管理员">{label("管理员")}</option></select></label>
-        <label>{t("Name")}<input value={name} onChange={(event) => setName(event.target.value)} placeholder={t("Used in activity logs")} required /></label>
+        <label>{t("Account ID")}<input name="accountId" autoComplete="username" value={accountId} onChange={(event) => setAccountId(event.target.value)} required /></label>
+        <label>{t("Access code")}<input name="accessCode" type="password" autoComplete="current-password" value={accessCode} onChange={(event) => setAccessCode(event.target.value)} required /></label>
         {error && <div className="error">{error}</div>}
-        <button className="primary access-submit" type="submit">{t("Enter workspace")} <ChevronRight size={16} /></button>
+        <button className="primary access-submit" type="submit" disabled={busy}>{busy ? t("Processing...") : t("Enter workspace")} <ChevronRight size={16} /></button>
       </form>
     </main>
   );
 }
 
-function Shell({ theme, onThemeChange, session, view, onView, onLogout, onSwitchRole, children }: { theme: Theme; onThemeChange: (theme: Theme) => void; session: Session; view: ReviewAppView; onView: (view: ReviewAppView) => void; onLogout: () => void; onSwitchRole: () => void; children: React.ReactNode }) {
+function Shell({ theme, onThemeChange, session, view, onView, onLogout, onSwitchAccount, children }: { theme: Theme; onThemeChange: (theme: Theme) => void; session: Session; view: ReviewAppView; onView: (view: ReviewAppView) => void; onLogout: () => void; onSwitchAccount: () => void; children: React.ReactNode }) {
   const { t, label, language, setLanguage } = useI18n();
   return (
     <AppShell
@@ -788,7 +788,7 @@ function Shell({ theme, onThemeChange, session, view, onView, onLogout, onSwitch
       view={view}
       onView={onView}
       onLogout={onLogout}
-      onSwitchRole={onSwitchRole}
+      onSwitchAccount={onSwitchAccount}
       translate={t}
       label={label}
     >
@@ -804,12 +804,12 @@ function Dashboard({ session, onNew, onOpen }: { session: Session; onNew: () => 
   const [visibleTaskCount, setVisibleTaskCount] = useState(10);
   const hasActiveAiReview = tasks.some((task) => task.status === "ai_reviewing");
   const filteredTasks = useMemo(
-    () => filterTasks(tasks, { ...filters, currentUserId: session.userId, currentUserName: session.name }),
-    [tasks, filters, session.userId, session.name]
+    () => filterTasks(tasks, { ...filters, currentUserId: session.accountId, currentUserName: session.name }),
+    [tasks, filters, session.accountId, session.name]
   );
   const commandCenter = useMemo(
-    () => dashboardCommandCenter(tasks, { currentUserId: session.userId, currentUserName: session.name }, session.role),
-    [tasks, session.userId, session.name, session.role]
+    () => dashboardCommandCenter(tasks, { currentUserId: session.accountId, currentUserName: session.name }, session.role),
+    [tasks, session.accountId, session.name, session.role]
   );
 
   function updateFilters(nextFilters: TaskFilters) {
@@ -1264,7 +1264,7 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
               <div><span>{t("Task name")}</span><strong>{form.title.trim() || "--"}</strong></div>
               <div><span>{t("Submission method")}</span><strong>{sourceMode === "upload" ? t("Upload images") : t("Figma link")}</strong></div>
               <div><span>{t("Review images")}</span><strong>{sourceMode === "upload" ? `${images.length}/${maxUploadImages}` : form.figmaUrl.trim() || "--"}</strong></div>
-              <div><span>{t("Submitter: {name}", { name: session.name })}</span><strong>ID {session.userId ?? session.name}</strong></div>
+              <div><span>{t("Submitter: {name}", { name: session.name })}</span><strong>ID {session.accountId}</strong></div>
             </div>
             <fieldset className="choice-field compact">
               <legend>{t("Priority")}</legend>
@@ -1551,8 +1551,8 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   }
 
   if (!detailData) return <main className="workspace"><div className="panel">{loadError || t("Loading review details...")}</div></main>;
-  const currentUserKeys = [session.userId, session.name].map((value) => String(value ?? "").trim().toLowerCase()).filter(Boolean);
-  const ownsTask = [detailData.task.submitterId, detailData.task.submitterName].map((value) => String(value ?? "").trim().toLowerCase()).some((value) => currentUserKeys.includes(value));
+  const ownsTask = detailData.task.ownerMigrationState !== "unresolved"
+    && String(detailData.task.submitterId ?? "").trim().toLowerCase() === session.accountId.trim().toLowerCase();
   const canManageTask = canManageReviewTask({
     role: session.role,
     ownsTask,
@@ -2268,13 +2268,7 @@ function uploadPreparationOptions(maxDataUrlCharacters: number, t: (key: string,
 async function api<T>(url: string, session: Session, options: { method?: string; body?: unknown; payloadTooLargeMessage?: string; idempotencyKey?: string } = {}): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (options.idempotencyKey) headers["Idempotency-Key"] = options.idempotencyKey;
-  if (session.token) headers.Authorization = `Bearer ${session.token}`;
-  if (session.accessCode) {
-    headers["x-access-code"] = encodeHeaderValue(session.accessCode);
-    headers["x-actor-name"] = encodeHeaderValue(session.name);
-    headers["x-actor-role"] = encodeHeaderValue(session.role);
-    headers["x-actor-id"] = encodeHeaderValue(session.userId ?? session.name);
-  }
+  headers.Authorization = `Bearer ${session.token}`;
   const response = await fetch(url, {
     method: options.method ?? "GET",
     headers,

@@ -40,10 +40,97 @@ afterEach(async () => {
   document.documentElement.className = "";
   document.documentElement.removeAttribute("data-theme");
   document.body.replaceChildren();
+  vi.unstubAllGlobals();
   vi.resetModules();
 });
 
 describe("login screen preferences integration", () => {
+  it("shows only account ID and access code and keeps the server-returned identity", async () => {
+    localStorage.setItem("emke-language", "zh");
+    document.body.innerHTML = '<div id="root"></div>';
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      if (String(input) === "/api/access") {
+        expect(JSON.parse(String(init?.body))).toEqual({ accountId: "designer.hale", accessCode: "trusted-code" });
+        return new Response(JSON.stringify({ session: {
+          token: "trusted-token",
+          accountId: "designer.hale",
+          role: "设计师",
+          name: "Hale from server",
+          expiresAt: "2027-08-12T00:00:00.000Z"
+        } }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await act(async () => { await import("../src/main"); });
+    const card = document.querySelector<HTMLFormElement>(".access-card")!;
+    const inputs = [...card.querySelectorAll<HTMLInputElement>("input")];
+    expect(inputs).toHaveLength(2);
+    expect(card.querySelector("select")).toBeNull();
+    expect(card.textContent).toContain("账户 ID");
+    expect(card.textContent).toContain("访问口令");
+    expect(card.textContent).not.toContain("当前身份");
+    expect(card.textContent).not.toContain("姓名");
+
+    const accountInput = card.querySelector<HTMLInputElement>('input[name="accountId"]')!;
+    const codeInput = card.querySelector<HTMLInputElement>('input[name="accessCode"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(accountInput, "designer.hale");
+      accountInput.dispatchEvent(new Event("input", { bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(codeInput, "trusted-code");
+      codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      card.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      card.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+
+    expect(fetchMock.mock.calls.filter(([input]) => String(input) === "/api/access")).toHaveLength(1);
+    expect(document.body.textContent).toContain("Hale from server");
+    expect(JSON.parse(localStorage.getItem("emke-session")!)).toEqual({
+      token: "trusted-token",
+      accountId: "designer.hale",
+      role: "设计师",
+      name: "Hale from server",
+      expiresAt: "2027-08-12T00:00:00.000Z"
+    });
+  });
+
+  it.each(["切换账户", "退出登录"])("clears the current account before %s cleanup completes", async (action) => {
+    localStorage.setItem("emke-language", "zh");
+    localStorage.setItem("emke-session", JSON.stringify({
+      token: "old-token",
+      accountId: "designer.old",
+      role: "设计师",
+      name: "Old account",
+      expiresAt: "2027-08-12T00:00:00.000Z"
+    }));
+    document.body.innerHTML = '<div id="root"></div>';
+    let resolveLogout!: (response: Response) => void;
+    const pendingLogout = new Promise<Response>((resolve) => { resolveLogout = resolve; });
+    const fetchMock = vi.fn<typeof fetch>((input, init) => {
+      if (String(input) === "/api/session" && init?.method === "DELETE") return pendingLogout;
+      return Promise.resolve(new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await act(async () => { await import("../src/main"); await Promise.resolve(); });
+    await act(async () => document.querySelector<HTMLButtonElement>(".sidebar-account-trigger")!.click());
+    const actionButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes(action))!;
+    await act(async () => actionButton.click());
+
+    expect(document.querySelector(".access-card")).not.toBeNull();
+    expect(localStorage.getItem("emke-session")).toBeNull();
+    expect(fetchMock).toHaveBeenCalledWith("/api/session", expect.objectContaining({
+      method: "DELETE",
+      headers: { Authorization: "Bearer old-token" },
+      keepalive: true
+    }));
+    resolveLogout(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+  });
+
   it("presents the approved EMKE wordmark while retaining an accessible page heading", async () => {
     localStorage.setItem("emke-language", "zh");
     document.body.innerHTML = '<div id="root"></div>';
@@ -159,7 +246,7 @@ describe("login screen preferences integration", () => {
     expect(dialog.textContent).toContain("界面主题");
     expect(dialog.querySelector(".account-settings-user")).toBeNull();
     expect(dialog.querySelector(".avatar")).toBeNull();
-    expect(dialog.textContent).not.toContain("切换身份");
+    expect(dialog.textContent).not.toContain("切换账户");
     expect(dialog.textContent).not.toContain("退出登录");
   });
 });

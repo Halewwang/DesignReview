@@ -32,7 +32,9 @@ export function planOwnershipMigration(tasks: ReviewTask[], accounts: TrustedAcc
   const byId = new Map(designers.map((account) => [account.id, account]));
   const aliasOwners = new Map<string, Set<string>>();
   for (const account of designers) {
-    for (const alias of account.legacyAliases.map(normalizeLegacyOwner).filter(Boolean)) {
+    for (const rawAlias of account.legacyAliases) {
+      const alias = normalizeLegacyOwner(rawAlias);
+      if (!alias) continue;
       const owners = aliasOwners.get(alias) ?? new Set<string>();
       owners.add(account.id);
       aliasOwners.set(alias, owners);

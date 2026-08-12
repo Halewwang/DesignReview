@@ -920,8 +920,10 @@ describe("operations UI contracts", () => {
     expect(mainSource).toContain("description={t(primaryQueueDescription[session.role])}");
   });
 
-  it("offers all four roles in workflow order at login", () => {
-    expect(mainSource).toMatch(/<option value="设计师">[\s\S]*<option value="部门负责人">[\s\S]*<option value="运营">[\s\S]*<option value="管理员">/);
+  it("accepts account credentials without a browser-controlled role at login", () => {
+    expect(mainSource).toContain('name="accountId"');
+    expect(mainSource).toContain('name="accessCode"');
+    expect(mainSource).not.toContain('<option value="设计师">');
   });
 
   it("shows task creation only to designers", () => {
@@ -935,6 +937,8 @@ describe("operations UI contracts", () => {
     expect(canManageReviewTask({ role: "管理员", ownsTask: true, selectedRound: 2, submissionRound: 2 })).toBe(false);
     expect(canManageReviewTask({ role: "设计师", ownsTask: true, selectedRound: 1, submissionRound: 2 })).toBe(false);
     expect(mainSource).toMatch(/const canDelete = canManageTask && \[/);
+    expect(mainSource).toContain('String(detailData.task.submitterId ?? "").trim().toLowerCase() === session.accountId.trim().toLowerCase()');
+    expect(mainSource).not.toContain("[detailData.task.submitterId, detailData.task.submitterName]");
   });
 
   it("shows supplemental review history to every reader but the form only to operations", () => {

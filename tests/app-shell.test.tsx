@@ -26,11 +26,11 @@ function Harness() {
         onThemeChange={setTheme}
         language={language}
         onLanguageChange={setLanguage}
-        session={{ role: "管理员", name: "QA", accessCode: "test" }}
+        session={{ token: "token", accountId: "admin.qa", role: "管理员", name: "QA", expiresAt: "2027-08-12T00:00:00.000Z" }}
         view="dashboard"
         onView={() => undefined}
         onLogout={() => setSessionAction("logout")}
-        onSwitchRole={() => setSessionAction("switch-role")}
+        onSwitchAccount={() => setSessionAction("switch-account")}
         translate={(key) => key}
         label={(value) => value === "管理员" ? "Administrator" : value}
       >
@@ -205,9 +205,9 @@ describe("AppShell account settings integration", () => {
     expect(host.querySelector('[role="dialog"]')).not.toBeNull();
     expect(host.querySelector('[aria-label="Dark theme"]')?.getAttribute("aria-pressed")).toBe("true");
 
-    await act(async () => buttonByText(host, "Switch role")!.click());
+    await act(async () => buttonByText(host, "Switch account")!.click());
     expect(host.querySelector('[role="dialog"]')).toBeNull();
-    expect(host.querySelector("output")?.textContent).toBe("switch-role");
+    expect(host.querySelector("output")?.textContent).toBe("switch-account");
     expect(document.activeElement).not.toBe(desktopTrigger);
 
     await act(async () => mobileTrigger.click());

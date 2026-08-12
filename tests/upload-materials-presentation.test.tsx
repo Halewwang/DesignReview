@@ -29,9 +29,10 @@ function contrastRatio(first: string, second: string) {
 async function renderNewTask(uploadResponseStatus = 200) {
   localStorage.setItem("emke-session", JSON.stringify({
     token: "designer-token",
+    accountId: "designer.yman",
     role: "设计师",
     name: "Yman",
-    userId: "Yman"
+    expiresAt: "2027-08-12T00:00:00.000Z"
   }));
   localStorage.setItem("emke-navigation:v1", JSON.stringify({ view: "new", activeTaskId: null }));
   localStorage.setItem("emke-language", "zh");
