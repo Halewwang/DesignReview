@@ -43,6 +43,7 @@ describe("review workflow utility actions", () => {
   });
 
   it("shows direct actions only when the action column has room and keeps the narrow disclosure touchable", () => {
+    const wideUtilities = resolveCssDeclarations(stylesSource, ".workflow-utilities", 1440);
     const wideActions = resolveCssDeclarations(stylesSource, ".workflow-utility-actions--wide", 1440);
     const wideOverflow = resolveCssDeclarations(stylesSource, ".workflow-overflow", 1440);
     const mediumActions = resolveCssDeclarations(stylesSource, ".workflow-utility-actions--wide", 900);
@@ -50,6 +51,10 @@ describe("review workflow utility actions", () => {
     const mobileSummary = resolveCssDeclarations(stylesSource, ".workflow-overflow summary", 390);
 
     expect(wideActions.display).toBe("flex");
+    expect(wideActions["justify-content"]).toBe("center");
+    expect(wideUtilities.flex).toBe("1 1 0");
+    expect(wideUtilities.display).toBe("flex");
+    expect(wideUtilities["justify-content"]).toBe("center");
     expect(wideOverflow.display).toBe("none");
     expect(mediumActions.display).toBe("none");
     expect(mediumOverflow.display).toBe("block");
