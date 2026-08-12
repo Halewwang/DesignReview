@@ -961,6 +961,18 @@ function safeShareState(share: FinalReviewShare) {
   };
 }
 
+export function issueAnnotationForResponse(issue: Pick<ReviewIssue, "frameId" | "origin" | "annotationSuggestion">) {
+  const annotation = issue.annotationSuggestion;
+  if (!annotation) return undefined;
+  if ((issue.origin ?? "ai") !== "ai") return annotation;
+  const hasConcreteFrame = typeof issue.frameId === "string" && Boolean(issue.frameId.trim());
+  if (annotation.source === "manual") return hasConcreteFrame ? annotation : undefined;
+  return hasConcreteFrame &&
+    typeof annotation.confidence === "number" && annotation.confidence >= 0.8
+    ? annotation
+    : undefined;
+}
+
 function safeIssue(issue: ReviewIssue & { excluded?: boolean }) {
   return {
     id: stringValue(issue.id),
@@ -978,7 +990,7 @@ function safeIssue(issue: ReviewIssue & { excluded?: boolean }) {
     i18n: safeIssueI18n(issue.i18n),
     mustFix: booleanValue(issue.mustFix),
     resolutionStatus: stringValue(issue.resolutionStatus),
-    annotationSuggestion: safeAnnotation(issue.annotationSuggestion),
+    annotationSuggestion: safeAnnotation(issueAnnotationForResponse(issue)),
     origin: stringValue(issue.origin),
     authorName: stringValue(issue.authorName),
     authorRole: stringValue(issue.authorRole),

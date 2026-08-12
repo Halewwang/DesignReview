@@ -114,7 +114,7 @@ function currentIssue(overrides: Record<string, unknown> = {}) {
     relatedStandardSection: "Brand",
     mustFix: false,
     resolutionStatus: "待解决" as const,
-    annotationSuggestion: { type: "point" as const, xPercent: 40, yPercent: 50 },
+    annotationSuggestion: { type: "point" as const, xPercent: 40, yPercent: 50, confidence: 0.9 },
     origin: "ai" as const,
     createdAt: "2026-08-11T08:00:00.000Z",
     ...overrides
@@ -2105,6 +2105,32 @@ describe("public share state and payload", () => {
     ]) {
       expect(serialized).not.toContain(forbidden);
     }
+  });
+
+  it("keeps issue text while exposing only bound, explicitly reliable AI annotations", async () => {
+    await mutateDb((db) => {
+      db.issues = [
+        currentIssue({ id: "ai-unbound", frameId: undefined, description: "Keep unbound AI text", annotationSuggestion: { type: "point", xPercent: 10, yPercent: 20, confidence: 0.95, source: "ai" } }),
+        currentIssue({ id: "ai-no-confidence", description: "Keep no-confidence AI text", annotationSuggestion: { type: "point", xPercent: 20, yPercent: 30, source: "ai" } }),
+        currentIssue({ id: "ai-trusted", description: "Keep trusted AI text", annotationSuggestion: { type: "point", xPercent: 30, yPercent: 40, confidence: 0.8, source: "ai" } }),
+        currentIssue({ id: "department-manual", origin: "ai", description: "Keep manual department text", annotationSuggestion: { type: "point", xPercent: 40, yPercent: 50, source: "manual" } })
+      ];
+    });
+
+    const response = await publicGet(expectedCredential(), ``);
+    const issues = response.body.effectiveIssues;
+
+    expect(response.status).toBe(200);
+    expect(issues.find((issue: any) => issue.id === "ai-unbound")).toMatchObject({ description: "Keep unbound AI text" });
+    expect(issues.find((issue: any) => issue.id === "ai-unbound")).not.toHaveProperty("annotationSuggestion");
+    expect(issues.find((issue: any) => issue.id === "ai-no-confidence")).not.toHaveProperty("annotationSuggestion");
+    expect(issues.find((issue: any) => issue.id === "ai-trusted").annotationSuggestion).toMatchObject({ confidence: 0.8 });
+    expect(issues.find((issue: any) => issue.id === "department-manual").annotationSuggestion).toEqual({
+      type: "point",
+      xPercent: 40,
+      yPercent: 50,
+      source: "manual"
+    });
   });
 
   it("deeply whitelists nested scores, issue annotations, moderation snapshots, and final annotations", async () => {

@@ -44,6 +44,40 @@ function renderCanvas(overrides: Partial<React.ComponentProps<typeof ReviewCanva
 }
 
 describe("ReviewCanvas", () => {
+  it("keeps normalized annotation geometry unchanged across CSS zoom levels", () => {
+    const geometryIssue = {
+      ...rectangleIssue,
+      annotationSuggestion: { type: "rect" as const, xPercent: 33, yPercent: 66, widthPercent: 26, heightPercent: 8 }
+    };
+    const imageWidth = 733;
+    const imageHeight = 1802;
+    const normalizedBox = {
+      left: imageWidth * 0.33,
+      top: imageHeight * 0.66,
+      width: imageWidth * 0.26,
+      height: imageHeight * 0.08
+    };
+
+    expect(normalizedBox.left).toBeCloseTo(242, 0);
+    expect(normalizedBox.top).toBeCloseTo(1189, 0);
+    expect(normalizedBox.width).toBeCloseTo(191, 0);
+    expect(normalizedBox.height).toBeCloseTo(144, 0);
+
+    for (const zoom of [50, 100, 220]) {
+      const html = renderCanvas({ issues: [geometryIssue], zoom });
+      expect(html).toContain(`transform:scale(${zoom / 100})`);
+      expect(html).toContain("left:33%");
+      expect(html).toContain("top:66%");
+      expect(html).toContain("width:26%");
+      expect(html).toContain("height:8%");
+      const scale = zoom / 100;
+      expect((normalizedBox.left * scale) / (imageWidth * scale)).toBeCloseTo(0.33, 8);
+      expect((normalizedBox.top * scale) / (imageHeight * scale)).toBeCloseTo(0.66, 8);
+      expect((normalizedBox.width * scale) / (imageWidth * scale)).toBeCloseTo(0.26, 8);
+      expect((normalizedBox.height * scale) / (imageHeight * scale)).toBeCloseTo(0.08, 8);
+    }
+  });
+
   it("renders exactly one visible issue number and keeps a rectangle marker at its top-left", () => {
     const html = renderCanvas();
     const region = html.match(/<span[^>]*class="annotation-region[^"]*"[^>]*>([\s\S]*?)<\/span>/)?.[1];

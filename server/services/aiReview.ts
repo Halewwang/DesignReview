@@ -633,6 +633,17 @@ export function toReviewIssue(raw: any, taskId: string, reviewResultId: string, 
   };
 }
 
+export function resolveAiIssueFrame(rawIssue: Record<string, unknown>, frames: ReviewFrame[]): ReviewFrame | undefined {
+  const requestedName = typeof rawIssue.frame_name === "string"
+    ? rawIssue.frame_name
+    : typeof rawIssue.frameName === "string"
+      ? rawIssue.frameName
+      : "";
+  const matches = requestedName ? frames.filter((frame) => frame.frameName === requestedName) : [];
+  if (matches.length === 1) return matches[0];
+  return frames.length === 1 ? frames[0] : undefined;
+}
+
 function normalizeAnnotation(annotation: any, raw: any): Annotation | undefined {
   if (!annotation) return undefined;
   const confidence = numberFrom(annotation.confidence, annotation.annotation_confidence, raw.annotation_confidence, raw.annotationConfidence) ?? 0.7;

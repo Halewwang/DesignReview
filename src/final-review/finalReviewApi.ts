@@ -4,6 +4,7 @@ export type FinalReviewAnnotationShape = {
   yPercent: number;
   widthPercent?: number;
   heightPercent?: number;
+  confidence?: number;
   source?: string;
 };
 

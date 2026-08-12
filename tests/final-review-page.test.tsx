@@ -63,7 +63,7 @@ const payload: FinalReviewPayload = {
     relatedStandardSection: "Brand marks",
     mustFix: false,
     resolutionStatus: "待解决",
-    annotationSuggestion: { type: "point", xPercent: 25, yPercent: 30 },
+    annotationSuggestion: { type: "point", xPercent: 25, yPercent: 30, confidence: 0.9 },
     origin: "ai",
     excluded: false
   }],
@@ -404,6 +404,55 @@ describe("no-login final-review page", () => {
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="English"]')!.click());
     expect(issueCard.getAttribute("aria-label")).toBe("Issue annotation 1");
     expect(issueCard.textContent).toContain("Location: Annotation 1");
+  });
+
+  it("never paints unbound AI annotations on either public-review Frame while preserving manual markers", async () => {
+    const multiFrame = structuredClone(payload);
+    multiFrame.frames.push({
+      id: "frame-detail",
+      frameName: "Details",
+      width: 1200,
+      height: 800,
+      exportedImageUrl: "https://images.example/details.png",
+      sortOrder: 1
+    });
+    multiFrame.effectiveIssues = [
+      {
+        ...multiFrame.effectiveIssues[0],
+        id: "ai-unbound",
+        frameId: undefined,
+        frameName: undefined,
+        annotationSuggestion: { type: "point", xPercent: 10, yPercent: 20, confidence: 0.95 },
+        origin: "ai"
+      },
+      {
+        ...multiFrame.effectiveIssues[0],
+        id: "ai-detail",
+        frameId: "frame-detail",
+        frameName: "Details",
+        annotationSuggestion: { type: "point", xPercent: 20, yPercent: 30, confidence: 0.8 },
+        origin: "ai"
+      },
+      {
+        ...multiFrame.effectiveIssues[0],
+        id: "department-hero",
+        frameId: "frame-current",
+        frameName: "Hero",
+        annotationSuggestion: { type: "point", xPercent: 30, yPercent: 40, source: "manual" },
+        origin: "department"
+      }
+    ];
+    const host = await renderPage(api({ load: vi.fn(async () => multiFrame) }));
+
+    expect(host.querySelector('[data-issue-id="ai-unbound"]')).toBeNull();
+    expect(host.querySelector('[data-issue-id="ai-detail"]')).toBeNull();
+    expect(host.querySelector('[data-issue-id="department-hero"]')).not.toBeNull();
+
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((item) => item.textContent === "Details")!.click());
+
+    expect(host.querySelector('[data-issue-id="ai-unbound"]')).toBeNull();
+    expect(host.querySelector('[data-issue-id="ai-detail"]')).not.toBeNull();
+    expect(host.querySelector('[data-issue-id="department-hero"]')).toBeNull();
   });
 
   it("shows a safe local invalid state without making a request when no signature can be recovered", async () => {

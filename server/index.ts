@@ -8,7 +8,7 @@ import express from "express";
 import { ensureReviewSubmission, getStorageMode, isDurableStorage, mutateDb, mutateSessions, now, readDb, readSessions, uid, type Database } from "./db.js";
 import { getFrameImages, parseFigmaUrl, readFileStructure } from "./services/figma.js";
 import { loadBrandStandardAsync, parseMarkdownSections, saveUploadedBrandStandardAsync } from "./services/vis.js";
-import { aiReviewExecutionTimeoutMs, getAiProviderConfig, getAiProviderConfigAsync, getDefaultAiModel, getDefaultAiModelAsync, runAiReview, runWithDeadline, saveAiProviderConfigAsync, toReviewIssue } from "./services/aiReview.js";
+import { aiReviewExecutionTimeoutMs, getAiProviderConfig, getAiProviderConfigAsync, getDefaultAiModel, getDefaultAiModelAsync, resolveAiIssueFrame, runAiReview, runWithDeadline, saveAiProviderConfigAsync, toReviewIssue } from "./services/aiReview.js";
 import { ContentType, IssueModeration, ReviewFrame, ReviewIssue, ReviewJob, ReviewTask, Role } from "./types.js";
 import { decodeHeaderValue } from "../src/shared/headerEncoding.js";
 import { isClientRole } from "../src/shared/reviewContracts.js";
@@ -26,6 +26,7 @@ import {
   finalReviewErrorBody,
   FinalReviewRequestError,
   internalFinalReviewShare,
+  issueAnnotationForResponse,
   isSubmittedFinalReviewAnnotation,
   openFinalReviewShare,
   parseSubmissionRound,
@@ -1566,8 +1567,15 @@ async function completeAiReview(taskId: string, submissionRound: number, request
     currentDb.results.push(result);
     const frames = currentDb.frames.filter((frame) => frame.taskId === taskId && frame.submissionRound === submissionRound && frame.selected);
     const issues = review.issues.map((issue: any) => {
-      const frame = frames.find((item) => item.frameName === (issue.frame_name ?? issue.frameName));
-      return { ...toReviewIssue(issue, taskId, resultId, frame, submissionRound), origin: "ai" as const };
+      const frame = resolveAiIssueFrame(issue, frames);
+      const savedIssue = {
+        ...toReviewIssue(issue, taskId, resultId, frame, submissionRound),
+        frameId: frame?.id,
+        frameName: frame?.frameName,
+        origin: "ai" as const
+      };
+      if (!frame) delete savedIssue.annotationSuggestion;
+      return savedIssue;
     });
     currentDb.issues.push(...issues);
     currentDb.logs.unshift({ id: uid("log"), taskId, ...requestActor, action: "完成 AI 初审", createdAt: now() });
@@ -1955,13 +1963,16 @@ function reviewRounds(db: Database, task: ReviewTask) {
 }
 
 function baseIssuesForTask(db: Database, task: ReviewTask) {
-  return db.issues
-    .filter((issue) => issue.taskId === task.id)
-    .map((issue) => ({
+  const issues: ReviewIssue[] = [];
+  for (const issue of db.issues) {
+    if (issue.taskId !== task.id) continue;
+    issues.push(normalizeAnnotationForResponse({
       ...structuredClone(issue),
       submissionRound: issueSubmissionRound(issue),
       origin: issue.origin ?? "ai" as const
     }));
+  }
+  return issues;
 }
 
 function taskIssueModerations(db: Database, taskId: string) {
@@ -2056,10 +2067,18 @@ const OM03_TEXT_MODULE_ANNOTATION: NonNullable<ReviewIssue["annotationSuggestion
 function normalizeAnnotationForResponse<T extends Partial<ReviewIssue> & { annotationSuggestion?: ReviewIssue["annotationSuggestion"] }>(issue: T): T {
   if (issue.origin && issue.origin !== "ai") return issue;
   const annotation = issue.annotationSuggestion;
-  if (!annotation || !isGenericPlaceholderAnnotation(annotation)) return issue;
-  const preciseAnnotation = preciseAnnotationForKnownSeedIssue(issue);
-  if (preciseAnnotation) return { ...issue, annotationSuggestion: preciseAnnotation } as T;
-  const { annotationSuggestion, ...rest } = issue;
+  if (!annotation) return issue;
+  let normalizedIssue = issue;
+  if (annotation.source !== "manual" && isGenericPlaceholderAnnotation(annotation)) {
+    const preciseAnnotation = preciseAnnotationForKnownSeedIssue(issue);
+    if (preciseAnnotation) normalizedIssue = { ...issue, annotationSuggestion: preciseAnnotation } as T;
+    else {
+      const { annotationSuggestion: _annotationSuggestion, ...rest } = issue;
+      normalizedIssue = rest as T;
+    }
+  }
+  if (issueAnnotationForResponse(normalizedIssue as ReviewIssue)) return normalizedIssue;
+  const { annotationSuggestion: _annotationSuggestion, ...rest } = normalizedIssue;
   return rest as T;
 }
 

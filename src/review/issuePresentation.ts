@@ -56,7 +56,28 @@ export type ReviewAnnotation = {
   yPercent: number;
   widthPercent?: number;
   heightPercent?: number;
+  confidence?: number;
+  source?: string;
 };
+
+export function visibleAnnotatedIssuesForFrame<Issue extends {
+  frameId?: unknown;
+  frameName?: unknown;
+  origin?: unknown;
+  annotationSuggestion?: ReviewAnnotation;
+}>(issues: Issue[], frame?: { id: string; frameName?: unknown }): Issue[] {
+  if (!frame) return [];
+  return issues.filter((issue) => {
+    const annotation = issue.annotationSuggestion;
+    if (!annotation) return false;
+    const boundToFrame = typeof issue.frameId === "string" && issue.frameId
+      ? issue.frameId === frame.id
+      : typeof issue.frameName === "string" && typeof frame.frameName === "string" && issue.frameName === frame.frameName;
+    if (!boundToFrame) return false;
+    const aiGenerated = (issue.origin ?? "ai") === "ai" && annotation.source !== "manual";
+    return !aiGenerated || (typeof annotation.confidence === "number" && annotation.confidence >= 0.8);
+  });
+}
 
 export function buildIssueAnnotationIndex(issues: Array<{ id: string; annotationSuggestion?: ReviewAnnotation }>): Map<string, number> {
   const indexes = new Map<string, number>();

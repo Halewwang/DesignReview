@@ -55,6 +55,17 @@ async function createUpload(title: string) {
     });
 }
 
+async function createUploadFrames(title: string, fileNames: string[]) {
+  return testApi.request
+    .post("/api/reviews/upload-images")
+    .set(designerHeaders)
+    .send({
+      title,
+      contentType: "官网 Banner",
+      images: fileNames.map((fileName) => ({ fileName, mimeType: "image/png", dataUrl: "data:image/png;base64,iVBORw0KGgo=" }))
+    });
+}
+
 async function waitForStatus(taskId: string, expected: string) {
   const deadline = Date.now() + 3_000;
   while (Date.now() < deadline) {
@@ -168,6 +179,134 @@ describe("automatic AI review worker", () => {
     expect(content[3]).toEqual({ type: "text", text: "FRAME 2 | id=frame-detail | name=detail.png" });
     expect(content[2]).toEqual({ type: "image_url", image_url: { url: "https://images.example/hero.png", detail: "high" } });
     expect(content[4]).toEqual({ type: "image_url", image_url: { url: "https://images.example/detail.png", detail: "high" } });
+  });
+
+  it.each([
+    {
+      name: "binds an omitted Frame name to the sole selected Frame",
+      fileNames: ["only.png"],
+      frameName: undefined,
+      expectedBinding: { frameName: "only.png" },
+      keepsAnnotation: true
+    },
+    {
+      name: "keeps text but removes an unbound annotation when multiple Frames omit the Frame name",
+      fileNames: ["hero.png", "detail.png"],
+      frameName: undefined,
+      expectedBinding: undefined,
+      keepsAnnotation: false
+    },
+    {
+      name: "keeps text but removes an annotation whose Frame name is unknown",
+      fileNames: ["hero.png", "detail.png"],
+      frameName: "missing.png",
+      expectedBinding: undefined,
+      keepsAnnotation: false
+    },
+    {
+      name: "keeps text but removes an annotation when the exact Frame name is duplicated",
+      fileNames: ["repeated.png", "repeated.png"],
+      frameName: "repeated.png",
+      expectedBinding: undefined,
+      keepsAnnotation: false
+    },
+    {
+      name: "binds an exact Frame name when multiple Frames are selected",
+      fileNames: ["hero.png", "detail.png"],
+      frameName: "detail.png",
+      expectedBinding: { frameName: "detail.png" },
+      keepsAnnotation: true
+    }
+  ])("$name", async ({ fileNames, frameName, expectedBinding, keepsAnnotation }) => {
+    process.env.AI_PROVIDER_API_KEY = "test-key";
+    process.env.AI_PROVIDER_BASE_URL = "http://provider.test/v1";
+    const providerReview = {
+      ...validProviderReview(),
+      issues: [{
+        title: "Frame binding evidence",
+        type: "品牌一致性",
+        severity: "中等",
+        description: "Keep this review text",
+        suggestion: "Keep this review suggestion",
+        ...(frameName === undefined ? {} : { frame_name: frameName }),
+        annotation_suggestion: {
+          type: "rect",
+          x_percent: 33,
+          y_percent: 66,
+          width_percent: 26,
+          height_percent: 8,
+          confidence: 0.8
+        }
+      }]
+    };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(providerCompletion(providerReview)));
+    const created = await createUploadFrames(`Frame binding ${fileNames.join("-")}`, fileNames);
+    expect(created.status).toBe(202);
+    const job = (await readDb()).jobs.find((item) => item.taskId === created.body.task.id)!;
+
+    await processAiReviewQueueMessage({ jobId: job.id, taskId: job.taskId, submissionRound: job.submissionRound });
+
+    const db = await readDb();
+    const savedIssue = db.issues.find((issue) => issue.taskId === job.taskId)!;
+    expect(savedIssue.description).toBe("Keep this review text");
+    if (expectedBinding) {
+      const expectedFrame = db.frames.find((item) => item.taskId === job.taskId && item.frameName === expectedBinding.frameName)!;
+      expect(savedIssue).toMatchObject({ frameId: expectedFrame.id, frameName: expectedFrame.frameName });
+    } else {
+      expect(savedIssue.frameId).toBeUndefined();
+      expect(savedIssue.frameName).toBeUndefined();
+    }
+    if (keepsAnnotation) expect(savedIssue.annotationSuggestion).toBeDefined();
+    else expect(savedIssue.annotationSuggestion).toBeUndefined();
+  });
+
+  it("suppresses only unsafe historical AI annotations in the internal detail response", async () => {
+    const created = await createUpload("Historical annotation response");
+    const taskId = created.body.task.id;
+    const frame = (await readDb()).frames.find((item) => item.taskId === taskId)!;
+    await mutateDb((db) => {
+      const common = {
+        taskId,
+        reviewResultId: "historical-result",
+        submissionRound: 1,
+        title: "Historical issue",
+        type: "品牌一致性" as const,
+        severity: "中等" as const,
+        frameName: frame.frameName,
+        description: "Historical issue text remains visible",
+        suggestion: "Historical suggestion remains visible",
+        relatedStandardSource: "EMKE VIS",
+        relatedStandardSection: "Brand",
+        mustFix: false,
+        resolutionStatus: "待解决" as const,
+        createdAt: "2026-08-12T00:00:00.000Z"
+      };
+      db.issues.push(
+        { ...common, id: "ai-unbound", origin: "ai", annotationSuggestion: { type: "point", xPercent: 10, yPercent: 20, confidence: 0.95, source: "ai" } },
+        { ...common, id: "ai-unbound-manual-source", origin: "ai", annotationSuggestion: { type: "point", xPercent: 15, yPercent: 25, source: "manual" } },
+        { ...common, id: "ai-no-confidence", origin: "ai", frameId: frame.id, annotationSuggestion: { type: "point", xPercent: 20, yPercent: 30, source: "ai" } },
+        { ...common, id: "ai-trusted", origin: "ai", frameId: frame.id, annotationSuggestion: { type: "point", xPercent: 30, yPercent: 40, confidence: 0.8, source: "ai" } },
+        { ...common, id: "department-manual", origin: "ai", frameId: frame.id, annotationSuggestion: { type: "point", xPercent: 40, yPercent: 50, source: "manual" } }
+      );
+    });
+
+    const response = await testApi.request.get(`/api/reviews/${taskId}`).set(designerHeaders);
+
+    expect(response.status).toBe(200);
+    for (const collectionName of ["baseIssues", "effectiveIssues", "issues"] as const) {
+      const issues = response.body[collectionName];
+      expect(issues.find((issue: any) => issue.id === "ai-unbound")).toMatchObject({ description: "Historical issue text remains visible" });
+      expect(issues.find((issue: any) => issue.id === "ai-unbound")).not.toHaveProperty("annotationSuggestion");
+      expect(issues.find((issue: any) => issue.id === "ai-unbound-manual-source")).not.toHaveProperty("annotationSuggestion");
+      expect(issues.find((issue: any) => issue.id === "ai-no-confidence")).not.toHaveProperty("annotationSuggestion");
+      expect(issues.find((issue: any) => issue.id === "ai-trusted").annotationSuggestion).toMatchObject({ confidence: 0.8 });
+      expect(issues.find((issue: any) => issue.id === "department-manual").annotationSuggestion).toEqual({
+        type: "point",
+        xPercent: 40,
+        yPercent: 50,
+        source: "manual"
+      });
+    }
   });
 
   it("finishes a submitted review without opening its detail page", async () => {

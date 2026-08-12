@@ -2,13 +2,28 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ReviewAuditDisclosure, ReviewIssueCard } from "../src/review/ReviewCanvas";
-import { buildIssueAnnotationIndex, issueAccessibleName, issueLocationLabel, resolveIssueTitle } from "../src/review/issuePresentation";
+import { buildIssueAnnotationIndex, issueAccessibleName, issueLocationLabel, resolveIssueTitle, visibleAnnotatedIssuesForFrame } from "../src/review/issuePresentation";
 import { missingEnglishReviewText } from "../src/shared/localizedReviewText";
 import { resolveCssDeclarations } from "./css-cascade";
 
 const stylesSource = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
 
 describe("review issue presentation", () => {
+  it("shows annotations only on their bound Frame and requires explicit AI confidence", () => {
+    const heroFrame = { id: "frame-hero", frameName: "Hero" };
+    const detailFrame = { id: "frame-detail", frameName: "Detail" };
+    const unboundAiIssue = { id: "unbound", origin: "ai", annotationSuggestion: { type: "point" as const, xPercent: 10, yPercent: 20, confidence: 0.95 } };
+    const detailIssue = { id: "detail", origin: "ai", frameId: "frame-detail", frameName: "Detail", annotationSuggestion: { type: "point" as const, xPercent: 20, yPercent: 30, confidence: 0.8 } };
+    const lowConfidenceAiIssue = { id: "low-confidence", origin: "ai", frameId: "frame-hero", annotationSuggestion: { type: "point" as const, xPercent: 30, yPercent: 40, confidence: 0.79 } };
+    const manualIssue = { id: "manual", origin: "department", frameId: "frame-hero", annotationSuggestion: { type: "point" as const, xPercent: 40, yPercent: 50 } };
+
+    expect(visibleAnnotatedIssuesForFrame([unboundAiIssue], heroFrame)).toEqual([]);
+    expect(visibleAnnotatedIssuesForFrame([detailIssue], heroFrame)).toEqual([]);
+    expect(visibleAnnotatedIssuesForFrame([detailIssue], detailFrame)).toEqual([detailIssue]);
+    expect(visibleAnnotatedIssuesForFrame([lowConfidenceAiIssue, manualIssue], heroFrame)).toEqual([manualIssue]);
+    expect(visibleAnnotatedIssuesForFrame([manualIssue], undefined)).toEqual([]);
+  });
+
   it("hides placeholder titles that cannot be reliably summarized and keeps a localized accessible name", () => {
     expect(resolveIssueTitle({ title: "未命名问题", description: "" }, "zh")).toBeUndefined();
     expect(resolveIssueTitle({ title: "问题", description: "" }, "zh")).toBeUndefined();

@@ -34,7 +34,7 @@ import { buildVisOutline, countVisOutlineNodes, filterVisOutline, findVisOutline
 import { clearUploadDraftState, validateFigmaReviewUrl } from "./shared/newTaskForm";
 import type { ClientRole as Role, ReviewStatus } from "./shared/reviewContracts";
 import { ReviewAuditDisclosure, ReviewCanvas, ReviewIssueCard } from "./review/ReviewCanvas";
-import { buildIssueAnnotationIndex, issueAccessibleName, issueLocationLabel, resolveIssueTitle } from "./review/issuePresentation";
+import { buildIssueAnnotationIndex, issueAccessibleName, issueLocationLabel, resolveIssueTitle, visibleAnnotatedIssuesForFrame } from "./review/issuePresentation";
 import { DepartmentReviewPanel } from "./review/DepartmentReviewPanel";
 import { FinalSharePanel } from "./review/FinalSharePanel";
 import { selectRoundShare } from "./review/finalSharePresentation";
@@ -104,7 +104,7 @@ type Issue = {
   origin?: "ai" | "department" | "final";
   excluded?: boolean;
   createdAt?: string;
-  annotationSuggestion?: { type: "point" | "rect"; xPercent: number; yPercent: number; widthPercent?: number; heightPercent?: number };
+  annotationSuggestion?: { type: "point" | "rect"; xPercent: number; yPercent: number; widthPercent?: number; heightPercent?: number; confidence?: number; source?: string };
 };
 type LocalizedText = { zh?: string; en?: string };
 type OperationReview = {
@@ -1412,7 +1412,7 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   }, [currentRound, session, taskId]);
   const filteredIssues = sortIssuesByPriority(filterIssues(issues, issueFilters));
   const annotationIndexByIssueId = buildIssueAnnotationIndex(issues);
-  const visibleAnnotatedIssues = filteredIssues.filter((issue) => issue.annotationSuggestion && (!issue.frameName || !activeFrame?.frameName || issue.frameName === activeFrame.frameName));
+  const visibleAnnotatedIssues = visibleAnnotatedIssuesForFrame(filteredIssues, activeFrame);
   const viewingCurrentRound = currentRound === (detailData?.task.submissionRound ?? currentRound);
   const aiReviewing = detailData?.task.status === "ai_reviewing" && viewingCurrentRound;
   const reviewJob = detailData?.job;

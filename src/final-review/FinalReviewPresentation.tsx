@@ -4,7 +4,8 @@ import {
   buildIssueAnnotationIndex,
   issueAccessibleName,
   issueLocationLabel,
-  resolveIssueTitle
+  resolveIssueTitle,
+  visibleAnnotatedIssuesForFrame
 } from "../review/issuePresentation";
 import type { Language } from "../shared/i18n";
 import type { FinalReviewCopyKey } from "./FinalReviewPage";
@@ -105,7 +106,7 @@ export function ReviewWorkspace({
   tr: Translate;
 }) {
   const selectedFrame = payload.frames.find((frame) => frame.id === selectedFrameId) ?? payload.frames[0];
-  const currentIssues = payload.effectiveIssues.filter((issue) => !issue.excluded && (!issue.frameId || issue.frameId === selectedFrame?.id));
+  const currentIssues = visibleAnnotatedIssuesForFrame(payload.effectiveIssues.filter((issue) => !issue.excluded), selectedFrame);
   const currentFinalAnnotations = payload.finalAnnotations.filter((annotation) => annotation.status !== "cancelled" && annotation.frameId === selectedFrame?.id && annotation.annotation);
   const markers = useMemo<CanvasMarker[]>(() => [
     ...currentIssues.flatMap((issue) => issue.annotationSuggestion ? [{

@@ -1250,6 +1250,7 @@ describe("API validation and health", () => {
         {
           id: "issue_generic_annotation",
           taskId: "task_annotation_filter",
+          frameId: "frame-hero",
           reviewResultId: "result_annotation_filter",
           submissionRound: 1,
           title: "Generic placeholder",
@@ -1269,6 +1270,7 @@ describe("API validation and health", () => {
         {
           id: "issue_known_om03_annotation",
           taskId: "task_annotation_filter",
+          frameId: "frame-om03",
           reviewResultId: "result_annotation_filter",
           submissionRound: 1,
           title: "卖点层级与产品证明信息需要加强",
@@ -1288,6 +1290,7 @@ describe("API validation and health", () => {
         {
           id: "issue_specific_annotation",
           taskId: "task_annotation_filter",
+          frameId: "frame-hero",
           reviewResultId: "result_annotation_filter",
           submissionRound: 1,
           title: "Specific annotation",
