@@ -73,7 +73,7 @@ describe("AppShell account settings integration", () => {
     expect(mobileBrand.getAttribute("aria-label")).toBe("EMKE Review");
   });
 
-  it("crops the desktop emblem in its 48 pixel circular brand mark", async () => {
+  it("keeps the desktop emblem inside its 48 pixel circular brand mark with stable source-art breathing room", async () => {
     const style = document.createElement("style");
     style.textContent = stylesSource;
     document.head.append(style);
@@ -87,10 +87,72 @@ describe("AppShell account settings integration", () => {
       width: markStyle.width,
       height: markStyle.height,
       overflow: markStyle.overflow,
-      borderRadius: markStyle.borderRadius
-    }).toEqual({ width: "48px", height: "48px", overflow: "hidden", borderRadius: "999px" });
-    expect({ width: emblemStyle.width, height: emblemStyle.height, maxWidth: emblemStyle.maxWidth }).toEqual({
-      width: "150%", height: "150%", maxWidth: "none"
+      borderRadius: markStyle.borderRadius,
+      position: markStyle.position
+    }).toEqual({ width: "48px", height: "48px", overflow: "hidden", borderRadius: "999px", position: "relative" });
+    expect({
+      width: emblemStyle.width,
+      height: emblemStyle.height,
+      aspectRatio: emblemStyle.aspectRatio,
+      maxWidth: emblemStyle.maxWidth,
+      borderRadius: emblemStyle.borderRadius,
+      clipPath: emblemStyle.clipPath,
+      position: emblemStyle.position,
+      top: emblemStyle.top,
+      left: emblemStyle.left,
+      transform: emblemStyle.transform
+    }).toEqual({
+      width: "125%",
+      height: "auto",
+      aspectRatio: "1 / 1",
+      maxWidth: "none",
+      borderRadius: "50%",
+      clipPath: "circle(50%)",
+      position: "absolute",
+      top: "50%",
+      left: "50%",
+      transform: "translate(-50%, -50%)"
+    });
+  });
+
+  it("keeps the mobile emblem inside its 32 pixel circular brand mark", async () => {
+    (window as unknown as Window & { happyDOM: { setInnerWidth: (width: number) => void } }).happyDOM.setInnerWidth(390);
+    const style = document.createElement("style");
+    style.textContent = stylesSource;
+    document.head.append(style);
+    const shell = await renderHarness();
+    const mark = shell.querySelector<HTMLElement>(".mobile-brand .brand-mark")!;
+    const emblem = mark.querySelector<HTMLImageElement>(".brand-logo--emblem")!;
+    const markStyle = getComputedStyle(mark);
+    const emblemStyle = getComputedStyle(emblem);
+
+    expect({
+      width: markStyle.width,
+      height: markStyle.height,
+      overflow: markStyle.overflow,
+      borderRadius: markStyle.borderRadius,
+      position: markStyle.position
+    }).toEqual({ width: "32px", height: "32px", overflow: "hidden", borderRadius: "999px", position: "relative" });
+    expect({
+      width: emblemStyle.width,
+      height: emblemStyle.height,
+      aspectRatio: emblemStyle.aspectRatio,
+      borderRadius: emblemStyle.borderRadius,
+      clipPath: emblemStyle.clipPath,
+      position: emblemStyle.position,
+      top: emblemStyle.top,
+      left: emblemStyle.left,
+      transform: emblemStyle.transform
+    }).toEqual({
+      width: "125%",
+      height: "auto",
+      aspectRatio: "1 / 1",
+      borderRadius: "50%",
+      clipPath: "circle(50%)",
+      position: "absolute",
+      top: "50%",
+      left: "50%",
+      transform: "translate(-50%, -50%)"
     });
   });
 

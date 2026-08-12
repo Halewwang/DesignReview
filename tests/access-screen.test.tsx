@@ -1,10 +1,13 @@
 /** @vitest-environment happy-dom */
 import { act } from "react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 type RootHandle = { unmount: () => void };
+const stylesSource = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
 
 afterEach(async () => {
   const runtime = globalThis as typeof globalThis & { __emkeReviewRoot?: RootHandle };
@@ -29,6 +32,38 @@ describe("login screen preferences integration", () => {
     expect(wordmark?.src).toContain("/brand/emke-wordmark.png");
     expect(wordmark?.alt).toBe("EMKE");
     expect(login.querySelector("h1")?.textContent).toContain("EMKE DESIGN REVIEW");
+  });
+
+  it("keeps the desktop wordmark complete and visually restrained", async () => {
+    (window as unknown as Window & { happyDOM: { setInnerWidth: (width: number) => void } }).happyDOM.setInnerWidth(1440);
+    const style = document.createElement("style");
+    style.textContent = stylesSource;
+    document.head.append(style);
+    document.body.innerHTML = '<div id="root"></div>';
+
+    await act(async () => { await import("../src/main"); });
+
+    const wordmark = document.querySelector<HTMLImageElement>(".access-brand-logo")!;
+    const wordmarkStyle = getComputedStyle(wordmark);
+    expect({ width: wordmarkStyle.getPropertyValue("width"), height: wordmarkStyle.height, objectFit: wordmarkStyle.objectFit }).toEqual({
+      width: "196px", height: "auto", objectFit: "contain"
+    });
+  });
+
+  it("keeps the mobile wordmark complete at a smaller fixed width", async () => {
+    (window as unknown as Window & { happyDOM: { setInnerWidth: (width: number) => void } }).happyDOM.setInnerWidth(390);
+    const style = document.createElement("style");
+    style.textContent = stylesSource;
+    document.head.append(style);
+    document.body.innerHTML = '<div id="root"></div>';
+
+    await act(async () => { await import("../src/main"); });
+
+    const wordmark = document.querySelector<HTMLImageElement>(".access-brand-logo")!;
+    const wordmarkStyle = getComputedStyle(wordmark);
+    expect({ width: wordmarkStyle.getPropertyValue("width"), height: wordmarkStyle.height, objectFit: wordmarkStyle.objectFit }).toEqual({
+      width: "168px", height: "auto", objectFit: "contain"
+    });
   });
 
   it("keeps preferences outside the card and exposes only language and appearance", async () => {

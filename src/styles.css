@@ -1566,6 +1566,7 @@ textarea:focus {
 }
 
 .brand-mark {
+  position: relative;
   width: 48px;
   height: 48px;
   overflow: hidden;
@@ -1574,9 +1575,17 @@ textarea:focus {
   border-radius: 999px;
 }
 .brand-mark .brand-logo--emblem {
-  width: 150%;
-  height: 150%;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: block;
+  width: 125%;
+  height: auto;
+  aspect-ratio: 1 / 1;
   max-width: none;
+  border-radius: 50%;
+  clip-path: circle(50%);
+  transform: translate(-50%, -50%);
   object-fit: contain;
   object-position: 48% 50%;
 }
@@ -2188,7 +2197,8 @@ nav button,
 }
 .access-brand-logo {
   display: block;
-  width: clamp(176px, 24vw, 250px);
+  width: 196px;
+  max-width: 100%;
   height: auto;
   margin: 0 auto;
   object-fit: contain;
@@ -6030,6 +6040,10 @@ textarea {
     padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
   }
 
+  .access-brand-logo {
+    width: 168px;
+  }
+
   .access-preferences-trigger {
     left: calc(var(--space-3) + env(safe-area-inset-left, 0px));
     bottom: calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
@@ -6934,6 +6948,7 @@ textarea {
 }
 
 .final-review-brand-logo-wrap {
+  position: relative;
   width: 48px;
   height: 48px;
   display: block;
@@ -6942,9 +6957,17 @@ textarea {
   background: #ebebeb;
 }
 .final-review-brand-logo-wrap .brand-logo--emblem {
-  width: 150%;
-  height: 150%;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: block;
+  width: 125%;
+  height: auto;
+  aspect-ratio: 1 / 1;
   max-width: none;
+  border-radius: 50%;
+  clip-path: circle(50%);
+  transform: translate(-50%, -50%);
   object-fit: contain;
   object-position: 48% 50%;
 }
