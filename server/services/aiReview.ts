@@ -96,7 +96,7 @@ export function saveAiProviderConfig(input: Partial<AiProviderConfig>) {
   const targetPath = aiConfigPath();
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   fs.writeFileSync(targetPath, JSON.stringify(next, null, 2), "utf8");
-  return getAiProviderConfig();
+  return composeAiProviderConfig(next);
 }
 
 export async function saveAiProviderConfigAsync(input: Partial<AiProviderConfig>) {
@@ -104,7 +104,7 @@ export async function saveAiProviderConfigAsync(input: Partial<AiProviderConfig>
   const current = await readRuntimeAiConfigAsync();
   const next = normalizeAiProviderInput(input, current);
   await writeStoreValue("ai-provider", next);
-  return getAiProviderConfigAsync();
+  return composeAiProviderConfig(next);
 }
 
 function normalizeAiProviderInput(input: Partial<AiProviderConfig>, current: Partial<AiProviderConfig>) {

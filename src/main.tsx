@@ -1075,7 +1075,7 @@ function NewTask({ session, onBack, onDetail }: { session: Session; onBack: () =
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const uploadRequestKeyRef = useRef<UploadRequestKeyCache | undefined>(undefined);
-  const maxUploadImages = Number(health?.maxUploadImagesPerTask ?? 9);
+  const maxUploadImages = Number(health?.maxUploadImages ?? health?.maxUploadImagesPerTask ?? 9);
   const maxUploadDataUrlCharacters = Number(health?.maxUploadDataUrlCharacters ?? DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET);
   const submitReason = !form.title.trim()
     ? t("Enter a task name to continue")
@@ -1284,7 +1284,7 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
   const viewingCurrentRound = currentRound === (detailData?.task.submissionRound ?? currentRound);
   const aiReviewing = detailData?.task.status === "ai_reviewing" && viewingCurrentRound;
   const reviewJob = detailData?.job;
-  const maxUploadImages = Number(health?.maxUploadImagesPerTask ?? 9);
+  const maxUploadImages = Number(health?.maxUploadImages ?? health?.maxUploadImagesPerTask ?? 9);
   const maxUploadDataUrlCharacters = Number(health?.maxUploadDataUrlCharacters ?? DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET);
   const reviewUpdatedAt = detailData?.task.updatedAt ? Date.parse(detailData.task.updatedAt) : NaN;
   const reviewAgeMinutes = Number.isFinite(reviewUpdatedAt) ? Math.max(0, Math.floor((Date.now() - reviewUpdatedAt) / 60000)) : 0;

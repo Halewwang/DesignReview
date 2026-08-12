@@ -7,7 +7,7 @@ import dotenv from "dotenv";
 import express from "express";
 import { deleteStoreValue, ensureReviewSubmission, getStorageMode, isDurableStorage, mutateDb, mutateDbWithStore, now, readDb, readStoreValue, uid, writeStoreValue, type Database } from "./db.js";
 import { loadBrandStandardAsync, parseMarkdownSections, saveUploadedBrandStandardAsync } from "./services/vis.js";
-import { aiReviewExecutionTimeoutMs, getAiProviderConfig, getAiProviderConfigAsync, getDefaultAiModel, getDefaultAiModelAsync, resolveAiIssueFrame, runAiReview, runWithDeadline, saveAiProviderConfigAsync, toReviewIssue } from "./services/aiReview.js";
+import { aiReviewExecutionTimeoutMs, getAiProviderConfig, getAiProviderConfigAsync, getDefaultAiModel, resolveAiIssueFrame, runAiReview, runWithDeadline, saveAiProviderConfigAsync, toReviewIssue } from "./services/aiReview.js";
 import { ContentType, IssueModeration, ReviewFrame, ReviewIssue, ReviewJob, ReviewSession, ReviewTask, Role } from "./types.js";
 import { decodeHeaderValue } from "../src/shared/headerEncoding.js";
 import { isClientRole } from "../src/shared/reviewContracts.js";
@@ -23,6 +23,7 @@ import { cleanupPreparedReceipts, hydrateFrameMediaForAi, migrateReviewMediaStor
 import { getReviewMediaForActiveAccess, getReviewMediaLocator, getTaskMediaAccess, readTaskMediaAccessFromStore, rotateTaskMediaAccessForCoreInStore, taskMediaAccessKey } from "./services/reviewMedia.js";
 import { projectFramesWithSignedMedia, projectFramesWithoutMedia, ReviewMediaGrantError, ReviewMediaSigningError, verifyReviewMediaGrant } from "./services/reviewMediaSigning.js";
 import { applyOwnershipMigration, OwnershipMigrationStaleError, planOwnershipMigration, type OwnershipMigrationPlan } from "./services/accountOwnershipMigration.js";
+import { readHealthProviderFacts, saveAndPublishHealthProviderFacts } from "./services/healthSnapshot.js";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
 import { issueSubmissionRound, parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
 import { assertCanAppendOperationReview, executeWorkflowAction, parseOperationReviewInput, parseWorkflowActionInput, resolveOpenDesignReturn, revokeFinalReviewShares, ReviewLifecycleRequestError } from "./services/reviewLifecycle.js";
@@ -774,15 +775,14 @@ app.post("/api/admin/review-media-migration", async (req, res) => {
 });
 
 app.get("/api/health", async (_req, res) => {
-  const aiProvider = await getAiProviderConfigAsync();
+  const providerFacts = await readHealthProviderFacts(getAiProviderConfigAsync);
   res.json({
     ok: true,
     storageMode: getStorageMode(),
     durableStorage: isDurableStorage(),
     sessionReady: isDurableStorage() && (process.env.VERCEL !== "1" || Boolean(process.env.REVIEW_ADMIN_ACCESS_CODE?.trim())),
-    aiKeyConfigured: aiProvider.configured,
-    aiModel: aiProvider.model,
-    maxUploadImagesPerTask: maxUploadImagesPerTask(),
+    ...providerFacts,
+    maxUploadImages: maxUploadImagesPerTask(),
     maxUploadDataUrlCharacters: maxUploadDataUrlCharacters()
   });
 });
@@ -797,7 +797,7 @@ app.get("/api/settings", async (req, res) => {
   res.json({
     aiProvider: withoutSecret(aiProvider),
     aiKeyConfigured: aiProvider.configured,
-    aiModel: await getDefaultAiModelAsync(),
+    aiModel: aiProvider.model,
     maxUploadImagesPerTask: maxUploadImagesPerTask(),
     brandStandardPath: (await loadBrandStandardAsync()).path,
     storageMode: getStorageMode()
@@ -807,12 +807,12 @@ app.get("/api/settings", async (req, res) => {
 app.post("/api/settings/ai-config", async (req, res) => {
   try {
     assertRole(actor(req).actorRole, ["管理员"], "更新 AI 配置");
-    const saved = await saveAiProviderConfigAsync({
+    const saved = await saveAndPublishHealthProviderFacts(() => saveAiProviderConfigAsync({
       providerName: req.body.providerName,
       apiKey: req.body.apiKey,
       baseURL: req.body.baseURL,
       model: req.body.model
-    });
+    }));
     res.json({ aiProvider: withoutSecret(saved) });
   } catch (error) {
     res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
