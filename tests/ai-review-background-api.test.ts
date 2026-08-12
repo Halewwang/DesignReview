@@ -5,6 +5,7 @@ import { DuplicateMessageError } from "@vercel/queue";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { app, processAiReviewQueueMessage, recoverPersistedAiReviewJobs, startLocalAiReviewWorker } from "../server/index";
 import { createEmptyDb, mutateDb, readDb } from "../server/db";
+import { buildVisionContent } from "../server/services/aiReview";
 import { startTestApiServer } from "./helpers/testApiServer";
 
 const { sendQueueMessage } = vi.hoisted(() => ({
@@ -132,6 +133,43 @@ function validProviderReview() {
 }
 
 describe("automatic AI review worker", () => {
+  it("labels each review image with its durable Frame identity", () => {
+    const heroFrame = {
+      id: "frame-hero",
+      taskId: "task-1",
+      submissionRound: 1,
+      figmaNodeId: "1:2",
+      pageName: "Homepage",
+      frameName: "hero.png",
+      width: 1440,
+      height: 720,
+      exportedImageUrl: "https://images.example/hero.png",
+      selected: true,
+      sortOrder: 1
+    };
+    const detailFrame = {
+      id: "frame-detail",
+      taskId: "task-1",
+      submissionRound: 1,
+      figmaNodeId: "1:3",
+      pageName: "Homepage",
+      frameName: "detail.png",
+      width: 1440,
+      height: 720,
+      exportedImageUrl: "https://images.example/detail.png",
+      selected: true,
+      sortOrder: 2
+    };
+
+    const content = buildVisionContent("audit", [heroFrame, detailFrame]);
+
+    expect(content.map((part) => part.type)).toEqual(["text", "text", "image_url", "text", "image_url"]);
+    expect(content[1]).toEqual({ type: "text", text: "FRAME 1 | id=frame-hero | name=hero.png" });
+    expect(content[3]).toEqual({ type: "text", text: "FRAME 2 | id=frame-detail | name=detail.png" });
+    expect(content[2]).toEqual({ type: "image_url", image_url: { url: "https://images.example/hero.png", detail: "high" } });
+    expect(content[4]).toEqual({ type: "image_url", image_url: { url: "https://images.example/detail.png", detail: "high" } });
+  });
+
   it("finishes a submitted review without opening its detail page", async () => {
     delete process.env.AI_REVIEW_DISABLE_BACKGROUND;
     const worker = startLocalAiReviewWorker({ intervalMs: 5 });

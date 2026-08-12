@@ -39,6 +39,30 @@ function restoreEnv(key: string, value: string | undefined) {
   else process.env[key] = value;
 }
 
+function reviewWithAnnotation(confidence: number | undefined) {
+  return {
+    total_score: 86,
+    dimension_scores: validFiveDimensionScores,
+    issues: [
+      {
+        title: "CTA 不够明确",
+        type: "电商表达",
+        severity: "中等",
+        description: "CTA 与普通文字区分不足",
+        suggestion: "增强 CTA 层级",
+        annotation_suggestion: {
+          type: "rect",
+          x_percent: 10,
+          y_percent: 20,
+          width_percent: 30,
+          height_percent: 12,
+          ...(confidence === undefined ? {} : { confidence })
+        }
+      }
+    ]
+  };
+}
+
 describe("workflow guards", () => {
   it("allows valid status transitions and rejects skipped steps", () => {
     expect(() => assertTransition("needs_revision", ["needs_revision"], "重新提交")).not.toThrow();
@@ -313,6 +337,12 @@ describe("AI schema validation", () => {
     });
 
     expect(review.issues[0].annotation_suggestion.confidence).toBe(0.8);
+  });
+
+  it("drops annotation suggestions without reliable confidence", () => {
+    expect(normalizeAiReview(reviewWithAnnotation(undefined)).issues[0].annotation_suggestion).toBeUndefined();
+    expect(normalizeAiReview(reviewWithAnnotation(0.79)).issues[0].annotation_suggestion).toBeUndefined();
+    expect(normalizeAiReview(reviewWithAnnotation(0.8)).issues[0].annotation_suggestion).toEqual(expect.objectContaining({ confidence: 0.8 }));
   });
 
   it("normalizes alternate AI issue title fields instead of falling back to unnamed issues", () => {

@@ -252,11 +252,15 @@ function normalizeIssueAnnotations(issues: any[]) {
     const annotation = issue.annotation_suggestion ?? issue.annotationSuggestion;
     if (!annotation) return issue;
     const confidence = annotation.confidence ?? annotation.annotation_confidence ?? issue.annotation_confidence ?? issue.annotationConfidence;
+    if (typeof confidence !== "number" || confidence < 0.8) {
+      const { annotation_suggestion: _annotationSuggestion, annotationSuggestion: _annotationSuggestionAlias, ...issueWithoutAnnotation } = issue;
+      return issueWithoutAnnotation;
+    }
     return {
       ...issue,
       annotation_suggestion: {
         ...annotation,
-        confidence: typeof confidence === "number" ? confidence : 0.7
+        confidence
       }
     };
   });
@@ -348,15 +352,7 @@ async function callVisionModel(
     baseURL: aiReviewBaseUrl(aiConfig.baseURL)
   });
   const prompt = buildPrompt(task, sections, previousIssues, standardSource);
-  const content: OpenAI.Chat.Completions.ChatCompletionContentPart[] = [
-    { type: "text", text: prompt },
-    ...frames
-      .filter((frame) => frame.exportedImageUrl)
-      .map((frame) => ({
-        type: "image_url" as const,
-        image_url: { url: frame.exportedImageUrl!, detail: aiImageDetail() }
-      }))
-  ];
+  const content = buildVisionContent(prompt, frames);
   const completion = await runWithAiProviderTimeout((signal) => client.chat.completions.create({
     model: aiConfig.model,
     response_format: { type: "json_object" },
@@ -372,6 +368,17 @@ async function callVisionModel(
     ...aiReviewCompletionTuning(aiConfig.model)
   }, { signal }), aiProviderTimeoutMs());
   return JSON.parse(completion.choices[0]?.message?.content ?? "{}");
+}
+
+export function buildVisionContent(prompt: string, frames: ReviewFrame[]): OpenAI.Chat.Completions.ChatCompletionContentPart[] {
+  const content: OpenAI.Chat.Completions.ChatCompletionContentPart[] = [{ type: "text", text: prompt }];
+  for (const [index, frame] of frames.filter((frame) => frame.exportedImageUrl).entries()) {
+    content.push(
+      { type: "text", text: `FRAME ${index + 1} | id=${frame.id} | name=${frame.frameName}` },
+      { type: "image_url", image_url: { url: frame.exportedImageUrl!, detail: aiImageDetail() } }
+    );
+  }
+  return content;
 }
 
 export function aiReviewBaseUrl(baseURL: string | undefined) {
@@ -490,6 +497,7 @@ function buildPrompt(
     `严重度扣分参考：${JSON.stringify(reviewRubric.severityDeductionGuide)}`,
     `上一轮问题清单：${JSON.stringify(previousIssues)}`,
     "请使用视觉模型能力直接观察图片区域，对每个明确问题给出可标注位置。坐标必须以对应图片自身左上角为 (0,0)、右下角为 (100,100)，不能按页面留白、浏览器画布或截图外框计算。",
+    "每张图片前都有唯一 FRAME 标签。任何包含 annotation_suggestion 的 issue 都必须返回与标签 name 完全一致的 frame_name，并显式返回 0-1 的 confidence。无法确认所属图片或位置时，不得返回 annotation_suggestion。",
     "total_score 必须等于五个 dimension_scores.*.score 的加总；不要单独估算总分。",
     "dimension_scores 中每个维度必须包含 deduction_items 数组，逐条列出扣分原因；每条扣分必须写清：具体画面/模块/文字或产品元素、违反的标准点、对业务表达的影响。不要只写“层级不足”“品牌感弱”这类泛化结论；没有扣分则返回空数组。",
     "所有 AI 生成的自然语言审核结果必须同时返回中文和英文两个版本。dimension_scores.* 必须包含 comment_i18n:{zh,en} 与 deduction_items_i18n:[{zh,en}]；issues.* 必须包含 title_i18n、location_description_i18n、description_i18n、suggestion_i18n、related_standard_section_i18n。原有中文字段仍保留用于旧流程兼容，英文必须是完整自然英文，不能中英混写。前端会按当前语言直接读取对应版本。",
