@@ -31,7 +31,8 @@ const managedEnvironmentNames = [
   "AI_PROVIDER_API_KEY",
   "OPENAI_API_KEY",
   "AI_PROVIDER_BASE_URL",
-  "AI_REVIEW_PROVIDER_TIMEOUT_MS"
+  "AI_REVIEW_PROVIDER_TIMEOUT_MS",
+  "AI_REVIEW_EXECUTION_TIMEOUT_MS"
 ] as const;
 const originalEnvironment = Object.fromEntries(managedEnvironmentNames.map((name) => [name, process.env[name]]));
 
@@ -85,6 +86,7 @@ beforeEach(async () => {
   delete process.env.OPENAI_API_KEY;
   delete process.env.AI_PROVIDER_BASE_URL;
   delete process.env.AI_REVIEW_PROVIDER_TIMEOUT_MS;
+  delete process.env.AI_REVIEW_EXECUTION_TIMEOUT_MS;
   sendQueueMessage.mockReset();
   sendQueueMessage.mockResolvedValue({ messageId: "queue-message" });
   await mutateDb((db) => Object.assign(db, createEmptyDb()));
@@ -172,6 +174,41 @@ describe("automatic AI review worker", () => {
     } finally {
       retryWorker.stop();
     }
+  });
+
+  it("fails the current job once when the whole review deadline expires before the provider settles", async () => {
+    process.env.AI_PROVIDER_API_KEY = "test-key";
+    process.env.AI_PROVIDER_BASE_URL = "http://provider.test/v1";
+    process.env.AI_REVIEW_PROVIDER_TIMEOUT_MS = "180000";
+    process.env.AI_REVIEW_EXECUTION_TIMEOUT_MS = "60000";
+    const fetchMock = vi.fn(() => new Promise<Response>(() => undefined));
+    vi.stubGlobal("fetch", fetchMock);
+    const created = await createUpload("Whole review timeout");
+    const job = (await readDb()).jobs.find((item) => item.taskId === created.body.task.id)!;
+    const message = { jobId: job.id, taskId: job.taskId, submissionRound: job.submissionRound };
+
+    vi.useFakeTimers();
+    try {
+      const processing = processAiReviewQueueMessage(message);
+      for (let attempt = 0; attempt < 100 && fetchMock.mock.calls.length === 0; attempt += 1) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await processing;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const db = await readDb();
+    expect(db.tasks.find((task) => task.id === job.taskId)?.status).toBe("ai_review_failed");
+    expect(db.jobs.find((item) => item.id === job.id)).toMatchObject({
+      status: "failed",
+      stage: "failed",
+      error: "AI 初审执行超时，请重新发起"
+    });
+    expect(db.results.filter((result) => result.taskId === job.taskId)).toHaveLength(0);
+    expect(db.logs.filter((log) => log.taskId === job.taskId && log.action.includes("AI 初审失败"))).toHaveLength(1);
   });
 
   it("claims a duplicated durable message only once", async () => {

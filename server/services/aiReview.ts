@@ -345,7 +345,7 @@ async function callVisionModel(
 ) {
   const client = new OpenAI({
     apiKey: aiConfig.apiKey,
-    baseURL: aiConfig.baseURL
+    baseURL: aiReviewBaseUrl(aiConfig.baseURL)
   });
   const prompt = buildPrompt(task, sections, previousIssues, standardSource);
   const content: OpenAI.Chat.Completions.ChatCompletionContentPart[] = [
@@ -357,9 +357,7 @@ async function callVisionModel(
         image_url: { url: frame.exportedImageUrl!, detail: aiImageDetail() }
       }))
   ];
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), aiProviderTimeoutMs());
-  const completion = await client.chat.completions.create({
+  const completion = await runWithAiProviderTimeout((signal) => client.chat.completions.create({
     model: aiConfig.model,
     response_format: { type: "json_object" },
     messages: [
@@ -371,8 +369,51 @@ async function callVisionModel(
       { role: "user", content }
     ],
     temperature: 0.2
-  }, { signal: controller.signal }).finally(() => clearTimeout(timeout));
+  }, { signal }), aiProviderTimeoutMs());
   return JSON.parse(completion.choices[0]?.message?.content ?? "{}");
+}
+
+export function aiReviewBaseUrl(baseURL: string | undefined) {
+  if (!baseURL) return baseURL;
+  try {
+    const url = new URL(baseURL);
+    if (url.hostname === "api.derouter.ai") url.hostname = "api-direct.derouter.ai";
+    else if (url.hostname === "api.apikey.cloud") url.hostname = "api-direct.apikey.cloud";
+    else return baseURL;
+    return url.toString().replace(/\/$/, "");
+  } catch {
+    return baseURL;
+  }
+}
+
+export async function runWithAiProviderTimeout<T>(operation: (signal: AbortSignal) => Promise<T>, timeoutMs: number) {
+  const controller = new AbortController();
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_resolve, reject) => {
+    timeout = setTimeout(() => {
+      controller.abort();
+      const error = new Error("AI provider request timed out");
+      error.name = "AbortError";
+      reject(error);
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([Promise.resolve().then(() => operation(controller.signal)), timedOut]);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+}
+
+export async function runWithDeadline<T>(operation: () => Promise<T>, timeoutMs: number, message: string) {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_resolve, reject) => {
+    timeout = setTimeout(() => reject(new Error(message)), timeoutMs);
+  });
+  try {
+    return await Promise.race([Promise.resolve().then(operation), timedOut]);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
 }
 
 export function aiImageDetail(): "low" | "high" | "auto" {
@@ -380,8 +421,35 @@ export function aiImageDetail(): "low" | "high" | "auto" {
   return value === "low" || value === "auto" ? value : "high";
 }
 
-function aiProviderTimeoutMs() {
-  return Number(process.env.AI_REVIEW_PROVIDER_TIMEOUT_MS ?? 90_000);
+const DEFAULT_AI_PROVIDER_TIMEOUT_MS = 90_000;
+const MIN_AI_PROVIDER_TIMEOUT_MS = 10_000;
+const MAX_AI_PROVIDER_TIMEOUT_MS = 180_000;
+const DEFAULT_AI_REVIEW_EXECUTION_TIMEOUT_MS = 240_000;
+const MIN_AI_REVIEW_EXECUTION_TIMEOUT_MS = 60_000;
+const MAX_AI_REVIEW_EXECUTION_TIMEOUT_MS = 240_000;
+
+export function aiProviderTimeoutMs() {
+  return boundedTimeout(
+    process.env.AI_REVIEW_PROVIDER_TIMEOUT_MS,
+    DEFAULT_AI_PROVIDER_TIMEOUT_MS,
+    MIN_AI_PROVIDER_TIMEOUT_MS,
+    MAX_AI_PROVIDER_TIMEOUT_MS
+  );
+}
+
+export function aiReviewExecutionTimeoutMs() {
+  return boundedTimeout(
+    process.env.AI_REVIEW_EXECUTION_TIMEOUT_MS,
+    DEFAULT_AI_REVIEW_EXECUTION_TIMEOUT_MS,
+    MIN_AI_REVIEW_EXECUTION_TIMEOUT_MS,
+    MAX_AI_REVIEW_EXECUTION_TIMEOUT_MS
+  );
+}
+
+function boundedTimeout(value: string | undefined, fallback: number, minimum: number, maximum: number) {
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return fallback;
+  return Math.min(maximum, Math.max(minimum, parsed));
 }
 
 function errorMessage(error: unknown) {

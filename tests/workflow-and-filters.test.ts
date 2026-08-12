@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getAiDecisionStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "../server/services/workflow";
-import { aiImageDetail, normalizeAiReview, reviewRubric, runAiReview, toReviewIssue } from "../server/services/aiReview";
+import { aiImageDetail, aiProviderTimeoutMs, aiReviewBaseUrl, aiReviewExecutionTimeoutMs, normalizeAiReview, reviewRubric, runAiReview, runWithAiProviderTimeout, runWithDeadline, toReviewIssue } from "../server/services/aiReview";
 import { defaultTaskFilters, filterIssues, filterTasks } from "../src/shared/filters";
 import { canManageReviewTask, dashboardCommandCenter, locateReviewIssue, mobileBackTarget, normalizeStoredReviewNavigation, resolveIssueFrameId, reviewTimeline, selectReviewRoundData, sortIssuesByPriority } from "../src/shared/reviewFlow";
 import { clearUploadDraftState, validateFigmaReviewUrl } from "../src/shared/newTaskForm";
@@ -13,6 +13,7 @@ const filtersSource = readFileSync(new URL("../src/shared/filters.ts", import.me
 const stylesSource = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
 const workflowActionPanelSource = readFileSync(new URL("../src/review/WorkflowActionPanel.tsx", import.meta.url), "utf8");
 const internalReviewApiSource = readFileSync(new URL("../src/review/internalReviewApi.ts", import.meta.url), "utf8");
+const serverSource = readFileSync(new URL("../server/index.ts", import.meta.url), "utf8");
 
 const baseTask = {
   id: "task_1",
@@ -123,6 +124,71 @@ describe("workflow guards", () => {
 });
 
 describe("AI schema validation", () => {
+  it("routes long Derouter AI reviews through the official direct endpoint", () => {
+    expect(aiReviewBaseUrl("https://api.derouter.ai/openai/v1")).toBe("https://api-direct.derouter.ai/openai/v1");
+    expect(aiReviewBaseUrl("https://api.apikey.cloud/openai/v1")).toBe("https://api-direct.apikey.cloud/openai/v1");
+    expect(aiReviewBaseUrl("https://api-direct.derouter.ai/openai/v1/")).toBe("https://api-direct.derouter.ai/openai/v1/");
+    expect(aiReviewBaseUrl("https://EXAMPLE.com:443/a/../v1/")).toBe("https://EXAMPLE.com:443/a/../v1/");
+  });
+
+  it("keeps provider and whole-review time limits inside the function runtime", () => {
+    const previousProvider = process.env.AI_REVIEW_PROVIDER_TIMEOUT_MS;
+    const previousExecution = process.env.AI_REVIEW_EXECUTION_TIMEOUT_MS;
+    try {
+      delete process.env.AI_REVIEW_PROVIDER_TIMEOUT_MS;
+      delete process.env.AI_REVIEW_EXECUTION_TIMEOUT_MS;
+      expect(aiProviderTimeoutMs()).toBe(90_000);
+      expect(aiReviewExecutionTimeoutMs()).toBe(240_000);
+
+      process.env.AI_REVIEW_PROVIDER_TIMEOUT_MS = "not-a-number";
+      process.env.AI_REVIEW_EXECUTION_TIMEOUT_MS = "-1";
+      expect(aiProviderTimeoutMs()).toBe(90_000);
+      expect(aiReviewExecutionTimeoutMs()).toBe(240_000);
+
+      process.env.AI_REVIEW_PROVIDER_TIMEOUT_MS = "1";
+      process.env.AI_REVIEW_EXECUTION_TIMEOUT_MS = "999999";
+      expect(aiProviderTimeoutMs()).toBe(10_000);
+      expect(aiReviewExecutionTimeoutMs()).toBe(240_000);
+
+      process.env.AI_REVIEW_PROVIDER_TIMEOUT_MS = "999999";
+      process.env.AI_REVIEW_EXECUTION_TIMEOUT_MS = "120000";
+      expect(aiProviderTimeoutMs()).toBe(180_000);
+      expect(aiReviewExecutionTimeoutMs()).toBe(120_000);
+    } finally {
+      restoreEnv("AI_REVIEW_PROVIDER_TIMEOUT_MS", previousProvider);
+      restoreEnv("AI_REVIEW_EXECUTION_TIMEOUT_MS", previousExecution);
+    }
+  });
+
+  it("settles a provider timeout even when the client ignores abort", async () => {
+    vi.useFakeTimers();
+    try {
+      const request = runWithAiProviderTimeout(() => new Promise<never>(() => undefined), 50);
+      const outcome = expect(request).rejects.toThrow("AI provider request timed out");
+      await vi.advanceTimersByTimeAsync(50);
+      await outcome;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("settles the whole AI review even when an earlier step never responds", async () => {
+    vi.useFakeTimers();
+    try {
+      const review = runWithDeadline(() => new Promise<never>(() => undefined), 50, "AI review execution timed out");
+      const outcome = expect(review).rejects.toThrow("AI review execution timed out");
+      await vi.advanceTimersByTimeAsync(50);
+      await outcome;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("wraps the complete AI review, including image export, in the whole-review deadline", () => {
+    expect(serverSource).toContain("runWithDeadline(() => completeAiReview(");
+    expect(serverSource).toContain("aiReviewExecutionTimeoutMs()");
+  });
+
   it("defaults vision image detail to high for precise annotations", () => {
     const previous = process.env.AI_IMAGE_DETAIL;
     delete process.env.AI_IMAGE_DETAIL;

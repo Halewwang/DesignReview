@@ -8,7 +8,7 @@ import express from "express";
 import { ensureReviewSubmission, getStorageMode, isDurableStorage, mutateDb, mutateSessions, now, readDb, readSessions, uid, type Database } from "./db.js";
 import { getFrameImages, parseFigmaUrl, readFileStructure } from "./services/figma.js";
 import { loadBrandStandardAsync, parseMarkdownSections, saveUploadedBrandStandardAsync } from "./services/vis.js";
-import { getAiProviderConfig, getAiProviderConfigAsync, getDefaultAiModel, getDefaultAiModelAsync, runAiReview, saveAiProviderConfigAsync, toReviewIssue } from "./services/aiReview.js";
+import { aiReviewExecutionTimeoutMs, getAiProviderConfig, getAiProviderConfigAsync, getDefaultAiModel, getDefaultAiModelAsync, runAiReview, runWithDeadline, saveAiProviderConfigAsync, toReviewIssue } from "./services/aiReview.js";
 import { ContentType, IssueModeration, ReviewFrame, ReviewIssue, ReviewJob, ReviewTask, Role } from "./types.js";
 import { decodeHeaderValue } from "../src/shared/headerEncoding.js";
 import { isClientRole } from "../src/shared/reviewContracts.js";
@@ -1490,7 +1490,7 @@ async function runAiReviewJob(jobId: string, leaseToken: string) {
   if (!isCurrentAiReviewExecution(initialDb, jobId, leaseToken)) return job;
   const requestActor: RequestActor = { actorName: job.actorName, actorRole: job.actorRole, actorId: job.actorId };
   try {
-    await completeAiReview(job.taskId, job.submissionRound, requestActor, job.id, leaseToken);
+    await runWithDeadline(() => completeAiReview(job.taskId, job.submissionRound, requestActor, job.id, leaseToken), aiReviewExecutionTimeoutMs(), "AI 初审执行超时，请重新发起");
   } catch (error) {
     console.error("AI review job failed", errorMessage(error));
     await markAiReviewFailed(job.taskId, job.submissionRound, requestActor, errorMessage(error), job.id, leaseToken);
