@@ -30,6 +30,8 @@ export const CURRENT_DATABASE_SCHEMA_VERSION = 2;
 const storeKey = "reviews";
 const sessionStoreKey = "sessions";
 const directStoreTransactionJournalName = "direct-store-transaction.json";
+const directStoreLockName = "direct-store.lock";
+const directStoreLockStaleMs = 5 * 60 * 1000;
 let schemaReadyForUrl: string | undefined;
 let cachedSql: { url: string; sql: Sql } | undefined;
 let mutationQueue: Promise<unknown> = Promise.resolve();
@@ -289,10 +291,10 @@ export async function readStoreValue<T>(key: string): Promise<T | undefined> {
   }
 
   if (key === storeKey) return readReviewStoreValue<T>();
-  return enqueueDirectStoreRead(() => {
+  return enqueueDirectStoreRead(() => withDirectStoreLock(() => {
     recoverDirectStoreTransaction();
     return readDirectStoreValue<T>(key);
-  });
+  }));
 }
 
 export async function writeStoreValue<T>(key: string, value: T, options?: StoreWriteOptions): Promise<void> {
@@ -320,7 +322,7 @@ export async function writeStoreValue<T>(key: string, value: T, options?: StoreW
     writeJsonFileAtomic(dbPath(), value);
     return;
   }
-  await enqueueDirectStoreMutation(() => {
+  await enqueueDirectStoreMutation(() => withDirectStoreLock(() => {
     recoverDirectStoreTransaction();
     const current = readDirectStoreValue<T>(key);
     if (hasExpectedUpdatedAt(options) && !matchesExpectedUpdatedAt(current, options.expectedUpdatedAt)) {
@@ -328,8 +330,8 @@ export async function writeStoreValue<T>(key: string, value: T, options?: StoreW
     }
     const targetDir = directStoreDirectory();
     if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
-    writeJsonFileAtomic(directStorePath(key), value);
-  });
+    writeDirectStoreFile(directStorePath(key), value);
+  }));
 }
 
 export async function deleteStoreValue<T>(key: string): Promise<T | undefined> {
@@ -350,14 +352,14 @@ export async function deleteStoreValue<T>(key: string): Promise<T | undefined> {
     fs.rmSync(targetPath);
     return previous;
   }
-  return enqueueDirectStoreMutation(() => {
+  return enqueueDirectStoreMutation(() => withDirectStoreLock(() => {
     recoverDirectStoreTransaction();
     const targetPath = directStorePath(key);
     if (!fs.existsSync(targetPath)) return undefined;
     const previous = JSON.parse(fs.readFileSync(targetPath, "utf8")) as T;
-    fs.rmSync(targetPath);
+    deleteDirectStoreFile(targetPath);
     return previous;
-  });
+  }));
 }
 
 export async function listStoreKeys(prefix: string): Promise<string[]> {
@@ -372,7 +374,7 @@ export async function listStoreKeys(prefix: string): Promise<string[]> {
       return rows.map((row) => String(row.key));
     });
   }
-  return enqueueDirectStoreRead(() => {
+  return enqueueDirectStoreRead(() => withDirectStoreLock(() => {
     recoverDirectStoreTransaction();
     const keys = fs.existsSync(directStoreDirectory())
       ? fs.readdirSync(directStoreDirectory(), { withFileTypes: true })
@@ -381,7 +383,7 @@ export async function listStoreKeys(prefix: string): Promise<string[]> {
       : [];
     if (storeKey.startsWith(prefix) && fs.existsSync(dbPath())) keys.push(storeKey);
     return [...new Set(keys)].filter((key) => key.startsWith(prefix)).sort();
-  });
+  }));
 }
 
 /**
@@ -422,7 +424,7 @@ export async function mutateDirectStore<T>(keys: string[], mutator: (transaction
       return result;
     }));
   }
-  return enqueueDirectStoreMutation(async () => {
+  return enqueueDirectStoreMutation(() => withDirectStoreLock(async () => {
     recoverDirectStoreTransaction();
     const values = new Map<string, unknown>(normalizedKeys.map((key) => [key, readDirectStoreValue(key)]));
     const initialValues = new Map(values);
@@ -466,7 +468,7 @@ export async function mutateDirectStore<T>(keys: string[], mutator: (transaction
       // A committed journal is safe to replay during the next direct-store operation.
     }
     return result;
-  });
+  }));
 }
 
 function directStoreTransaction(keys: string[], values: Map<string, unknown>, changed: Set<string>): DirectStoreTransaction {
@@ -505,6 +507,10 @@ function directStoreTransactionJournalPath() {
   return path.join(directStoreDirectory(), directStoreTransactionJournalName);
 }
 
+function directStoreLockPath() {
+  return path.join(directStoreDirectory(), directStoreLockName);
+}
+
 function recoverDirectStoreTransaction() {
   const journal = readDirectStoreJournal();
   if (!journal) return;
@@ -533,12 +539,12 @@ function readDirectStoreJournal(): DirectStoreJournal | undefined {
 function writeDirectStoreJournal(journal: DirectStoreJournal) {
   const targetDir = directStoreDirectory();
   if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
-  writeJsonFileAtomic(directStoreTransactionJournalPath(), journal, 0o600);
+  writeDirectStoreFile(directStoreTransactionJournalPath(), journal);
 }
 
 function deleteDirectStoreJournal() {
   const journalPath = directStoreTransactionJournalPath();
-  if (fs.existsSync(journalPath)) fs.rmSync(journalPath);
+  if (fs.existsSync(journalPath)) deleteDirectStoreFile(journalPath);
 }
 
 function applyDirectStoreJournal(journal: DirectStoreJournal, valueName: "before" | "after") {
@@ -549,10 +555,120 @@ function applyDirectStoreJournal(journal: DirectStoreJournal, valueName: "before
     const value = valueName === "before" ? change.before : change.after;
     const targetPath = directStorePath(change.key);
     if (!exists) {
-      if (fs.existsSync(targetPath)) fs.rmSync(targetPath);
+      if (fs.existsSync(targetPath)) deleteDirectStoreFile(targetPath);
       continue;
     }
-    writeJsonFileAtomic(targetPath, value, 0o600);
+    writeDirectStoreFile(targetPath, value);
+  }
+}
+
+async function withDirectStoreLock<T>(operation: () => T | Promise<T>): Promise<T> {
+  ensureDirectStoreDirectory();
+  const lockPath = directStoreLockPath();
+  let fileDescriptor: number | undefined;
+  let lockOwned = false;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      fileDescriptor = fs.openSync(lockPath, "wx", 0o600);
+      lockOwned = true;
+      fs.writeFileSync(fileDescriptor, JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+      fs.fsyncSync(fileDescriptor);
+      fs.closeSync(fileDescriptor);
+      fileDescriptor = undefined;
+      fsyncDirectory(directStoreDirectory());
+      break;
+    } catch (error) {
+      if (fileDescriptor !== undefined) {
+        fs.closeSync(fileDescriptor);
+        fileDescriptor = undefined;
+      }
+      if (lockOwned) {
+        try {
+          if (fs.existsSync(lockPath)) deleteDirectStoreFile(lockPath);
+        } finally {
+          lockOwned = false;
+        }
+        throw error;
+      }
+      if (!isAlreadyExistsError(error) || !recoverStaleDirectStoreLock(lockPath) || attempt === 1) {
+        throw new Error("本机直接存储正被其他进程占用，请稍后重试");
+      }
+    }
+  }
+  try {
+    return await operation();
+  } finally {
+    if (lockOwned && fs.existsSync(lockPath)) deleteDirectStoreFile(lockPath);
+  }
+}
+
+function recoverStaleDirectStoreLock(lockPath: string) {
+  try {
+    const metadata = JSON.parse(fs.readFileSync(lockPath, "utf8")) as { pid?: unknown; createdAt?: unknown };
+    const pid = typeof metadata.pid === "number" && Number.isInteger(metadata.pid) && metadata.pid > 0 ? metadata.pid : undefined;
+    const createdAt = typeof metadata.createdAt === "number" ? metadata.createdAt : 0;
+    if (pid && isProcessAlive(pid)) return false;
+    if (!pid && Date.now() - createdAt < directStoreLockStaleMs) return false;
+    deleteDirectStoreFile(lockPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isProcessAlive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function isAlreadyExistsError(error: unknown) {
+  return (error as NodeJS.ErrnoException | undefined)?.code === "EEXIST";
+}
+
+function ensureDirectStoreDirectory() {
+  const directory = directStoreDirectory();
+  if (!fs.existsSync(directory)) {
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    fsyncDirectory(path.dirname(directory));
+  }
+}
+
+function writeDirectStoreFile(targetPath: string, value: unknown) {
+  ensureDirectStoreDirectory();
+  const tempPath = `${targetPath}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  let fileDescriptor: number | undefined;
+  try {
+    fileDescriptor = fs.openSync(tempPath, "wx", 0o600);
+    fs.writeFileSync(fileDescriptor, JSON.stringify(value, null, 2));
+    fs.fsyncSync(fileDescriptor);
+    fs.closeSync(fileDescriptor);
+    fileDescriptor = undefined;
+    fs.renameSync(tempPath, targetPath);
+    fsyncDirectory(path.dirname(targetPath));
+  } finally {
+    if (fileDescriptor !== undefined) fs.closeSync(fileDescriptor);
+    if (fs.existsSync(tempPath)) {
+      fs.rmSync(tempPath);
+      fsyncDirectory(path.dirname(tempPath));
+    }
+  }
+}
+
+function deleteDirectStoreFile(targetPath: string) {
+  fs.rmSync(targetPath);
+  fsyncDirectory(path.dirname(targetPath));
+}
+
+function fsyncDirectory(directory: string) {
+  const fileDescriptor = fs.openSync(directory, "r");
+  try {
+    fs.fsyncSync(fileDescriptor);
+  } finally {
+    fs.closeSync(fileDescriptor);
   }
 }
 

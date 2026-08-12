@@ -182,6 +182,34 @@ describe("trusted account access API", () => {
     }
   });
 
+  it("performs exactly one real derivation for malformed, missing, and unavailable login inputs", async () => {
+    const { setAccessCodeVerificationObserverForTest } = await import("../server/services/accessCodeHash.js");
+    let derivations = 0;
+    setAccessCodeVerificationObserverForTest(() => { derivations += 1; });
+    await seedTrustedAccount({ id: "disabled.user", active: false });
+    await seedTrustedAccount({ id: "malformed.user", accessCodeHash: "malformed-stored-hash", legacyAliases: [] });
+
+    try {
+      const responses = [];
+      responses.push(await request().post("/api/access").send({ accountId: "unknown.user", accessCode: "test-only-access-code" }));
+      responses.push(await request().post("/api/access").send({ accountId: "disabled.user", accessCode: "test-only-access-code" }));
+      responses.push(await request().post("/api/access").send({ accountId: "malformed.user", accessCode: "test-only-access-code" }));
+      responses.push(await request().post("/api/access").send({ accountId: "mei.lin", accessCode: "x".repeat(9) }));
+      responses.push(await request().post("/api/access").send({ accountId: "mei.lin", accessCode: "x".repeat(257) }));
+      responses.push(await request().post("/api/access").send({ accountId: "mei.lin" }));
+      delete process.env.REVIEW_ADMIN_ACCESS_CODE;
+      responses.push(await request().post("/api/access").send({ accountId: "admin", accessCode: "test-only-access-code" }));
+
+      expect(responses.map((response) => ({ status: response.status, body: response.body }))).toEqual(Array.from({ length: 7 }, () => ({
+        status: 401,
+        body: { error: "账号或访问码错误" }
+      })));
+      expect(derivations).toBe(7);
+    } finally {
+      setAccessCodeVerificationObserverForTest(undefined);
+    }
+  });
+
   it("rejects the legacy role-selection contract even when its access code is supplied", async () => {
     const response = await request().post("/api/access").send({
       role: "设计师",

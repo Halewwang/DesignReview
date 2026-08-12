@@ -19,15 +19,20 @@ export async function hashAccessCode(code: string): Promise<string> {
 
 export async function verifyAccessCode(code: string, encodedHash: string): Promise<boolean> {
   if (!isAccessCodeLengthValid(code)) return false;
-  accessCodeVerificationObserver?.();
   const parsed = parseEncodedHash(encodedHash);
   if (!parsed) return false;
-  const derivedKey = await deriveKey(code, parsed.salt);
+  const derivedKey = await deriveKey(code, parsed.salt, true);
   return derivedKey.length === parsed.derivedKey.length && crypto.timingSafeEqual(derivedKey, parsed.derivedKey);
 }
 
 export async function verifyAccessCodeWithFallback(code: string, encodedHash?: string): Promise<boolean> {
-  return verifyAccessCode(code, encodedHash ?? await processDummyAccessCodeHash);
+  const validCode = isAccessCodeLengthValid(code);
+  const stored = parseEncodedHash(encodedHash ?? "");
+  const fallback = parseEncodedHash(await processDummyAccessCodeHash);
+  if (!fallback) throw new Error("访问码验证初始化失败");
+  const parsed = stored ?? fallback;
+  const derivedKey = await deriveKey(validCode ? code : processDummyAccessCode, parsed.salt, true);
+  return Boolean(stored && validCode && derivedKey.length === stored.derivedKey.length && crypto.timingSafeEqual(derivedKey, stored.derivedKey));
 }
 
 export function setAccessCodeVerificationObserverForTest(observer: (() => void) | undefined) {
@@ -44,10 +49,11 @@ function isAccessCodeLengthValid(code: unknown) {
   return length >= minimumCodePoints && length <= maximumCodePoints;
 }
 
-async function deriveKey(code: string, salt: Buffer) {
+async function deriveKey(code: string, salt: Buffer, observe = false) {
   return new Promise<Buffer>((resolve, reject) => {
     crypto.scrypt(code, salt, derivedKeyBytes, { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }, (error, derivedKey) => {
       if (error) return reject(error);
+      if (observe) accessCodeVerificationObserver?.();
       resolve(derivedKey);
     });
   });
