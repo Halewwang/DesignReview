@@ -188,6 +188,7 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Account ID": "账户 ID",
     "Access code": "访问口令",
     "Enter workspace": "进入工作台",
+    "Invalid account or access code": "账号或访问码错误",
     "Page render failed": "页面显示失败",
     "The current data contains fields that cannot be rendered directly, so the app prevented a blank screen.": "当前数据包含无法直接渲染的字段，系统已拦截黑屏。",
     "Back to dashboard": "返回工作台",
@@ -755,8 +756,11 @@ function AccessScreen({ theme, onThemeChange, onEnter }: { theme: Theme; onTheme
     try {
       const response = await fetch("/api/access", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountId: accountId.trim().toLowerCase(), accessCode }) });
       if (!response.ok) {
-        const result = await response.json().catch(() => ({}));
-        setError(result.error ?? t("Request failed"));
+        if (response.status === 401) {
+          setError(t("Invalid account or access code"));
+        } else {
+          setError(t("Request failed"));
+        }
         return;
       }
       const result = await response.json().catch(() => ({}));

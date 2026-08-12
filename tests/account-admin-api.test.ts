@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../server/index";
 import { createEmptyDb, listStoreKeys, mutateDb, readStoreValue } from "../server/db";
 import { hashAccessCode } from "../server/services/accessCodeHash";
@@ -60,6 +60,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   delete process.env.REVIEWS_DB_PATH;
   delete process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH;
   for (const directory of tempDirectories.splice(0)) fs.rmSync(directory, { recursive: true, force: true });
@@ -83,6 +84,36 @@ describe("trusted account administration API", () => {
     expect(listed.status).toBe(200);
     expect(listed.body.accounts.map((account: { id: string }) => account.id)).toEqual(["admin.one", "designer.hale"]);
     expect(JSON.stringify(listed.body)).not.toMatch(/accessCode|Hash|test-only-access-code/i);
+  });
+
+  it("keeps canary credentials, stored hashes, and bearer tokens out of account responses and audit logs", async () => {
+    const authorization = await administratorAuthorization();
+    const audit = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    const canaryAccessCode = "canary-access-code-2026";
+    const created = await request().post("/api/accounts").set(authorization).send({
+      id: "canary.account",
+      displayName: "Canary Account",
+      role: "设计师",
+      accessCode: canaryAccessCode,
+      legacyAliases: []
+    });
+    expect(created.status).toBe(201);
+    const storedHash = (await listTrustedAccounts()).find((account) => account.id === "canary.account")!.accessCodeHash;
+    const loginResponse = await login("canary.account", canaryAccessCode);
+    expect(loginResponse.status).toBe(200);
+    const bearerToken = loginResponse.body.session.token as string;
+    const listed = await request().get("/api/accounts").set(authorization);
+    const logout = await request().delete("/api/session").set("Authorization", `Bearer ${bearerToken}`);
+
+    const nonSessionBodies = JSON.stringify([created.body, listed.body, logout.body]);
+    const auditOutput = JSON.stringify(audit.mock.calls);
+    for (const canary of [canaryAccessCode, storedHash, bearerToken]) {
+      expect(nonSessionBodies).not.toContain(canary);
+      expect(auditOutput).not.toContain(canary);
+    }
+    expect(JSON.stringify(loginResponse.body)).not.toContain(canaryAccessCode);
+    expect(JSON.stringify(loginResponse.body)).not.toContain(storedHash);
+    audit.mockRestore();
   });
 
   it("denies account administration to non-administrators and preserves the reserved admin ID", async () => {

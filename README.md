@@ -49,11 +49,16 @@ npm run dev
 
 - Web: `http://localhost:5173`
 - API: `http://localhost:8787`
-- 默认访问口令：`emke.de`
+
+首次启动前，在 `.env` 中设置一个独立且足够强的 `REVIEW_ADMIN_ACCESS_CODE`。使用账户 ID `admin` 和该访问码进入后，只能建立第一位可信管理员。第一位可信管理员建立成功后，`admin` 初始化入口会永久停用；后续由可信管理员在「设置 → 账户管理」中建立设计师、部门负责人、运营和其他管理员账号。
+
+日常登录只填写服务器分配的账户 ID 与个人访问码。界面不会再让浏览器自行选择角色或填写身份名称；角色、名称、启用状态与项目归属都以服务器账号记录为准。切换账号会立即返回登录页，远端退出清理不会阻塞界面。
 
 ## Environment
 
 - `FIGMA_TOKEN`: 团队统一 Figma Token，只在服务端使用。
+- `REVIEW_ADMIN_ACCESS_CODE`: 仅用于系统尚未建立第一位可信管理员时的 `admin` 初始化入口。第一位可信管理员建立后永久失效，不得通过删除初始化标记恢复 Production 入口。
+- `REVIEW_ACCESS_CODE`: 只保留给可信账号启用前的旧资料兼容检查；可信账号初始化后，旧角色登录与旧会话立即失效，不能作为后门或回退登录方式。
 - `FINAL_REVIEW_LINK_SECRET`: 终审分享链接签名密钥。`.env.example` 的值只允许本地开发使用；Production 必须使用 `openssl rand -hex 32` 生成严格 64 位十六进制随机值。服务端只保存随机公开 ID，不保存或记录完整链接和签名。
 - `FINAL_REVIEW_SOURCE_RATE_LIMIT_ID` / `FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID`: Vercel 公开终审的两个共享限流入口 ID，预设分别为 `final-review-source` 和 `final-review-source-credential`。两个 ID 必须彼此不同，并由 Vercel Firewall 已发布的 `@vercel/firewall` Rate Limit 规则覆盖；任一 ID 缺失、两者相同、规则未发布或服务异常时，公开终审会安全暂停并返回 `503`。Hobby 套餐可用一条规则同时匹配两个 ID；非 Vercel 环境不调用该 SDK，仍使用进程内限流作为第二层保护。
 - `FINAL_REVIEW_RATE_LIMIT_MAX` / `FINAL_REVIEW_IP_RATE_LIMIT_MAX` / `FINAL_REVIEW_RATE_LIMIT_WINDOW_MS`: 公开终审接口的同来源+同链接限制、同来源总限制及时间窗口，默认分别为每分钟 `120`、`600` 次与 `60000ms`。
@@ -66,7 +71,7 @@ npm run dev
 - `AI_MODEL`: 默认视觉模型。未配置时预设为 `claude-sonnet-4-6`。
 - `BRAND_STANDARD_PATH`: EMKE VIS 标准源。未配置时优先读取管理员上传的 `data/brand-standard.md`，再读取项目根目录 `品牌设计规范.md`。
 - `DATABASE_URL` / `POSTGRES_URL` / `POSTGRES_PRISMA_URL`: Postgres 连接串，读取优先级依次为 `DATABASE_URL`、`POSTGRES_URL`、`POSTGRES_PRISMA_URL`。只配置一个入口，避免旧值遮蔽正确连接。配置后 API 使用 Postgres 持久化任务、结果、日志、会话、运行时 AI 配置和线上上传的 VIS 标准源；未配置时本地 fallback 到 `data/reviews.json`。
-- `REVIEWS_SESSIONS_PATH`: 仅用于本地 JSON 模式覆盖会话文件路径；未配置时使用审核数据同目录下的 `sessions.json`。Vercel Production 仍必须使用 Postgres。
+- `REVIEWS_SESSIONS_PATH`: 仅用于清理旧版集中式本地会话文件。新账号与会话各自保存为独立记录，日常登录、鉴权、退出和账号失效不会读取或改写整份旧会话文件。Vercel Production 仍必须使用 Postgres。
 
 未配置 AI Key 时，系统会返回开发占位审核结果，用于本地验证流程；接入真实审核必须配置视觉模型 API Key。已经配置 Provider 后，超时或请求失败会明确进入 `ai_review_failed`，不会用占位结果冒充真实 AI 结果。未配置 Figma Token 时，Figma 读取会明确报错。
 
@@ -78,7 +83,7 @@ npm run dev
 
 1. 在 Supabase 创建项目，复制 **Transaction Pooler** 连接串。Shared Pooler 应使用 pooler 主机和 `6543` 端口；不要把默认依赖 IPv6 的 Direct 连接用于 Vercel Function。
 2. 在 Vercel 的 **Production** 环境只配置一个数据库入口，推荐使用 `DATABASE_URL`。环境变量新增或修改后必须重新部署，旧部署不会自动获得新值。
-3. 在 Vercel 环境变量中配置 `REVIEW_ACCESS_CODE`、`FINAL_REVIEW_LINK_SECRET`、`FINAL_REVIEW_SOURCE_RATE_LIMIT_ID`、`FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID`、`FIGMA_TOKEN`、`AI_PROVIDER_API_KEY`、`AI_PROVIDER_BASE_URL`、`AI_MODEL`、`MAX_UPLOAD_IMAGES_PER_TASK`、`MAX_FRAMES_PER_TASK`。`FINAL_REVIEW_LINK_SECRET` 不能使用 `.env.example` 的本地开发值，且必须是严格 64 位十六进制随机值；缺失、格式错误、明显重复占位或使用示例值时，Production 会拒绝生成和验证终审链接。Vercel Queues 使用平台 OIDC，不新增业务密钥；部署后要在 Queues 中确认 `emke-ai-review` Topic 与 Consumer Group 已注册。
+3. 在 Vercel 环境变量中配置仅供首次建号使用的 `REVIEW_ADMIN_ACCESS_CODE`，以及 `FINAL_REVIEW_LINK_SECRET`、`FINAL_REVIEW_SOURCE_RATE_LIMIT_ID`、`FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID`、`FIGMA_TOKEN`、`AI_PROVIDER_API_KEY`、`AI_PROVIDER_BASE_URL`、`AI_MODEL`、`MAX_UPLOAD_IMAGES_PER_TASK`、`MAX_FRAMES_PER_TASK`。`FINAL_REVIEW_LINK_SECRET` 不能使用 `.env.example` 的本地开发值，且必须是严格 64 位十六进制随机值；缺失、格式错误、明显重复占位或使用示例值时，Production 会拒绝生成和验证终审链接。Vercel Queues 使用平台 OIDC，不新增业务密钥；部署后要在 Queues 中确认 `emke-ai-review` Topic 与 Consumer Group 已注册。Production 账号建立和旧项目归属迁移必须先预览结果，再由获授权的管理员执行；部署本身不会自动建立账号或修改项目归属。
 4. 在 Vercel Firewall 建立已发布的 `@vercel/firewall` Rate Limit 保护。Pro 套餐可分别建立两条规则：`final-review-source` 按来源每 `60` 秒 `600` 次，`final-review-source-credential` 按来源与链接组合每 `60` 秒 `120` 次；Hobby 套餐只允许一条 Rate Limit 规则时，让同一条规则以 OR 条件同时匹配两个 ID，并统一使用更保守的每来源 `60` 秒 `120` 次。Rate Limit ID 必须与上述两个环境变量完全一致。完成 **Review Changes** 后必须点选 **Publish**，仅设置环境变量或安装 SDK 不会启用规则。Preview 环境也要配置两个 ID；发布前必须实测正常放行、超限和规则缺失时的安全暂停。
 5. 推送到 GitHub 后通过项目现有 GitHub Actions 部署；如果改用 Vercel Git 集成，应关闭其中一条 Production 自动部署路径，避免同一提交重复部署。
 6. 部署后访问 `/api/health`，确认 HTTP 状态为 `200`、`storageMode` 为 `postgres`、`durableStorage` 为 `true`，再实际登录一次确认会话写入正常。内部用户首次读取工作台时会补发部署前尚未发布的排队任务；补发只处理当前版本的最新任务，使用原 Job ID 去重，已发布任务不会重复发送。新增一个测试任务后，不打开详情页，确认 Queue 的消息已被消费且任务进入部门负责人审核；同时检查重复投递不会生成重复结果。发布前必须在 Preview 环境实测 Firewall 正常放行、超限 `429`、规则缺失时安全暂停，以及 Postgres 多实例并发。Task 10 只执行本地验收，不代为部署、Publish 或配置 Vercel Dashboard。
@@ -93,7 +98,7 @@ npm run dev
 
 ## MVP Scope
 
-- 访问口令 + 设计师/部门负责人/运营/管理员身份选择 + 姓名输入
+- 独立可信账号登录：账户 ID 与个人访问码由服务器验证，角色和名称不由浏览器声明
 - 工作台、新建任务、Frame 选择、AI 审核详情
 - 上传图片创建审核项目，单个项目最多 9 张图，返修上传复用同一限制
 - Figma URL 解析、文件结构读取、顶层 Frame 缩略图、选中 Frame 导出
@@ -101,7 +106,7 @@ npm run dev
 - 审核通过规则：总分 `>=85` 且无一票否决。五维权重为品牌一致性 25、排版规范 25、电商表达 25、交付规范 15、设计系统纪律 10；所有维度均以 EMKE VIS 标准源为最高依据。
 - 重新提交后重新读取 Figma，并在 AI 阶段带入上一轮问题清单用于比对
 - VIS 标准源上传、章节解析、展示，并作为模型审核的唯一规则源
-- 管理员可切换 OpenAI 兼容模型接口、Base URL、模型名和运行时 Key；设计师负责提交、返修、撤回和删除本人任务
+- 管理员可管理可信账号、预览并确认旧项目归属映射，也可切换 OpenAI 兼容模型接口、Base URL、模型名和运行时 Key；设计师负责提交、返修、撤回和删除本人任务
 - 本地 JSON 基础记录，路径为 `data/reviews.json`
 
 ## Final-review shares

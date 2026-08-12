@@ -45,6 +45,31 @@ afterEach(async () => {
 });
 
 describe("login screen preferences integration", () => {
+  it("shows the generic login failure in the selected interface language", async () => {
+    localStorage.setItem("emke-language", "en");
+    document.body.innerHTML = '<div id="root"></div>';
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async () => new Response(
+      JSON.stringify({ error: "账号或访问码错误" }),
+      { status: 401, headers: { "Content-Type": "application/json" } }
+    )));
+
+    await act(async () => { await import("../src/main"); });
+    const card = document.querySelector<HTMLFormElement>(".access-card")!;
+    const accountInput = card.querySelector<HTMLInputElement>('input[name="accountId"]')!;
+    const codeInput = card.querySelector<HTMLInputElement>('input[name="accessCode"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(accountInput, "disabled.browser");
+      accountInput.dispatchEvent(new Event("input", { bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(codeInput, "browser-access-code");
+      codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+      card.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+
+    expect(card.textContent).toContain("Invalid account or access code");
+    expect(card.textContent).not.toContain("账号或访问码错误");
+  });
+
   it("shows only account ID and access code and keeps the server-returned identity", async () => {
     localStorage.setItem("emke-language", "zh");
     document.body.innerHTML = '<div id="root"></div>';
