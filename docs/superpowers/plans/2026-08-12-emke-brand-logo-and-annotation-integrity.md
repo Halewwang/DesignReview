@@ -223,16 +223,19 @@ git commit -m "fix: require reliable AI annotation coordinates"
 **Files:**
 - Modify: `server/services/aiReview.ts`
 - Modify: `server/index.ts`
+- Modify: `server/services/finalReviewShare.ts`
 - Modify: `src/review/issuePresentation.ts`
 - Modify: `src/main.tsx`
 - Test: `tests/ai-review-background-api.test.ts`
 - Test: `tests/workflow-and-filters.test.ts`
 - Test: `tests/review-detail-presentation.test.tsx`
 - Test: `tests/review-canvas.test.tsx`
+- Test: `tests/final-review-api.test.ts`
+- Test: `tests/final-review-page.test.tsx`
 
 **Interfaces:**
 - Produces: `resolveAiIssueFrame(rawIssue: Record<string, unknown>, frames: ReviewFrame[]): ReviewFrame | undefined`.
-- Produces: `visibleAnnotatedIssuesForFrame(issues, frame)` which returns only annotations bound by `frameId` or exact `frameName` to the active Frame.
+- Produces: `visibleAnnotatedIssuesForFrame(issues, frame)` which returns only annotations bound by `frameId` or exact `frameName` to the active Frame; AI annotations additionally require explicit `confidence >= 0.8`.
 - Preserves: manual annotations and textual AI issue content.
 
 - [ ] **Step 1: Write failing integration tests for Frame binding**
@@ -265,7 +268,7 @@ expect(visibleAnnotatedIssuesForFrame([detailIssue], heroFrame)).toEqual([]);
 expect(visibleAnnotatedIssuesForFrame([detailIssue], detailFrame)).toEqual([detailIssue]);
 ```
 
-Add an API/detail fixture for an historical `origin:"ai"` issue with annotation but no `frameId`; expect its returned issue to retain description/suggestion while omitting `annotationSuggestion`.
+Add internal-detail and public-final-review API fixtures for historical `origin:"ai"` issues. An AI annotation must be omitted whenever it lacks `frameId` or explicit `confidence >= 0.8`; description and suggestion remain. Manual department and final-review annotations remain unchanged.
 
 - [ ] **Step 3: Run the focused tests and verify RED**
 
@@ -292,7 +295,7 @@ export function resolveAiIssueFrame(rawIssue: Record<string, unknown>, frames: R
 }
 ```
 
-After `toReviewIssue`, set `frameId/frameName` only from the resolved Frame. If no Frame resolves, remove `annotationSuggestion` while keeping the issue. During response normalization, also remove an annotation when `origin === "ai" && !frameId` so existing Production records are safe immediately.
+After `toReviewIssue`, set `frameId/frameName` only from the resolved Frame. If no Frame resolves, remove `annotationSuggestion` while keeping the issue. During both internal-detail and public-final-review response normalization, remove an AI annotation when it lacks a concrete `frameId` or explicit `confidence >= 0.8`, so existing Production records are safe immediately without changing manual annotations.
 
 - [ ] **Step 5: Replace the permissive UI filter**
 
@@ -313,7 +316,7 @@ For a rendered image box of 733 × 1802 with annotation `x=33,y=66,w=26,h=8`, as
 Run:
 
 ```bash
-npx vitest run tests/ai-review-background-api.test.ts tests/workflow-and-filters.test.ts tests/review-detail-presentation.test.tsx tests/review-canvas.test.tsx tests/api-storage.test.ts tests/final-review-page.test.tsx
+npx vitest run tests/ai-review-background-api.test.ts tests/workflow-and-filters.test.ts tests/review-detail-presentation.test.tsx tests/review-canvas.test.tsx tests/api-storage.test.ts tests/final-review-api.test.ts tests/final-review-page.test.tsx
 ```
 
 Expected: all selected tests pass; manual final-review drawing and department annotations remain operational.
@@ -321,7 +324,7 @@ Expected: all selected tests pass; manual final-review drawing and department an
 - [ ] **Step 8: Commit Task 3**
 
 ```bash
-git add server/services/aiReview.ts server/index.ts src/review/issuePresentation.ts src/main.tsx tests/ai-review-background-api.test.ts tests/workflow-and-filters.test.ts tests/review-detail-presentation.test.tsx tests/review-canvas.test.tsx
+git add server/services/aiReview.ts server/index.ts server/services/finalReviewShare.ts src/review/issuePresentation.ts src/main.tsx tests/ai-review-background-api.test.ts tests/workflow-and-filters.test.ts tests/review-detail-presentation.test.tsx tests/review-canvas.test.tsx tests/final-review-api.test.ts tests/final-review-page.test.tsx
 git commit -m "fix: bind review annotations to verified frames"
 ```
 
