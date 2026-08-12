@@ -9,6 +9,29 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 type RootHandle = { unmount: () => void };
 const stylesSource = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
 
+function parseCssColor(value: string): [number, number, number] | null {
+  const hex = value.match(/^#([\da-f]{6})$/i)?.[1];
+  if (hex) {
+    return [0, 2, 4].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16)) as [number, number, number];
+  }
+
+  const rgb = value.match(/^rgba?\(\s*(\d+)\s*[, ]\s*(\d+)\s*[, ]\s*(\d+)/i);
+  return rgb ? [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])] : null;
+}
+
+function contrastRatio(first: [number, number, number], second: [number, number, number]): number {
+  const luminance = ([red, green, blue]: [number, number, number]) => {
+    const linear = (channel: number) => {
+      const normalized = channel / 255;
+      return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue);
+  };
+  const lighter = Math.max(luminance(first), luminance(second));
+  const darker = Math.min(luminance(first), luminance(second));
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
 afterEach(async () => {
   const runtime = globalThis as typeof globalThis & { __emkeReviewRoot?: RootHandle };
   if (runtime.__emkeReviewRoot) await act(async () => runtime.__emkeReviewRoot!.unmount());
@@ -64,6 +87,55 @@ describe("login screen preferences integration", () => {
     expect({ width: wordmarkStyle.getPropertyValue("width"), height: wordmarkStyle.height, objectFit: wordmarkStyle.objectFit }).toEqual({
       width: "168px", height: "auto", objectFit: "contain"
     });
+  });
+
+  it("gives the unchanged black wordmark at least 4.5:1 contrast in the final dark-theme cascade", async () => {
+    localStorage.setItem("emke-theme:v1", "dark");
+    const style = document.createElement("style");
+    style.textContent = stylesSource;
+    document.head.append(style);
+    document.body.innerHTML = '<div id="root"></div>';
+
+    await act(async () => { await import("../src/main"); });
+
+    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+    const support = document.querySelector<HTMLElement>(".access-brand-logo-support");
+    expect(support).not.toBeNull();
+    if (!support) return;
+
+    const supportStyle = getComputedStyle(support);
+    const supportColor = parseCssColor(supportStyle.backgroundColor);
+    expect(supportColor).toEqual([235, 235, 235]);
+    expect(contrastRatio([15, 15, 15], supportColor!)).toBeGreaterThanOrEqual(4.5);
+    expect({
+      maxWidth: supportStyle.maxWidth,
+      padding: supportStyle.padding,
+      borderRadius: supportStyle.borderRadius
+    }).toEqual({ maxWidth: "100%", padding: "10px 14px", borderRadius: "14px" });
+
+    const wordmark = support.querySelector<HTMLImageElement>(".access-brand-logo")!;
+    expect(wordmark.src).toContain("/brand/emke-wordmark.png");
+    expect(["", "none"]).toContain(getComputedStyle(wordmark).filter);
+  });
+
+  it("keeps the wordmark support transparent in the final light-theme cascade", async () => {
+    localStorage.setItem("emke-theme:v1", "light");
+    const style = document.createElement("style");
+    style.textContent = stylesSource;
+    document.head.append(style);
+    document.body.innerHTML = '<div id="root"></div>';
+
+    await act(async () => { await import("../src/main"); });
+
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    const support = document.querySelector<HTMLElement>(".access-brand-logo-support");
+    expect(support).not.toBeNull();
+    if (!support) return;
+
+    expect(["", "transparent", "rgba(0, 0, 0, 0)"]).toContain(getComputedStyle(support).backgroundColor);
+    const wordmark = support.querySelector<HTMLImageElement>(".access-brand-logo")!;
+    expect(wordmark.src).toContain("/brand/emke-wordmark.png");
+    expect(["", "none"]).toContain(getComputedStyle(wordmark).filter);
   });
 
   it("keeps preferences outside the card and exposes only language and appearance", async () => {

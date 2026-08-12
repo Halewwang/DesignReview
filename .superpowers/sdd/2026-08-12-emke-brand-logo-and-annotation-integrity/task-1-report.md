@@ -98,3 +98,57 @@ git diff --check
 Both approved asset SHA-256 values still match their sources after the review fix.
 
 React Doctor completed at `62/100` with 26 repository-wide diagnostics. It reported no brand-fix-specific finding; unrelated existing diagnostics were left untouched.
+
+## Review fix: dark-mode wordmark contrast
+
+The final mobile dark-mode review showed that the unchanged transparent wordmark placed its `#0f0f0f` lettering directly over the dark card, making the black strokes nearly disappear. The existing render tests covered source, size, aspect ratio, and cropping, but did not cover the final effective background or contrast.
+
+### TDD evidence
+
+Two real-component render tests were added before production code. They mount the login screen with the actual stylesheet and stored theme, then inspect the final cascade. The dark-mode test requires an `#ebebeb` support background, computes WCAG contrast against the source's `#0f0f0f` stroke color, and requires at least `4.5:1`. The light-mode test requires a transparent support background. Both tests preserve the original `/brand/emke-wordmark.png` source and reject an image filter.
+
+Focused RED:
+
+```text
+tests/access-screen.test.tsx: 2 failed, 4 passed
+AssertionError: expected null not to be null
+```
+
+Both failures were expected because `.access-brand-logo-support` did not yet exist. The minimal fix wraps the unchanged wordmark in a support element with `10px 14px` padding and a `14px` radius. Its background stays transparent in light mode and becomes `#ebebeb` only in dark mode. No asset, image color, inversion, filter, crop, or wordmark width changed.
+
+Focused GREEN:
+
+```text
+tests/access-screen.test.tsx: 6 passed
+```
+
+### Real browser verification
+
+An isolated Chrome for Testing run checked the final cascade at `1440 × 900` and `390 × 844` in both themes. The standard browser session was already occupied, so the isolated browser was used to avoid changing the user's active browser state.
+
+| Theme | Viewport | Support geometry/background | Wordmark geometry | Contrast / overflow |
+| --- | --- | --- | --- | --- |
+| Dark | `1440 × 900` | `224 × 99.953px`, `rgb(235, 235, 235)`, padding `10px 14px`, radius `14px` | `196 × 79.953px`; rendered ratio `2.451436`; source ratio `2.450980` | `16.079:1`; horizontal overflow `0px` |
+| Dark | `390 × 844` | `196 × 88.531px`, `rgb(235, 235, 235)`, padding `10px 14px`, radius `14px` | `168 × 68.531px`; rendered ratio `2.451436`; source ratio `2.450980` | `16.079:1`; horizontal overflow `0px` |
+| Light | `1440 × 900` | `224 × 99.953px`, transparent | `196 × 79.953px`; complete source | support and image inside card; horizontal overflow `0px` |
+| Light | `390 × 844` | `196 × 88.531px`, transparent | `168 × 68.531px`; complete source | support and image inside card; horizontal overflow `0px` |
+
+All four scenarios resolved `/brand/emke-wordmark.png`, `object-fit: contain`, and `filter: none`. The image stayed inside the support and the support stayed inside the card. Screenshot inspection confirmed that the dark support only surrounds the wordmark, the black strokes remain clearly visible, the card hierarchy is unchanged, and light mode shows no abrupt background block. Each scenario had the correct title and theme, meaningful content, zero application console errors, and zero framework error overlays.
+
+### Final review-fix verification
+
+```bash
+npx vitest run tests/brand-logo-presentation.test.tsx tests/app-shell.test.tsx tests/access-screen.test.tsx tests/final-review-page.test.tsx tests/ui-refresh.test.ts tests/light-theme-readability.test.ts
+# 6 files passed, 86 tests passed
+
+npx tsc --noEmit
+# passed
+
+npm run build
+# passed
+
+git diff --check
+# passed
+```
+
+Both approved source/destination SHA-256 pairs still match exactly. React Doctor remained `62/100` with the same 26 repository-wide diagnostics and no finding introduced by this fix.

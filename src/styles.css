@@ -2195,6 +2195,22 @@ nav button,
   white-space: nowrap;
   border: 0;
 }
+
+.access-brand-logo-support {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  padding: 10px 14px;
+  place-self: center;
+  box-sizing: border-box;
+  border-radius: 14px;
+  background: transparent;
+}
+
+[data-theme="dark"] .access-brand-logo-support {
+  background: #ebebeb;
+}
+
 .access-brand-logo {
   display: block;
   width: 196px;

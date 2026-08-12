@@ -757,7 +757,9 @@ function AccessScreen({ theme, onThemeChange, onEnter }: { theme: Theme; onTheme
       />
       <form className="access-card" onSubmit={submit}>
         <h1 className="access-brand-heading">EMKE DESIGN REVIEW</h1>
-        <BrandLogo variant="wordmark" className="access-brand-logo" />
+        <div className="access-brand-logo-support">
+          <BrandLogo variant="wordmark" className="access-brand-logo" />
+        </div>
         <p>{t("Internal design review command center. Use the access code to create tasks, select Frames, and view AI pre-review results.")}</p>
         <label>
           {t(role === "管理员" ? "Administrator access code" : "Access code")}
