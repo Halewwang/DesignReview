@@ -30,6 +30,7 @@ const managedEnvironmentNames = [
   "AI_REVIEW_QUEUE_MODE",
   "AI_PROVIDER_API_KEY",
   "OPENAI_API_KEY",
+  "AI_MODEL",
   "AI_PROVIDER_BASE_URL",
   "AI_REVIEW_PROVIDER_TIMEOUT_MS",
   "AI_REVIEW_EXECUTION_TIMEOUT_MS"
@@ -84,6 +85,7 @@ beforeEach(async () => {
   delete process.env.AI_REVIEW_QUEUE_MODE;
   delete process.env.AI_PROVIDER_API_KEY;
   delete process.env.OPENAI_API_KEY;
+  delete process.env.AI_MODEL;
   delete process.env.AI_PROVIDER_BASE_URL;
   delete process.env.AI_REVIEW_PROVIDER_TIMEOUT_MS;
   delete process.env.AI_REVIEW_EXECUTION_TIMEOUT_MS;
@@ -209,6 +211,27 @@ describe("automatic AI review worker", () => {
     });
     expect(db.results.filter((result) => result.taskId === job.taskId)).toHaveLength(0);
     expect(db.logs.filter((log) => log.taskId === job.taskId && log.action.includes("AI 初审失败"))).toHaveLength(1);
+  });
+
+  it("keeps visual review reasoning and output bounded for the production runtime", async () => {
+    process.env.AI_PROVIDER_API_KEY = "test-key";
+    process.env.AI_PROVIDER_BASE_URL = "http://provider.test/v1";
+    process.env.AI_MODEL = "gpt-5.5";
+    const fetchMock = vi.fn().mockResolvedValue(providerCompletion(validProviderReview()));
+    vi.stubGlobal("fetch", fetchMock);
+    const created = await createUpload("Bounded provider request");
+    const job = (await readDb()).jobs.find((item) => item.taskId === created.body.task.id)!;
+
+    await processAiReviewQueueMessage({ jobId: job.id, taskId: job.taskId, submissionRound: job.submissionRound });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const requestBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(requestBody).toMatchObject({
+      model: "gpt-5.5",
+      reasoning_effort: "low",
+      max_completion_tokens: 6_000,
+      response_format: { type: "json_object" }
+    });
   });
 
   it("claims a duplicated durable message only once", async () => {

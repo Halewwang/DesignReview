@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getAiDecisionStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "../server/services/workflow";
-import { aiImageDetail, aiProviderTimeoutMs, aiReviewBaseUrl, aiReviewExecutionTimeoutMs, normalizeAiReview, reviewRubric, runAiReview, runWithAiProviderTimeout, runWithDeadline, toReviewIssue } from "../server/services/aiReview";
+import { aiImageDetail, aiProviderTimeoutMs, aiReviewBaseUrl, aiReviewCompletionTuning, aiReviewExecutionTimeoutMs, normalizeAiReview, reviewRubric, runAiReview, runWithAiProviderTimeout, runWithDeadline, toReviewIssue } from "../server/services/aiReview";
 import { defaultTaskFilters, filterIssues, filterTasks } from "../src/shared/filters";
 import { canManageReviewTask, dashboardCommandCenter, locateReviewIssue, mobileBackTarget, normalizeStoredReviewNavigation, resolveIssueFrameId, reviewTimeline, selectReviewRoundData, sortIssuesByPriority } from "../src/shared/reviewFlow";
 import { clearUploadDraftState, validateFigmaReviewUrl } from "../src/shared/newTaskForm";
@@ -158,6 +158,13 @@ describe("AI schema validation", () => {
       restoreEnv("AI_REVIEW_PROVIDER_TIMEOUT_MS", previousProvider);
       restoreEnv("AI_REVIEW_EXECUTION_TIMEOUT_MS", previousExecution);
     }
+  });
+
+  it("bounds reasoning only for GPT-5 review models", () => {
+    expect(aiReviewCompletionTuning("gpt-5.5")).toEqual({ reasoning_effort: "low", max_completion_tokens: 6_000 });
+    expect(aiReviewCompletionTuning("GPT-5.4-mini")).toEqual({ reasoning_effort: "low", max_completion_tokens: 6_000 });
+    expect(aiReviewCompletionTuning("claude-sonnet-4-6")).toEqual({});
+    expect(aiReviewCompletionTuning("gpt-4o-mini")).toEqual({});
   });
 
   it("settles a provider timeout even when the client ignores abort", async () => {

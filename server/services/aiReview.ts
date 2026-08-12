@@ -368,7 +368,8 @@ async function callVisionModel(
       },
       { role: "user", content }
     ],
-    temperature: 0.2
+    temperature: 0.2,
+    ...aiReviewCompletionTuning(aiConfig.model)
   }, { signal }), aiProviderTimeoutMs());
   return JSON.parse(completion.choices[0]?.message?.content ?? "{}");
 }
@@ -384,6 +385,12 @@ export function aiReviewBaseUrl(baseURL: string | undefined) {
   } catch {
     return baseURL;
   }
+}
+
+export function aiReviewCompletionTuning(model: string) {
+  return /^gpt-5(?:[.-]|$)/i.test(model)
+    ? { reasoning_effort: "low" as const, max_completion_tokens: 6_000 }
+    : {};
 }
 
 export async function runWithAiProviderTimeout<T>(operation: (signal: AbortSignal) => Promise<T>, timeoutMs: number) {
