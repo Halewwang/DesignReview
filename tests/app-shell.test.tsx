@@ -156,6 +156,28 @@ describe("AppShell account settings integration", () => {
     });
   });
 
+  it("keeps the mobile brand control at 44 pixels while centering the 32 pixel emblem", async () => {
+    (window as unknown as Window & { happyDOM: { setInnerWidth: (width: number) => void } }).happyDOM.setInnerWidth(390);
+    const style = document.createElement("style");
+    style.textContent = stylesSource;
+    document.head.append(style);
+    const shell = await renderHarness();
+    const mobileBrand = shell.querySelector<HTMLButtonElement>(".mobile-brand")!;
+    const mark = mobileBrand.querySelector<HTMLElement>(".brand-mark")!;
+    const mobileBrandStyle = getComputedStyle(mobileBrand);
+    const markStyle = getComputedStyle(mark);
+
+    expect(mobileBrand.getAttribute("aria-label")).toBe("EMKE Review");
+    expect({
+      width: mobileBrandStyle.width,
+      height: mobileBrandStyle.height,
+      minWidth: mobileBrandStyle.minWidth,
+      minHeight: mobileBrandStyle.minHeight,
+      justifyContent: mobileBrandStyle.justifyContent
+    }).toEqual({ width: "44px", height: "44px", minWidth: "44px", minHeight: "44px", justifyContent: "center" });
+    expect({ width: markStyle.width, height: markStyle.height }).toEqual({ width: "32px", height: "32px" });
+  });
+
   it("shares one panel across responsive triggers and keeps preference and session behavior distinct", async () => {
     const host = await renderHarness();
     const desktopTrigger = host.querySelector<HTMLButtonElement>(".sidebar-account-trigger")!;

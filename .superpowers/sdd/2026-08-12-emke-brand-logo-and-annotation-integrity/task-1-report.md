@@ -152,3 +152,56 @@ git diff --check
 ```
 
 Both approved source/destination SHA-256 pairs still match exactly. React Doctor remained `62/100` with the same 26 repository-wide diagnostics and no finding introduced by this fix.
+
+## Review fix: mobile brand touch target
+
+Final mobile browser QA found that the logo slot was correctly `32 × 32px`, but its button measured only `32 × 40px`. The final mobile cascade had `min-width: 0`, `min-height: 40px`, no resolved width or height, and no horizontal centering rule.
+
+### TDD evidence
+
+A real `AppShell` render test using the complete stylesheet was added before the CSS change. It requires the mobile button to resolve to `44 × 44px` with matching minimum dimensions and centered content, while keeping the logo slot `32 × 32px` and retaining `aria-label="EMKE Review"`.
+
+Focused RED:
+
+```text
+tests/app-shell.test.tsx: 1 failed, 5 passed
+Expected width/height/minimums 44px and centered content.
+Received width "", height "", min-width 0, min-height 40px, justify-content "".
+```
+
+The minimal production change is confined to the existing `@media (max-width: 760px)` `.mobile-brand` rule: the control uses a fixed `44px` flex basis and width/height, `44px` minimums, and centered content. The inner emblem rule remains unchanged at `32 × 32px`.
+
+Focused GREEN:
+
+```text
+tests/app-shell.test.tsx: 6 passed
+```
+
+### Real browser verification
+
+Chrome for Testing checked the authenticated shell in dark and light themes.
+
+| Theme / viewport | Brand control | Logo slot / rendered image | Header and page overflow |
+| --- | --- | --- | --- |
+| Dark `390 × 844` | `44 × 44px` at `x=12`, `y=9.5`; centered; `aria-label="EMKE Review"` | slot `32 × 32px`; image `40 × 40px`; `overflow: hidden`; radius `999px`; image radius `50%`; clip `circle(50%)` | header `390 × 64px`; header overflow `0px`; document overflow `0px`; navigation, control, and account all inside |
+| Light `390 × 844` | `44 × 44px` at `x=12`, `y=9.5`; centered; `aria-label="EMKE Review"` | slot `32 × 32px`; image `40 × 40px`; `overflow: hidden`; radius `999px`; image radius `50%`; clip `circle(50%)` | header `390 × 64px`; header overflow `0px`; document overflow `0px`; navigation, control, and account all inside |
+| Dark `1440 × 900` | desktop control unchanged at `178 × 73px` | desktop slot unchanged at `48 × 48px`; image `60 × 60px`; circular crop unchanged | document overflow `0px` |
+| Light `1440 × 900` | desktop control unchanged at `178 × 73px` | desktop slot unchanged at `48 × 48px`; image `60 × 60px`; circular crop unchanged | document overflow `0px` |
+
+All four scenarios loaded `/brand/emke-emblem.jpg`, had the correct theme and page title, zero application console errors, and zero framework error overlays. Screenshot inspection confirmed that the 32px visual remains centered in the larger invisible touch target, the header hierarchy is unchanged, and desktop presentation is unaffected.
+
+### Final touch-target verification
+
+```bash
+npx vitest run tests/brand-logo-presentation.test.tsx tests/app-shell.test.tsx tests/access-screen.test.tsx tests/final-review-page.test.tsx tests/ui-refresh.test.ts tests/light-theme-readability.test.ts
+# 6 files passed, 87 tests passed
+
+npx tsc --noEmit
+# passed
+
+npm run build
+# passed
+
+git diff --check
+# passed
+```

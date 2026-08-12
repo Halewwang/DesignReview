@@ -5432,9 +5432,13 @@ nav button,
   }
 
   .mobile-brand {
-    min-width: 0;
+    flex: 0 0 44px;
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
     gap: var(--space-2);
-    min-height: 40px;
+    min-height: 44px;
+    justify-content: center;
     padding: 0;
     color: var(--foreground);
     background: transparent;
