@@ -5986,6 +5986,38 @@ textarea {
 .account-settings-actions button:hover { background: var(--interactive-hover); }
 .account-settings-actions .account-settings-logout { color: var(--danger); }
 
+.account-management-panel { grid-column: 1 / -1; display: grid; gap: var(--space-4); }
+.account-management-head { align-items: flex-start; }
+.account-management-head h3, .account-management-head p { margin: 0; }
+.account-admin-list { display: grid; gap: var(--space-2); }
+.account-admin-row { display: grid; grid-template-columns: minmax(180px, 1.4fr) minmax(100px, .7fr) auto minmax(240px, auto); align-items: center; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--separator); border-radius: calc(var(--radius) + .25rem); background: var(--surface-secondary); }
+.account-admin-row > div:first-child { min-width: 0; display: grid; gap: 2px; }
+.account-admin-row strong, .account-admin-row small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-admin-row small { color: var(--muted); }
+.account-state { padding: 4px 8px; border-radius: 999px; font-size: var(--type-label); }
+.account-state.active { color: var(--success); background: color-mix(in oklch, var(--success) 15%, transparent); }
+.account-state.inactive { color: var(--muted); background: var(--surface-tertiary); }
+.account-admin-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-1); }
+.account-admin-actions button { min-height: 36px; }
+.ownership-migration-disclosure { border-top: 1px solid var(--separator); padding-top: var(--space-3); }
+.ownership-migration-disclosure summary { cursor: pointer; font-weight: 700; }
+.ownership-migration-body { display: grid; gap: var(--space-3); padding-top: var(--space-3); }
+.ownership-migration-counts { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.ownership-migration-counts span { padding: 6px 9px; border-radius: 999px; background: var(--surface-tertiary); }
+.ownership-migration-body ul { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.ownership-migration-body li { display: grid; grid-template-columns: minmax(120px, .7fr) minmax(160px, 1fr) auto; gap: var(--space-2); padding: var(--space-2); border: 1px solid var(--separator); border-radius: var(--field-radius); }
+.ownership-migration-body li em { color: var(--muted); }
+.account-admin-dialog-backdrop { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: var(--space-4); background: rgba(0, 0, 0, .42); }
+.account-admin-dialog { width: min(560px, 100%); max-height: calc(100vh - 32px); overflow: auto; display: grid; gap: var(--space-3); padding: var(--space-6); border: 1px solid var(--separator); border-radius: calc(var(--radius) + .5rem); background: var(--surface); box-shadow: 0 18px 50px var(--shadow-color); }
+.account-admin-dialog textarea { min-height: 100px; }
+
+@media (max-width: 760px) {
+  .account-admin-row { grid-template-columns: 1fr auto; }
+  .account-admin-actions { grid-column: 1 / -1; justify-content: stretch; }
+  .account-admin-actions button { flex: 1 1 120px; }
+  .ownership-migration-body li { grid-template-columns: 1fr; }
+}
+
 .access-preferences-trigger {
   position: fixed;
   left: calc(var(--space-4) + env(safe-area-inset-left, 0px));

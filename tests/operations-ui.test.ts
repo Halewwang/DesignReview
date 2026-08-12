@@ -37,6 +37,11 @@ describe("operations review UI behavior", () => {
     expect(settingsComponentSource).toMatch(/if \(!permissions\.canMutateSettings\) {[\s\S]*?Only admins can edit system settings[\s\S]*?return \([\s\S]*?ai-config-form/);
   });
 
+  it("renders trusted account administration only inside the administrator settings branch", () => {
+    expect(settingsComponentSource).toContain("<AccountManagementPanel");
+    expect(settingsComponentSource.indexOf("<AccountManagementPanel")).toBeGreaterThan(settingsComponentSource.indexOf("if (!permissions.canMutateSettings)"));
+  });
+
   it("keeps AI progress polling read-only because the server owns job execution", () => {
     expect(mainSource).not.toContain("/run-ai-review");
     expect(mainSource).toContain("window.setInterval(() => reload(), 10000)");

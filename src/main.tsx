@@ -16,6 +16,8 @@ import UploadCloud from "lucide-react/dist/esm/icons/upload-cloud.mjs";
 import { AccessPreferences } from "./AccessPreferences";
 import { AppShell } from "./AppShell";
 import { BrandLogo } from "./BrandLogo";
+import { AccountManagementPanel } from "./settings/AccountManagementPanel";
+import { createAccountAdminApi } from "./settings/accountAdminApi";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { VisOutlineNavigation } from "./VisOutlineNavigation";
 import "./styles.css";
@@ -206,6 +208,34 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Dark theme": "深色主题",
     "Switch account": "切换账户",
     "Log out": "退出登录",
+    "Account management": "账户管理",
+    "Roles and access are owned by the server.": "角色与访问权限由服务端统一管理。",
+    "Create account": "新增账户",
+    "Edit account": "编辑账户",
+    "Display name": "显示名称",
+    "Role": "角色",
+    "Legacy aliases": "历史别名",
+    "Active": "启用",
+    "Inactive": "停用",
+    "Edit": "编辑",
+    "Deactivate": "停用",
+    "Reactivate": "重新启用",
+    "Reset access code": "重置访问口令",
+    "New access code": "新访问口令",
+    "Confirm deactivating this account?": "确认停用这个账户？",
+    "Confirm resetting this access code?": "确认重置这个账户的访问口令？",
+    "Project ownership migration": "历史项目归属迁移",
+    "Scanned": "已扫描",
+    "Mapped": "可映射",
+    "Already mapped": "已映射",
+    "Unresolved": "未解决",
+    "No unresolved project owners": "没有未解决的项目归属",
+    "Apply ownership mappings": "应用归属映射",
+    "Confirm applying ownership mappings?": "确认应用本次项目归属映射？",
+    "Loading ownership report...": "正在读取归属报告...",
+    "Unable to load accounts": "账户读取失败",
+    "Account change failed": "账户修改失败",
+    "Ownership migration failed": "项目归属迁移失败",
     "Track review queues, AI pre-review results, revision risks, and VIS sources.": "跟踪审核队列、AI 初审结果、修改风险和 VIS 标准源。",
     "New review task": "新建审核任务",
     "All tasks": "全部任务",
@@ -671,7 +701,7 @@ function App() {
           {view === "frames" && activeTaskId && <FrameSelection session={session} taskId={activeTaskId} onBack={() => navigate("dashboard")} onDetail={() => navigate("detail", activeTaskId)} />}
           {view === "detail" && activeTaskId && <ReviewDetail session={session} taskId={activeTaskId} onFrames={() => navigate("frames", activeTaskId)} onDashboard={() => navigate("dashboard")} />}
           {view === "vis" && <VisPage session={session} />}
-          {view === "settings" && <SettingsPage session={session} />}
+          {view === "settings" && <SettingsPage session={session} onSessionInvalidated={clearSession} />}
         </Shell>
       </AppErrorBoundary>
     </I18nContext.Provider>
@@ -2118,13 +2148,14 @@ function VisPage({ session }: { session: Session }) {
   );
 }
 
-function SettingsPage({ session }: { session: Session }) {
+function SettingsPage({ session, onSessionInvalidated }: { session: Session; onSessionInvalidated: () => void }) {
   const { t, label } = useI18n();
   const permissions = reviewUiPermissions(session.role);
   const { data, error, reload } = useApi<any>("/api/settings", session, null);
   const [form, setForm] = useState({ providerName: "Derouter", baseURL: "https://api.derouter.ai/openai/v1", model: "claude-sonnet-4-6", apiKey: "" });
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
+  const accountAdminApi = useMemo(() => createAccountAdminApi((path, options) => api(path, session, options)), [session]);
 
   useEffect(() => {
     if (data?.aiProvider) {
@@ -2193,6 +2224,13 @@ function SettingsPage({ session }: { session: Session }) {
         <label>API Key<input type="password" value={form.apiKey} onChange={(event) => setForm({ ...form, apiKey: event.target.value })} placeholder={t("Enter a new Key to save; the full Key will not be shown in the frontend")} /></label>
         <button className="primary" type="submit" disabled={busy}>{busy ? t("Saving...") : t("Save AI config")}</button>
       </form>
+      <AccountManagementPanel
+        api={accountAdminApi}
+        currentAccountId={session.accountId}
+        onCurrentAccountChanged={onSessionInvalidated}
+        t={t}
+        label={label}
+      />
       </div>
     </main>
   );
