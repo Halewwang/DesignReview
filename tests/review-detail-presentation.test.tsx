@@ -157,4 +157,13 @@ describe("review detail layout and disclosure presentation", () => {
     expect(activeCard["border-color"]).toBe("var(--accent)");
     expect(darkCard.background).toBe("color-mix(in oklch, var(--surface-secondary) 78%, black)");
   });
+
+  it("uses neutral controls and readable issue counts in light mode", () => {
+    const zoomButton = resolveCssDeclarations(stylesSource, ".workspace.detail .zoom-controls button", 1440);
+    const issueCount = resolveCssDeclarations(stylesSource, ".workspace.detail .review-list-panel > .panel-head span", 1440);
+
+    expect(zoomButton.background).toBe("var(--default)");
+    expect(zoomButton.color).toBe("var(--default-foreground)");
+    expect(issueCount.color).toBe("var(--default-foreground)");
+  });
 });

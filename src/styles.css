@@ -6393,6 +6393,15 @@ textarea {
   border-color: var(--accent);
 }
 
+.workspace.detail .zoom-controls button {
+  color: var(--default-foreground);
+  background: var(--default);
+}
+
+.workspace.detail .review-list-panel > .panel-head span {
+  color: var(--default-foreground);
+}
+
 .issue-top.no-title {
   grid-template-columns: 28px minmax(0, 1fr);
 }
