@@ -2,7 +2,7 @@
 
 **Date:** 2026-08-12
 
-**Status:** Approved in conversation; pending written-spec review
+**Status:** Approved by the user on 2026-08-12; ready for implementation planning
 
 **Baseline:** `origin/main` at `0fd6c5e`
 
@@ -355,3 +355,14 @@ Final local verification includes the complete automated suite, TypeScript check
 - Public or permanently reusable image URLs.
 - Automatic permanent deletion sooner than seven days.
 - Production deployment, production account creation, or destructive migration without explicit deployment authorization.
+
+## 11. Approved implementation plans
+
+The approved design is split into four executable plans so storage/security, performance, deletion lifecycle, and review-detail presentation can be tested without mixing responsibilities:
+
+1. [Trusted accounts and fast sessions](../plans/2026-08-12-trusted-accounts-and-fast-sessions.md) establishes direct-key storage, stable ownership, and trusted sessions.
+2. [Review read and media performance](../plans/2026-08-12-review-read-and-media-performance.md) consumes that storage foundation and removes image bytes/repeated reads from normal requests.
+3. [Seven-day recycle bin](../plans/2026-08-12-seven-day-recycle-bin.md) consumes trusted ownership plus media-access state for delete, restore, and purge.
+4. [Evidence, annotations, and visuals](../plans/2026-08-12-evidence-annotations-and-visuals.md) can begin alongside the storage work, then integrates against the final trusted-session and recycle-aware APIs.
+
+Recommended implementation order is 1 -> 2 -> 3, with 4 running in parallel until final integration. Production deployment, Production account provisioning, region changes, Cron enablement, and Production data migration remain separate authorization gates after all four plans pass local verification.
