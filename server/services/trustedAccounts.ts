@@ -1,4 +1,4 @@
-import { readStoreValue, writeStoreValue } from "../db.js";
+import { readStoreValue, StoreConflictError, writeStoreValue } from "../db.js";
 import type { PublicTrustedAccount, Role, TrustedAccount } from "../types.js";
 import { isClientRole } from "../../src/shared/reviewContracts.js";
 
@@ -96,11 +96,7 @@ export async function updateTrustedAccount(
   const id = normalizeAccountId(accountId);
   const current = await readStoreValue<TrustedAccount>(trustedAccountKey(id));
   if (!current) throw new TrustedAccountNotFoundError();
-  if (current.updatedAt !== expectedUpdatedAt) {
-    const error = new Error("存储记录已被其他操作更新，请刷新后重试");
-    Object.assign(error, { code: "STORE_CONFLICT" });
-    throw error;
-  }
+  if (current.updatedAt !== expectedUpdatedAt) throw new StoreConflictError();
   const next = normalizeTrustedAccount({
     ...current,
     ...updates,

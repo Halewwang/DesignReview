@@ -59,9 +59,36 @@ describe("trusted-account storage", () => {
   it("rejects the bootstrap-only admin ID and duplicate stable IDs", async () => {
     const accounts = await loadAccounts();
 
-    await expect(accounts.createTrustedAccount({ ...accountInput, id: "admin" })).rejects.toThrow(/reserved|保留/i);
+    await expect(accounts.createTrustedAccount({ ...accountInput, id: " ADMIN " })).rejects.toThrow(/reserved|保留/i);
     await accounts.createTrustedAccount(accountInput);
     await expect(accounts.createTrustedAccount({ ...accountInput, displayName: "Another" })).rejects.toMatchObject({ code: "ACCOUNT_EXISTS" });
+  });
+
+  it.each([
+    { label: "two characters", id: "ab" },
+    { label: "65 characters", id: "a".repeat(65) },
+    { label: "a non-alphanumeric first character", id: ".account" },
+    { label: "a slash", id: "account/user" },
+    { label: "whitespace", id: "account user" },
+    { label: "non-ASCII characters", id: "méilin" }
+  ])("rejects an account ID with $label", async ({ id }) => {
+    const accounts = await loadAccounts();
+
+    expect(() => accounts.normalizeAccountId(id)).toThrow(/ID.*invalid|ID.*无效/i);
+  });
+
+  it("returns an empty trusted-account list when no account keys exist", async () => {
+    const accounts = await loadAccounts();
+
+    expect(await accounts.listTrustedAccounts()).toEqual([]);
+  });
+
+  it("sorts equal normalized display names by stable account ID", async () => {
+    const accounts = await loadAccounts();
+    await accounts.createTrustedAccount({ ...accountInput, id: "z.same", displayName: " Same   Name ", legacyAliases: [] });
+    await accounts.createTrustedAccount({ ...accountInput, id: "a.same", displayName: "Same Name", legacyAliases: [] });
+
+    expect((await accounts.listTrustedAccounts()).map((account: { id: string }) => account.id)).toEqual(["a.same", "z.same"]);
   });
 
   it("returns the one public representation without its access-code hash", async () => {
@@ -100,5 +127,25 @@ describe("trusted-account storage", () => {
     expect(updated.updatedAt).not.toBe(zed.updatedAt);
     await expect(accounts.updateTrustedAccount("zed.user", { active: false }, zed.updatedAt)).rejects.toMatchObject({ code: "STORE_CONFLICT" });
     expect(amy.displayName).toBe("amy user");
+  });
+
+  it("uses StoreConflictError for both stale prechecks and storage races", async () => {
+    const accounts = await loadAccounts();
+    const store = await import("../server/db");
+    const stale = await accounts.createTrustedAccount({ ...accountInput, id: "stale.user", legacyAliases: [] });
+    await accounts.updateTrustedAccount("stale.user", { active: false }, stale.updatedAt);
+
+    await expect(accounts.updateTrustedAccount("stale.user", { active: true }, stale.updatedAt)).rejects.toBeInstanceOf(store.StoreConflictError);
+
+    const racing = await accounts.createTrustedAccount({ ...accountInput, id: "race.user", legacyAliases: [] });
+    const outcomes = await Promise.allSettled([
+      accounts.updateTrustedAccount("race.user", { displayName: "Race Left" }, racing.updatedAt),
+      accounts.updateTrustedAccount("race.user", { displayName: "Race Right" }, racing.updatedAt)
+    ]);
+    const rejected = outcomes.filter((outcome): outcome is PromiseRejectedResult => outcome.status === "rejected");
+    expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason).toBeInstanceOf(store.StoreConflictError);
+    expect(rejected[0].reason).toMatchObject({ code: "STORE_CONFLICT" });
   });
 });

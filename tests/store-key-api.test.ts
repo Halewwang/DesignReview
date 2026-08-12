@@ -40,6 +40,7 @@ describe("direct store keys in local mode", () => {
 
     expect(await store.readStoreValue("account:mei.lin")).toEqual({ displayName: "Mei Lin" });
     expect(await store.listStoreKeys("account:")).toEqual(["account:mei.lin"]);
+    expect(await store.listStoreKeys("missing:")).toEqual([]);
     expect(await store.deleteStoreValue("account:mei.lin")).toEqual({ displayName: "Mei Lin" });
     expect(await store.readStoreValue("account:mei.lin")).toBeUndefined();
   });
@@ -80,7 +81,15 @@ describe("direct store keys in local mode", () => {
 
 const postgresMock = vi.hoisted(() => ({
   factory: vi.fn(),
-  values: new Map<string, unknown>()
+  values: new Map<string, unknown>(),
+  queries: [] as string[],
+  keyLockTails: new Map<string, Promise<void>>(),
+  beginBarrier: undefined as undefined | {
+    participants: number;
+    arrivals: number;
+    promise: Promise<void>;
+    release: () => void;
+  }
 }));
 
 vi.mock("postgres", () => ({ default: postgresMock.factory }));
@@ -89,33 +98,90 @@ function queryText(strings: unknown) {
   return Array.isArray(strings) ? strings.join("?").replace(/\s+/g, " ").trim() : String(strings);
 }
 
+function armPostgresBeginBarrier(participants: number) {
+  let release = () => {};
+  const promise = new Promise<void>((resolve) => { release = resolve; });
+  postgresMock.beginBarrier = { participants, arrivals: 0, promise, release };
+}
+
+async function acquirePostgresKeyLock(key: string) {
+  const predecessor = postgresMock.keyLockTails.get(key) ?? Promise.resolve();
+  let release = () => {};
+  const owned = new Promise<void>((resolve) => { release = resolve; });
+  const tail = predecessor.then(() => owned);
+  postgresMock.keyLockTails.set(key, tail);
+  await predecessor;
+  return () => {
+    release();
+    if (postgresMock.keyLockTails.get(key) === tail) postgresMock.keyLockTails.delete(key);
+  };
+}
+
 async function loadPostgresStore() {
   postgresMock.values.clear();
+  postgresMock.queries.length = 0;
+  postgresMock.keyLockTails.clear();
+  postgresMock.beginBarrier = undefined;
   postgresMock.factory.mockReset();
   postgresMock.factory.mockImplementation(() => {
-    const sql = vi.fn(async (strings: unknown, ...values: unknown[]) => {
-      const text = queryText(strings);
-      if (text.startsWith("select value from emke_design_review_store")) {
-        const value = postgresMock.values.get(values[0] as string);
-        return value === undefined ? [] : [{ value }];
-      }
-      if (text.startsWith("select key from emke_design_review_store")) {
-        const prefix = String(values[0]).slice(0, -1);
-        return [...postgresMock.values.keys()].filter((key) => key.startsWith(prefix)).sort().map((key) => ({ key }));
-      }
-      if (text.startsWith("delete from emke_design_review_store")) {
-        const key = values[0] as string;
-        const value = postgresMock.values.get(key);
-        postgresMock.values.delete(key);
-        return value === undefined ? [] : [{ value }];
-      }
-      if (text.startsWith("insert into emke_design_review_store")) {
-        postgresMock.values.set(values[0] as string, values[1]);
+    type SqlMock = ReturnType<typeof vi.fn> & {
+      begin: ReturnType<typeof vi.fn>;
+      end: ReturnType<typeof vi.fn>;
+      json: (value: unknown) => unknown;
+    };
+    type TransactionState = { releases: Array<() => void> };
+    const makeSql = (transaction?: TransactionState): SqlMock => {
+      const sql = vi.fn(async (strings: unknown, ...values: unknown[]) => {
+        const text = queryText(strings);
+        postgresMock.queries.push(text);
+        if (text.startsWith("select pg_advisory_xact_lock")) {
+          if (!transaction) throw new Error("advisory transaction lock used outside a transaction");
+          transaction.releases.push(await acquirePostgresKeyLock(String(values[0])));
+          return [];
+        }
+        if (text.startsWith("select value from emke_design_review_store")) {
+          const value = postgresMock.values.get(values[0] as string);
+          return value === undefined ? [] : [{ value }];
+        }
+        if (text.startsWith("select key from emke_design_review_store")) {
+          const prefix = String(values[0]);
+          return [...postgresMock.values.keys()].filter((key) => key.startsWith(prefix)).sort().map((key) => ({ key }));
+        }
+        if (text.startsWith("delete from emke_design_review_store")) {
+          const key = values[0] as string;
+          const value = postgresMock.values.get(key);
+          postgresMock.values.delete(key);
+          return value === undefined ? [] : [{ value }];
+        }
+        if (text.startsWith("insert into emke_design_review_store")) {
+          postgresMock.values.set(values[0] as string, values[1]);
+          return [];
+        }
         return [];
+      }) as SqlMock;
+      sql.begin = vi.fn();
+      sql.end = vi.fn(async () => undefined);
+      sql.json = (value) => value;
+      return sql;
+    };
+    const sql = makeSql();
+    sql.begin = vi.fn(async (callback: (transaction: SqlMock) => unknown) => {
+      const barrier = postgresMock.beginBarrier;
+      if (barrier) {
+        barrier.arrivals += 1;
+        if (barrier.arrivals === barrier.participants) {
+          postgresMock.beginBarrier = undefined;
+          barrier.release();
+        }
+        await barrier.promise;
       }
-      return [];
-    }) as ReturnType<typeof vi.fn> & { begin: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn>; json: (value: unknown) => unknown };
-    sql.begin = vi.fn(async (callback: (transaction: typeof sql) => unknown) => callback(sql));
+      const transaction: TransactionState = { releases: [] };
+      try {
+        return await callback(makeSql(transaction));
+      } finally {
+        for (const release of transaction.releases.reverse()) release();
+      }
+    });
     sql.end = vi.fn(async () => undefined);
     sql.json = (value) => value;
     return sql;
@@ -144,6 +210,7 @@ describe("direct store keys in Postgres mode", () => {
 
     expect(await store.readStoreValue("account:mei.lin")).toEqual({ displayName: "Mei Lin" });
     expect(await store.listStoreKeys("account:")).toEqual(["account:mei.lin"]);
+    expect(await store.listStoreKeys("missing:")).toEqual([]);
     expect(await store.deleteStoreValue("account:mei.lin")).toEqual({ displayName: "Mei Lin" });
     expect(await store.readStoreValue("account:mei.lin")).toBeUndefined();
   });
@@ -162,5 +229,30 @@ describe("direct store keys in Postgres mode", () => {
     const values = Array.from({ length: 8 }, (_, index) => ({ index, updatedAt: `2026-08-12T00:02:${String(index).padStart(2, "0")}.000Z` }));
     await Promise.all(values.map((value) => store.writeStoreValue("session:concurrent", value)));
     expect(values).toContainEqual(await store.readStoreValue("session:concurrent"));
+  });
+
+  it("allows exactly one concurrent compare-and-set write for one Postgres key and version", async () => {
+    const store = await loadPostgresStore();
+    const initial = { value: "initial", updatedAt: "2026-08-12T00:00:00.000Z" };
+    const candidates = [
+      { value: "left", updatedAt: "2026-08-12T00:01:00.000Z" },
+      { value: "right", updatedAt: "2026-08-12T00:02:00.000Z" }
+    ];
+    await store.writeStoreValue("account:race", initial);
+    postgresMock.queries.length = 0;
+    armPostgresBeginBarrier(2);
+
+    const outcomes = await Promise.allSettled(candidates.map((candidate) => store.writeStoreValue("account:race", candidate, {
+      expectedUpdatedAt: initial.updatedAt
+    })));
+
+    const successfulIndexes = outcomes.flatMap((outcome, index) => outcome.status === "fulfilled" ? [index] : []);
+    const rejected = outcomes.filter((outcome): outcome is PromiseRejectedResult => outcome.status === "rejected");
+    expect(successfulIndexes).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason).toMatchObject({ name: "StoreConflictError", code: "STORE_CONFLICT" });
+    expect(await store.readStoreValue("account:race")).toEqual(candidates[successfulIndexes[0]]);
+    expect(postgresMock.queries.filter((query) => query.startsWith("select pg_advisory_xact_lock"))).toHaveLength(2);
+    expect(postgresMock.queries.filter((query) => query.includes("for update"))).toHaveLength(2);
   });
 });
