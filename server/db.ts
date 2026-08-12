@@ -33,8 +33,22 @@ let schemaReadyForUrl: string | undefined;
 let cachedSql: { url: string; sql: Sql } | undefined;
 let mutationQueue: Promise<unknown> = Promise.resolve();
 let sessionMutationQueue: Promise<unknown> = Promise.resolve();
+let directStoreMutationQueue: Promise<unknown> = Promise.resolve();
 const postgresTimeoutMs = 8000;
 const postgresIdleTransactionTimeoutMs = 60_000;
+
+export type StoreWriteOptions = {
+  expectedUpdatedAt?: string | undefined;
+};
+
+export class StoreConflictError extends Error {
+  code = "STORE_CONFLICT" as const;
+
+  constructor() {
+    super("存储记录已被其他操作更新，请刷新后重试");
+    this.name = "StoreConflictError";
+  }
+}
 
 export const createEmptyDb = (): Database => ({
   schemaVersion: CURRENT_DATABASE_SCHEMA_VERSION,
@@ -93,6 +107,10 @@ function dbPath() {
 function sessionsPath() {
   if (process.env.REVIEWS_SESSIONS_PATH) return process.env.REVIEWS_SESSIONS_PATH;
   return path.join(path.dirname(dbPath()), "sessions.json");
+}
+
+function directStoreDirectory() {
+  return path.join(path.dirname(dbPath()), "store");
 }
 
 function bundledDbPath() {
@@ -239,6 +257,7 @@ export async function readSessions(): Promise<ReviewSession[]> {
 }
 
 export async function readStoreValue<T>(key: string): Promise<T | undefined> {
+  assertStoreKey(key);
   const url = databaseUrl();
   if (url) {
     await ensurePostgresSchema(url);
@@ -248,22 +267,22 @@ export async function readStoreValue<T>(key: string): Promise<T | undefined> {
     });
   }
 
-  const targetPath = dbPath();
-  const targetDir = path.dirname(targetPath);
-  if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
-  if (!fs.existsSync(targetPath)) {
-    writeJsonFileAtomic(targetPath, initialJsonDb(targetPath));
-  }
-  if (key !== storeKey) return undefined;
-  return JSON.parse(fs.readFileSync(targetPath, "utf8")) as T;
+  if (key === storeKey) return readReviewStoreValue<T>();
+  return enqueueDirectStoreRead(() => readDirectStoreValue<T>(key));
 }
 
-export async function writeStoreValue(key: string, value: unknown) {
+export async function writeStoreValue<T>(key: string, value: T, options?: StoreWriteOptions): Promise<void> {
+  assertStoreKey(key);
   assertDurableMutationStorage();
   const url = databaseUrl();
   if (url) {
     await ensurePostgresSchema(url);
     await withPostgresWriteClient(url, (sql) => runPostgresStorageTransaction(sql, async (transactionSql) => {
+      if (hasExpectedUpdatedAt(options)) {
+        await transactionSql`select pg_advisory_xact_lock(hashtext(${key}))`;
+        const rows = await transactionSql`select value from emke_design_review_store where key = ${key} limit 1 for update`;
+        if (!matchesExpectedUpdatedAt(rows[0]?.value, options.expectedUpdatedAt)) throw new StoreConflictError();
+      }
       await transactionSql`
         insert into emke_design_review_store (key, value, updated_at)
         values (${key}, ${transactionSql.json(value as postgres.JSONValue)}, now())
@@ -273,11 +292,127 @@ export async function writeStoreValue(key: string, value: unknown) {
     return;
   }
 
-  if (key !== storeKey) return;
+  if (key === storeKey) {
+    writeJsonFileAtomic(dbPath(), value);
+    return;
+  }
+  await enqueueDirectStoreMutation(() => {
+    const current = readDirectStoreValue<T>(key);
+    if (hasExpectedUpdatedAt(options) && !matchesExpectedUpdatedAt(current, options.expectedUpdatedAt)) {
+      throw new StoreConflictError();
+    }
+    const targetDir = directStoreDirectory();
+    if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+    writeJsonFileAtomic(directStorePath(key), value);
+  });
+}
+
+export async function deleteStoreValue<T>(key: string): Promise<T | undefined> {
+  assertStoreKey(key);
+  assertDurableMutationStorage();
+  const url = databaseUrl();
+  if (url) {
+    await ensurePostgresSchema(url);
+    return withPostgresWriteClient(url, (sql) => runPostgresStorageTransaction(sql, async (transactionSql) => {
+      const rows = await transactionSql`delete from emke_design_review_store where key = ${key} returning value`;
+      return rows[0]?.value as T | undefined;
+    }));
+  }
+  if (key === storeKey) {
+    const targetPath = dbPath();
+    if (!fs.existsSync(targetPath)) return undefined;
+    const previous = JSON.parse(fs.readFileSync(targetPath, "utf8")) as T;
+    fs.rmSync(targetPath);
+    return previous;
+  }
+  return enqueueDirectStoreMutation(() => {
+    const targetPath = directStorePath(key);
+    if (!fs.existsSync(targetPath)) return undefined;
+    const previous = JSON.parse(fs.readFileSync(targetPath, "utf8")) as T;
+    fs.rmSync(targetPath);
+    return previous;
+  });
+}
+
+export async function listStoreKeys(prefix: string): Promise<string[]> {
+  assertStoreKey(prefix, true);
+  const url = databaseUrl();
+  if (url) {
+    await ensurePostgresSchema(url);
+    return withPostgresClientRecovery(url, async (sql) => {
+      const rows = await withPostgresTimeout(sql`
+        select key from emke_design_review_store where starts_with(key, ${prefix}) order by key asc
+      `);
+      return rows.map((row) => String(row.key));
+    });
+  }
+  return enqueueDirectStoreRead(() => {
+    const keys = fs.existsSync(directStoreDirectory())
+      ? fs.readdirSync(directStoreDirectory(), { withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+        .flatMap((entry) => decodeDirectStoreKey(entry.name))
+      : [];
+    if (storeKey.startsWith(prefix) && fs.existsSync(dbPath())) keys.push(storeKey);
+    return [...new Set(keys)].filter((key) => key.startsWith(prefix)).sort();
+  });
+}
+
+function assertStoreKey(key: string, allowEmpty = false) {
+  if (typeof key !== "string" || (!allowEmpty && !key) || key.length > 256 || !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(key)) {
+    throw new Error("存储键格式无效");
+  }
+}
+
+function directStorePath(key: string) {
+  return path.join(directStoreDirectory(), `${Buffer.from(key).toString("base64url")}.json`);
+}
+
+function decodeDirectStoreKey(fileName: string): string[] {
+  try {
+    const key = Buffer.from(fileName.slice(0, -5), "base64url").toString("utf8");
+    assertStoreKey(key);
+    return [key];
+  } catch {
+    return [];
+  }
+}
+
+function readReviewStoreValue<T>() {
   const targetPath = dbPath();
   const targetDir = path.dirname(targetPath);
   if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
-  writeJsonFileAtomic(targetPath, value);
+  if (!fs.existsSync(targetPath)) writeJsonFileAtomic(targetPath, initialJsonDb(targetPath));
+  return JSON.parse(fs.readFileSync(targetPath, "utf8")) as T;
+}
+
+function readDirectStoreValue<T>(key: string): T | undefined {
+  const targetPath = directStorePath(key);
+  if (!fs.existsSync(targetPath)) return undefined;
+  return JSON.parse(fs.readFileSync(targetPath, "utf8")) as T;
+}
+
+function storedUpdatedAt(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const updatedAt = (value as { updatedAt?: unknown }).updatedAt;
+  return typeof updatedAt === "string" ? updatedAt : undefined;
+}
+
+function matchesExpectedUpdatedAt(value: unknown, expectedUpdatedAt: string | undefined) {
+  return expectedUpdatedAt === undefined ? value === undefined : storedUpdatedAt(value) === expectedUpdatedAt;
+}
+
+function hasExpectedUpdatedAt(options: StoreWriteOptions | undefined): options is Required<StoreWriteOptions> {
+  return options !== undefined && Object.hasOwn(options, "expectedUpdatedAt");
+}
+
+function enqueueDirectStoreRead<T>(operation: () => T | Promise<T>): Promise<T> {
+  const result = directStoreMutationQueue.then(operation, operation);
+  directStoreMutationQueue = result.catch(() => undefined);
+  return result;
+}
+
+function enqueueDirectStoreMutation<T>(operation: () => T | Promise<T>): Promise<T> {
+  return enqueueDirectStoreRead(operation);
 }
 
 function writeJsonFileAtomic(targetPath: string, value: unknown) {

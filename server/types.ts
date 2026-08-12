@@ -4,6 +4,20 @@ export type Role = ClientRole;
 export type ReviewStatus = SharedReviewStatus;
 export type ContentType = "电商页面" | "Amazon A+ 页面" | "官网 Banner";
 
+export type TrustedAccount = {
+  id: string;
+  displayName: string;
+  role: Role;
+  active: boolean;
+  accessCodeHash: string;
+  legacyAliases: string[];
+  createdAt: string;
+  updatedAt: string;
+  createdById: string;
+};
+
+export type PublicTrustedAccount = Omit<TrustedAccount, "accessCodeHash">;
+
 export type ReviewTask = {
   id: string;
   title: string;
