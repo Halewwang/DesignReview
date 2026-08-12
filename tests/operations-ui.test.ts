@@ -42,9 +42,24 @@ describe("operations review UI behavior", () => {
     expect(settingsComponentSource.indexOf("<AccountManagementPanel")).toBeGreaterThan(settingsComponentSource.indexOf("if (!permissions.canMutateSettings)"));
   });
 
-  it("keeps AI progress polling read-only because the server owns job execution", () => {
+  it("polls compact status without invoking the AI worker or the old full-payload interval", () => {
     expect(mainSource).not.toContain("/run-ai-review");
-    expect(mainSource).toContain("window.setInterval(() => reload(), 10000)");
+    expect(mainSource).not.toContain("window.setInterval(() => reload(), 10000)");
+    expect(mainSource).toContain("startReviewStatusPolling");
+    expect(mainSource).toContain("reviewStatusTaskIds(");
+    expect(mainSource).toContain("filteredTasks.slice(0, visibleTaskCount)");
+    expect(mainSource).toContain("pollVisibleReviewStatuses({");
+    expect(mainSource).toContain('api("/api/reviews/status"');
+    expect(mainSource).toContain("pollReviewDetailStatus({");
+    expect(mainSource).toContain("/status?knownUpdatedAt=");
+  });
+
+  it("keeps explicit dashboard and detail refresh actions on full reload", () => {
+    const dashboardSource = mainSource.slice(mainSource.indexOf("function Dashboard"), mainSource.indexOf("function StatusSummary"));
+    const detailSource = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function DecisionStrip"));
+
+    expect(dashboardSource).toContain('onClick={reload}><RefreshCw size={15} />{t("Refresh")}');
+    expect(detailSource).toContain("<AiReviewProgressPanel minutes={reviewAgeMinutes} job={detailData.job} onRefresh={reload} />");
   });
 
   it("posts trimmed operations review fields, clears the draft, and reloads after success", async () => {

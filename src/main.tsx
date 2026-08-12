@@ -31,6 +31,7 @@ import { normalizeStoredSession, type StoredSession } from "./shared/session";
 import { applyTheme, persistTheme, readStoredTheme, type Theme } from "./shared/theme";
 import { DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET, partitionImageFiles, prepareUploadImageDrafts, uploadRequestErrorMessage, uploadRequestKey, uploadRequestSignature, validateImageFiles, type UploadRequestKeyCache } from "./shared/uploads";
 import { createLatestRequestController, createRequestIdentityKey } from "./shared/requestControl";
+import { createReviewStatusPollingKey, pollReviewDetailStatus, pollVisibleReviewStatuses, reviewStatusChangeId, reviewStatusTaskIds, startReviewStatusPolling, type ReviewStatusPayload } from "./shared/reviewStatusPolling";
 import { buildVisOutline, countVisOutlineNodes, filterVisOutline, findVisOutlineNode, hasVisOutlineNodes, resolveVisExpandedChapterKeys, type VisDisplaySection } from "./shared/visDisplay";
 import { clearUploadDraftState } from "./shared/newTaskForm";
 import type { ClientRole as Role, ReviewStatus } from "./shared/reviewContracts";
@@ -817,7 +818,7 @@ function Dashboard({ session, onNew, onOpen }: { session: Session; onNew: () => 
   const { data: tasks, error, reload, loading } = useApi<Task[]>("/api/reviews", session, []);
   const [filters, setFilters] = useState<TaskFilters>(() => defaultTaskFilters(session.role));
   const [visibleTaskCount, setVisibleTaskCount] = useState(10);
-  const hasActiveAiReview = tasks.some((task) => task.status === "ai_reviewing");
+  const knownStatusByTaskRef = useRef<Record<string, string>>({});
   const filteredTasks = useMemo(
     () => filterTasks(tasks, { ...filters, currentUserId: session.accountId, currentUserName: session.name }),
     [tasks, filters, session.accountId, session.name]
@@ -826,6 +827,13 @@ function Dashboard({ session, onNew, onOpen }: { session: Session; onNew: () => 
     () => dashboardCommandCenter(tasks, { currentUserId: session.accountId, currentUserName: session.name }, session.role),
     [tasks, session.accountId, session.name, session.role]
   );
+  const dashboardTaskIdKey = useMemo(() => reviewStatusTaskIds(
+    commandCenter.primaryAction,
+    commandCenter.liveReview,
+    commandCenter.revisionRisk,
+    commandCenter.reference.slice(0, 4),
+    filteredTasks.slice(0, visibleTaskCount)
+  ).sort().join("\u0000"), [commandCenter, filteredTasks, visibleTaskCount]);
 
   function updateFilters(nextFilters: TaskFilters) {
     setFilters(nextFilters);
@@ -833,10 +841,39 @@ function Dashboard({ session, onNew, onOpen }: { session: Session; onNew: () => 
   }
 
   useEffect(() => {
-    if (!hasActiveAiReview) return;
-    const timer = window.setInterval(() => reload(), 10000);
-    return () => window.clearInterval(timer);
-  }, [hasActiveAiReview, reload]);
+    const visibleIds = new Set(tasks.map((task) => task.id));
+    Object.keys(knownStatusByTaskRef.current).forEach((id) => {
+      if (!visibleIds.has(id)) delete knownStatusByTaskRef.current[id];
+    });
+    tasks.forEach((task) => rememberLatestStatusTimestamp(knownStatusByTaskRef.current, task.id, task.updatedAt));
+  }, [tasks]);
+
+  useEffect(() => {
+    if (!dashboardTaskIdKey) return;
+    const taskIds = dashboardTaskIdKey.split("\u0000");
+    const key = createReviewStatusPollingKey(`dashboard:${dashboardTaskIdKey}`, session);
+    return startReviewStatusPolling({
+      key,
+      poll: async (signal) => {
+        const statuses = await pollVisibleReviewStatuses({
+          taskIds,
+          knownUpdatedAt: knownStatusByTaskRef.current,
+          signal,
+          request: (items, requestSignal) => api("/api/reviews/status", session, {
+            method: "POST",
+            body: { items },
+            signal: requestSignal
+          })
+        });
+        statuses.forEach((status) => {
+          if ("updatedAt" in status) rememberLatestStatusTimestamp(knownStatusByTaskRef.current, status.id, status.updatedAt);
+        });
+        const changeId = reviewStatusChangeId(statuses);
+        return changeId ? { changed: true, changeId } : { changed: false };
+      },
+      onChanged: reload
+    });
+  }, [dashboardTaskIdKey, reload, session]);
 
   return (
     <main className="workspace">
@@ -1250,6 +1287,8 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
   const { data, error: loadError, reload } = useApi<Detail>(detailUrl, session, null as any);
   const { data: health } = useApi<any>("/api/health", session, null);
   const detailData = data?.task.id === taskId ? data : null;
+  const detailReady = Boolean(detailData);
+  const detailStatusRef = useRef<{ taskId: string; updatedAt: string }>({ taskId: "", updatedAt: "" });
   const [activeFrameId, setActiveFrameId] = useState("");
   const [zoom, setZoom] = useState(100);
   const [editingMeta, setEditingMeta] = useState(false);
@@ -1311,10 +1350,29 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
   }
 
   useEffect(() => {
-    if (!aiReviewing) return;
-    const timer = window.setInterval(() => reload(), 10000);
-    return () => window.clearInterval(timer);
-  }, [aiReviewing, reload]);
+    if (!detailData) return;
+    if (detailStatusRef.current.taskId !== taskId) detailStatusRef.current = { taskId, updatedAt: detailData.task.updatedAt };
+    else rememberLatestStatusTimestamp(detailStatusRef.current, "updatedAt", detailData.task.updatedAt);
+  }, [detailData?.task.updatedAt, taskId]);
+
+  useEffect(() => {
+    if (!detailReady) return;
+    const key = createReviewStatusPollingKey(`task:${taskId}`, session);
+    return startReviewStatusPolling({
+      key,
+      poll: (signal) => pollReviewDetailStatus({
+        taskId,
+        knownUpdatedAt: detailStatusRef.current.updatedAt,
+        signal,
+        request: async (knownUpdatedAt, requestSignal) => {
+          const status = await api<ReviewStatusPayload | undefined>(`/api/reviews/${taskId}/status?knownUpdatedAt=${encodeURIComponent(knownUpdatedAt)}`, session, { signal: requestSignal });
+          if (status) rememberLatestStatusTimestamp(detailStatusRef.current, "updatedAt", status.updatedAt);
+          return status;
+        }
+      }),
+      onChanged: reload
+    });
+  }, [detailReady, reload, session, taskId]);
 
   async function resubmitUploadedImages(fileList?: FileList | null) {
     if (!fileList?.length) return;
@@ -2115,15 +2173,17 @@ function uploadPreparationOptions(maxDataUrlCharacters: number, t: (key: string,
   };
 }
 
-async function api<T>(url: string, session: Session, options: { method?: string; body?: unknown; payloadTooLargeMessage?: string; idempotencyKey?: string } = {}): Promise<T> {
+async function api<T>(url: string, session: Session, options: { method?: string; body?: unknown; payloadTooLargeMessage?: string; idempotencyKey?: string; signal?: AbortSignal } = {}): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (options.idempotencyKey) headers["Idempotency-Key"] = options.idempotencyKey;
   headers.Authorization = `Bearer ${session.token}`;
   const response = await fetch(url, {
     method: options.method ?? "GET",
     headers,
-    body: options.body ? JSON.stringify(options.body) : undefined
+    body: options.body ? JSON.stringify(options.body) : undefined,
+    signal: options.signal
   });
+  if (response.status === 204) return undefined as T;
   const json = await response.json().catch(() => ({}));
   if (response.status === 401) {
     localStorage.removeItem("emke-session");
@@ -2136,6 +2196,11 @@ async function api<T>(url: string, session: Session, options: { method?: string;
     throw requestError;
   }
   return json;
+}
+
+function rememberLatestStatusTimestamp(target: Record<string, string>, key: string, candidate: string) {
+  const current = target[key];
+  if (!current || !Number.isFinite(Date.parse(current)) || Date.parse(candidate) > Date.parse(current)) target[key] = candidate;
 }
 
 function useApi<T>(url: string, session: Session, fallback: T) {

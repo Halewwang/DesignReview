@@ -1,5 +1,10 @@
 export type SingleFlightRunner = <T>(key: string, operation: () => Promise<T>) => Promise<T>;
 
+export type AbortableSingleFlightRunner = {
+  run<T>(key: string, subscriber: symbol, operation: (signal: AbortSignal) => Promise<T>): Promise<T>;
+  release(key: string, subscriber: symbol): void;
+};
+
 type RequestIdentity = {
   token?: string;
   accountId?: string;
@@ -34,6 +39,41 @@ export function createSingleFlightByKey(): SingleFlightRunner {
     void promise.then(clear, clear);
 
     return promise;
+  };
+}
+
+export function createAbortableSingleFlightByKey(): AbortableSingleFlightRunner {
+  const activeByKey = new Map<string, { controller: AbortController; subscribers: Set<symbol>; promise: Promise<unknown> }>();
+
+  return {
+    run<T>(key: string, subscriber: symbol, operation: (signal: AbortSignal) => Promise<T>) {
+      const active = activeByKey.get(key);
+      if (active) {
+        active.subscribers.add(subscriber);
+        return active.promise as Promise<T>;
+      }
+      const controller = new AbortController();
+      const subscribers = new Set([subscriber]);
+      let promise: Promise<T>;
+      try {
+        promise = operation(controller.signal);
+      } catch (error) {
+        promise = Promise.reject(error);
+      }
+      const entry = { controller, subscribers, promise };
+      activeByKey.set(key, entry);
+      const clear = () => {
+        if (activeByKey.get(key) === entry) activeByKey.delete(key);
+      };
+      void promise.then(clear, clear);
+      return promise;
+    },
+    release(key: string, subscriber: symbol) {
+      const active = activeByKey.get(key);
+      if (!active) return;
+      active.subscribers.delete(subscriber);
+      if (active.subscribers.size === 0) active.controller.abort();
+    }
   };
 }
 

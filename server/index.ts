@@ -19,6 +19,7 @@ import { consumeSession, createSession, purgeLegacySessionsIfInitialized, readSe
 import { LoginRateLimitError, reserveLoginAttempt, resetLoginAttempts } from "./services/loginRateLimit.js";
 import { createRequestMetrics } from "./services/requestMetrics.js";
 import { createReviewSnapshot, projectDashboard, projectDetail, projectTaskForBrowser, reviewSnapshotRounds, type ReviewSnapshot } from "./services/reviewSnapshot.js";
+import { canSessionViewReviewStatus, projectReviewStatus, projectVisibleReviewStatuses, type ReviewStatusQuery } from "./services/reviewStatus.js";
 import { cleanupPreparedReceipts, hydrateFrameMediaForAi, migrateReviewMediaStorage, prepareInlineFrameMedia } from "./services/reviewMediaMigration.js";
 import { getReviewMediaForActiveAccess, getReviewMediaLocator, getTaskMediaAccess, readTaskMediaAccessFromStore, rotateTaskMediaAccessForCoreInStore, taskMediaAccessKey } from "./services/reviewMedia.js";
 import { projectFramesWithSignedMedia, projectFramesWithoutMedia, ReviewMediaGrantError, ReviewMediaSigningError, verifyReviewMediaGrant } from "./services/reviewMediaSigning.js";
@@ -882,6 +883,41 @@ app.get("/api/reviews", async (req, res) => {
   res.json(projectDashboard(reconciliation.snapshot, reviewProjectionSession(req)));
 });
 
+app.get("/api/reviews/:id/status", async (req, res) => {
+  let knownUpdatedAt: string | undefined;
+  try {
+    knownUpdatedAt = parseKnownReviewStatusTimestamp(req.query.knownUpdatedAt);
+  } catch (error) {
+    return res.status(400).json({ error: errorMessage(error) });
+  }
+  const initialSnapshot = await readRequestReviewSnapshot(req);
+  const reconciliation = reconcileStaleAiReviews(initialSnapshot);
+  const task = reconciliation.snapshot.database.tasks.find((item) => item.id === req.params.id);
+  if (!task) return res.status(404).json({ error: "任务不存在" });
+  const session = reviewProjectionSession(req);
+  if (!canSessionViewReviewStatus(session, task)) return res.status(403).json({ error: "当前身份无权查看他人任务" });
+  if (task.status === "recycled") return res.status(410).json({ error: "项目已不可用", state: "unavailable" });
+  const payload = projectReviewStatus(reconciliation.snapshot, task.id, knownUpdatedAt);
+  scheduleReviewMaintenance(res, reconciliation.maintenance);
+  if (!payload) return res.status(410).json({ error: "项目已不可用", state: "unavailable" });
+  if (!payload.changed) return res.status(204).end();
+  return res.json(payload);
+});
+
+app.post("/api/reviews/status", async (req, res) => {
+  let queries: ReviewStatusQuery[];
+  try {
+    queries = parseReviewStatusQueries(req.body);
+  } catch (error) {
+    return res.status(400).json({ error: errorMessage(error) });
+  }
+  const initialSnapshot = await readRequestReviewSnapshot(req);
+  const reconciliation = reconcileStaleAiReviews(initialSnapshot);
+  const payloads = projectVisibleReviewStatuses(reconciliation.snapshot, reviewProjectionSession(req), queries);
+  scheduleReviewMaintenance(res, reconciliation.maintenance);
+  return res.json(payloads);
+});
+
 app.get("/api/reviews/:id", async (req, res) => {
   let requestedRound: number | undefined;
   try {
@@ -901,6 +937,7 @@ app.get("/api/reviews/:id", async (req, res) => {
   } catch (error) {
     return res.status(403).json({ error: errorMessage(error) });
   }
+  if (snapshotTask.status === "recycled") return res.status(410).json({ error: "项目已不可用", state: "unavailable" });
   const snapshotRounds = reviewSnapshotRounds(reconciliation.snapshot, snapshotTask);
   if (requestedRound !== undefined && !snapshotRounds.includes(requestedRound)) {
     return res.status(404).json({ error: "审核版本不存在" });
@@ -2238,6 +2275,29 @@ function parseOptionalReviewRound(value: unknown) {
     throw new Error("round 必须是十进制正的安全整数，且只能提供一次");
   }
   return round;
+}
+
+function parseKnownReviewStatusTimestamp(value: unknown) {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value) || !Number.isFinite(Date.parse(value))) {
+    throw new Error("knownUpdatedAt 必须是有效的 ISO 时间");
+  }
+  return value;
+}
+
+function parseReviewStatusQueries(value: unknown): ReviewStatusQuery[] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("状态查询参数不合法");
+  const items = (value as { items?: unknown }).items;
+  if (!Array.isArray(items) || items.length > 200) throw new Error("状态查询项目必须是最多 200 项的数组");
+  const seen = new Set<string>();
+  return items.map((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("状态查询项目不合法");
+    const id = (item as { id?: unknown }).id;
+    const knownUpdatedAt = parseKnownReviewStatusTimestamp((item as { knownUpdatedAt?: unknown }).knownUpdatedAt);
+    if (typeof id !== "string" || !id.trim() || id.length > 200 || !knownUpdatedAt || seen.has(id)) throw new Error("状态查询项目不合法");
+    seen.add(id);
+    return { id, knownUpdatedAt };
+  });
 }
 
 function reviewRounds(db: Database, task: ReviewTask) {
