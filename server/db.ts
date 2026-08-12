@@ -7,6 +7,7 @@ import type { Sql, TransactionSql } from "postgres";
 import { isClientRole } from "../src/shared/reviewContracts.js";
 import { AuditLog, DirectorDecision, FinalReviewAnnotation, FinalReviewShare, IssueModeration, OperationReview, ReviewFrame, ReviewIssue, ReviewJob, ReviewResult, ReviewReturn, ReviewSession, ReviewSubmission, ReviewTask } from "./types.js";
 import { isTransientDatabaseError } from "./services/databaseErrors.js";
+import type { RequestMetrics } from "./services/requestMetrics.js";
 
 export type Database = {
   schemaVersion: number;
@@ -37,6 +38,7 @@ let cachedSql: { url: string; sql: Sql } | undefined;
 let mutationQueue: Promise<unknown> = Promise.resolve();
 let sessionMutationQueue: Promise<unknown> = Promise.resolve();
 let directStoreMutationQueue: Promise<unknown> = Promise.resolve();
+let reviewStoreReadObserver: (() => void) | undefined;
 const postgresTimeoutMs = 8000;
 const postgresIdleTransactionTimeoutMs = 60_000;
 
@@ -71,6 +73,10 @@ export class StoreConflictError extends Error {
     super("存储记录已被其他操作更新，请刷新后重试");
     this.name = "StoreConflictError";
   }
+}
+
+export function setReviewStoreReadObserverForTest(observer: (() => void) | undefined) {
+  reviewStoreReadObserver = observer;
 }
 
 export const createEmptyDb = (): Database => ({
@@ -210,7 +216,9 @@ async function withPostgresWriteClient<T>(url: string, operation: (sql: Sql) => 
   }
 }
 
-export async function readDb(): Promise<Database> {
+export async function readDb(metrics?: Pick<RequestMetrics, "increment">): Promise<Database> {
+  metrics?.increment("reviewReads");
+  reviewStoreReadObserver?.();
   const url = databaseUrl();
   if (url) return readPostgresDatabase(url);
   const runRead = () => readJsonDatabase();

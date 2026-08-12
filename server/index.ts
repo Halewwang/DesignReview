@@ -9,7 +9,7 @@ import { deleteStoreValue, ensureReviewSubmission, getStorageMode, isDurableStor
 import { getFrameImages, parseFigmaUrl, readFileStructure } from "./services/figma.js";
 import { loadBrandStandardAsync, parseMarkdownSections, saveUploadedBrandStandardAsync } from "./services/vis.js";
 import { aiReviewExecutionTimeoutMs, getAiProviderConfig, getAiProviderConfigAsync, getDefaultAiModel, getDefaultAiModelAsync, resolveAiIssueFrame, runAiReview, runWithDeadline, saveAiProviderConfigAsync, toReviewIssue } from "./services/aiReview.js";
-import { ContentType, IssueModeration, ReviewFrame, ReviewIssue, ReviewJob, ReviewTask, Role } from "./types.js";
+import { ContentType, IssueModeration, ReviewFrame, ReviewIssue, ReviewJob, ReviewSession, ReviewTask, Role } from "./types.js";
 import { decodeHeaderValue } from "../src/shared/headerEncoding.js";
 import { isClientRole } from "../src/shared/reviewContracts.js";
 import { DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET } from "../src/shared/uploads.js";
@@ -18,8 +18,10 @@ import { hashAccessCode, verifyAccessCodeWithFallback } from "./services/accessC
 import { createFirstTrustedAdministrator, createManagedTrustedAccount, hasActiveTrustedAdministrator, listTrustedAccounts, publicTrustedAccount, readTrustedAccount, resetTrustedAccountAccessCode, trustedAccountsInitialized, updateManagedTrustedAccount } from "./services/trustedAccounts.js";
 import { consumeSession, createSession, purgeLegacySessionsIfInitialized, readSession } from "./services/sessionStore.js";
 import { LoginRateLimitError, reserveLoginAttempt, resetLoginAttempts } from "./services/loginRateLimit.js";
+import { createRequestMetrics } from "./services/requestMetrics.js";
+import { createReviewSnapshot, projectDashboard, projectDetail, reviewSnapshotRounds, type ReviewSnapshot } from "./services/reviewSnapshot.js";
 import { applyOwnershipMigration, OwnershipMigrationStaleError, planOwnershipMigration, type OwnershipMigrationPlan } from "./services/accountOwnershipMigration.js";
-import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
+import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
 import { issueSubmissionRound, parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
 import { assertCanAppendOperationReview, executeWorkflowAction, parseOperationReviewInput, parseWorkflowActionInput, resolveOpenDesignReturn, revokeFinalReviewShares, ReviewLifecycleRequestError } from "./services/reviewLifecycle.js";
 import {
@@ -32,7 +34,6 @@ import {
   FinalReviewRequestError,
   internalFinalReviewShare,
   issueAnnotationForResponse,
-  isSubmittedFinalReviewAnnotation,
   openFinalReviewShare,
   parseSubmissionRound,
   preverifyFinalReviewCredential,
@@ -40,7 +41,6 @@ import {
   renewFinalReviewShare,
   requestFinalReviewOperationsSupplement,
   revokeFinalReviewShare,
-  safeFinalReviewAnnotation,
   submitFinalReviewFeedback,
   updateFinalReviewAnnotation
 } from "./services/finalReviewShare.js";
@@ -53,8 +53,78 @@ type RequestActor = { actorName: string; actorRole: Role; actorId?: string; boot
 export type AiReviewQueueMessage = { jobId: string; taskId: string; submissionRound: number };
 export const AI_REVIEW_QUEUE_TOPIC = "emke-ai-review";
 const requestActors = new WeakMap<express.Request, RequestActor>();
+const requestMeasurements = new WeakMap<express.Request, ReturnType<typeof createRequestMetrics>>();
 
+app.use((req, res, next) => {
+  const metrics = createRequestMetrics();
+  requestMeasurements.set(req, metrics);
+  res.setHeader("X-Request-Id", metrics.requestId);
+  res.setHeader("Server-Timing", metrics.serverTiming());
+  const originalEnd = res.end.bind(res);
+  let finalized = false;
+  res.json = ((body: unknown) => {
+    const serializeStartedAt = performance.now();
+    const serialized = serializeResponseJson(body, {
+      replacer: res.app.get("json replacer"),
+      spaces: res.app.get("json spaces"),
+      escape: res.app.get("json escape") === true
+    });
+    metrics.mark("serialize", performance.now() - serializeStartedAt);
+    metrics.setResponseBytes(Buffer.byteLength(serialized ?? ""));
+    if (!res.getHeader("Content-Type")) res.type("json");
+    return res.send(serialized);
+  }) as typeof res.json;
+  res.end = ((chunk?: unknown, encoding?: BufferEncoding | (() => void), callback?: () => void) => {
+    if (!finalized) {
+      finalized = true;
+      const current = metrics.summary();
+      if (current.responseBytes === 0 && chunk !== undefined && chunk !== null) {
+        const bytes = Buffer.isBuffer(chunk)
+          ? chunk.byteLength
+          : Buffer.byteLength(String(chunk), typeof encoding === "string" ? encoding : undefined);
+        metrics.setResponseBytes(bytes);
+      }
+      if (!res.headersSent) res.setHeader("Server-Timing", metrics.serverTiming());
+      logSlowRequest(metrics);
+    }
+    if (typeof encoding === "function") return originalEnd(chunk as never, encoding);
+    if (encoding && callback) return originalEnd(chunk as never, encoding, callback);
+    if (encoding) return originalEnd(chunk as never, encoding);
+    if (callback) return originalEnd(chunk as never, callback);
+    return originalEnd(chunk as never);
+  }) as typeof res.end;
+  next();
+});
 app.use(cors());
+
+function requestMetrics(req: express.Request): ReturnType<typeof createRequestMetrics> {
+  const metrics = requestMeasurements.get(req);
+  if (!metrics) throw new Error("请求测量尚未初始化");
+  return metrics;
+}
+
+function logSlowRequest(metrics: ReturnType<typeof createRequestMetrics>) {
+  const summary = metrics.summary();
+  const configuredThreshold = Number(process.env.REQUEST_METRICS_SLOW_THRESHOLD_MS ?? 1_000);
+  const thresholdMs = Number.isFinite(configuredThreshold) && configuredThreshold >= 0 ? configuredThreshold : 1_000;
+  if (summary.totalMs < thresholdMs) return;
+  console.info(JSON.stringify({
+    event: "api_request_slow",
+    ...summary
+  }));
+}
+
+function serializeResponseJson(value: unknown, options: { replacer?: (this: unknown, key: string, value: unknown) => unknown; spaces?: string | number; escape: boolean }) {
+  const json = options.replacer || options.spaces
+    ? JSON.stringify(value, options.replacer, options.spaces)
+    : JSON.stringify(value);
+  if (!options.escape || typeof json !== "string") return json;
+  return json.replace(/[<>&]/g, (character) => {
+    if (character === "<") return "\\u003c";
+    if (character === ">") return "\\u003e";
+    return "\\u0026";
+  });
+}
 
 function actor(req: express.Request): RequestActor {
   const sessionActor = requestActors.get(req);
@@ -104,31 +174,52 @@ function expectedAccessCode(role: Role) {
 }
 
 async function requireAccess(req: express.Request, res: express.Response, next: express.NextFunction) {
-  if (req.path === "/api/access" || req.path === "/api/health" || (req.path === "/api/session" && req.method === "DELETE")) return next();
-  const token = bearerToken(req);
-  if (token) {
-    const session = await readSession(token);
-    if (session && isClientRole(session.role)) {
-      if (session.bootstrap && await trustedAccountsInitialized()) {
-        return res.status(401).json({ error: "会话已失效，请重新登录" });
-      }
-      requestActors.set(req, { actorName: session.name, actorRole: session.role, actorId: session.accountId, bootstrap: session.bootstrap, trusted: !session.bootstrap });
-      if (session.bootstrap && !(req.path === "/api/accounts" && req.method === "POST")) {
-        return res.status(403).json({ error: "Bootstrap 管理员只能创建首个可信管理员帐户" });
-      }
+  const metrics = requestMetrics(req);
+  const authStartedAt = performance.now();
+  let authFinished = false;
+  const finishAuth = () => {
+    if (authFinished) return;
+    authFinished = true;
+    metrics.mark("auth", performance.now() - authStartedAt);
+  };
+  try {
+    if (req.path === "/api/access" || req.path === "/api/health" || (req.path === "/api/session" && req.method === "DELETE")) {
+      finishAuth();
       return next();
     }
-  }
-  if (await legacyHeaderAuthAllowed()) {
-    const requestActor = legacyHeaderActor(req);
-    const roleAccessCode = requestActor ? expectedAccessCode(requestActor.actorRole) : undefined;
-    const providedAccessCode = decodeHeaderValue(req.header("x-access-code"));
-    if (requestActor && roleAccessCode && providedAccessCode === roleAccessCode) {
-      requestActors.set(req, requestActor);
-      return next();
+    const token = bearerToken(req);
+    if (token) {
+      metrics.increment("sessionReads");
+      const session = await readSession(token);
+      if (session && isClientRole(session.role)) {
+        if (session.bootstrap && await trustedAccountsInitialized()) {
+          finishAuth();
+          return res.status(401).json({ error: "会话已失效，请重新登录" });
+        }
+        requestActors.set(req, { actorName: session.name, actorRole: session.role, actorId: session.accountId, bootstrap: session.bootstrap, trusted: !session.bootstrap });
+        if (session.bootstrap && !(req.path === "/api/accounts" && req.method === "POST")) {
+          finishAuth();
+          return res.status(403).json({ error: "Bootstrap 管理员只能创建首个可信管理员帐户" });
+        }
+        finishAuth();
+        return next();
+      }
     }
+    if (await legacyHeaderAuthAllowed()) {
+      const requestActor = legacyHeaderActor(req);
+      const roleAccessCode = requestActor ? expectedAccessCode(requestActor.actorRole) : undefined;
+      const providedAccessCode = decodeHeaderValue(req.header("x-access-code"));
+      if (requestActor && roleAccessCode && providedAccessCode === roleAccessCode) {
+        requestActors.set(req, requestActor);
+        finishAuth();
+        return next();
+      }
+    }
+    finishAuth();
+    return res.status(401).json({ error: "会话已失效，请重新登录" });
+  } finally {
+    finishAuth();
   }
-  return res.status(401).json({ error: "会话已失效，请重新登录" });
 }
 
 async function log(taskId: string | undefined, req: express.Request, action: string) {
@@ -671,23 +762,46 @@ app.post("/api/vis/current", async (req, res) => {
   }
 });
 
-app.get("/api/reviews", async (req, res) => {
-  const db = await reconcileStaleAiReviews();
+async function readRequestReviewSnapshot(req: express.Request) {
+  const metrics = requestMetrics(req);
+  const readStartedAt = performance.now();
+  try {
+    return createReviewSnapshot(await readDb(metrics));
+  } finally {
+    metrics.mark("reviewRead", performance.now() - readStartedAt);
+  }
+}
+
+function reviewProjectionSession(req: express.Request): ReviewSession {
   const requestActor = actor(req);
-  const identity = requestActor.actorId ?? requestActor.actorName;
-  const tasks = db.tasks
-    .filter((task) => canViewTask(requestActor.actorRole, task, identity, requestActor.trusted === true))
-    .map((task) => {
-      const activeIssues = effectiveIssuesForTask(db, task)
-        .filter((issue) => issue.submissionRound === task.submissionRound && !issue.excluded);
-      return {
-        ...normalizeAiOnlyTask(task),
-        frameCount: db.frames.filter((frame) => frame.taskId === task.id && frame.submissionRound === task.submissionRound).length,
-        issueCount: activeIssues.length,
-        mustFixCount: activeIssues.filter((issue) => issue.mustFix).length
-      };
+  return {
+    id: `request:${requestMetrics(req).requestId}`,
+    tokenHash: "request-projection",
+    role: requestActor.actorRole,
+    name: requestActor.actorName,
+    userId: requestActor.actorId ?? requestActor.actorName,
+    trusted: requestActor.trusted === true,
+    bootstrap: requestActor.bootstrap === true,
+    createdAt: new Date().toISOString(),
+    expiresAt: new Date().toISOString()
+  };
+}
+
+function scheduleReviewMaintenance(res: express.Response, maintenance: () => Promise<void>) {
+  res.once("finish", () => {
+    void maintenance().catch(() => {
+      console.error(JSON.stringify({ event: "review_snapshot_maintenance_failed" }));
     });
-  res.json(tasks);
+  });
+}
+
+app.get("/api/reviews", async (req, res) => {
+  const initialSnapshot = await readRequestReviewSnapshot(req);
+  const reconcileStartedAt = performance.now();
+  const reconciliation = reconcileStaleAiReviews(initialSnapshot);
+  requestMetrics(req).mark("reconcile", performance.now() - reconcileStartedAt);
+  scheduleReviewMaintenance(res, reconciliation.maintenance);
+  res.json(projectDashboard(reconciliation.snapshot, reviewProjectionSession(req)));
 });
 
 app.get("/api/reviews/:id", async (req, res) => {
@@ -697,8 +811,11 @@ app.get("/api/reviews/:id", async (req, res) => {
   } catch (error) {
     return res.status(400).json({ error: errorMessage(error) });
   }
-  const snapshot = await readDb();
-  const snapshotTask = snapshot.tasks.find((item) => item.id === req.params.id);
+  const initialSnapshot = await readRequestReviewSnapshot(req);
+  const reconcileStartedAt = performance.now();
+  const reconciliation = reconcileStaleAiReviews(initialSnapshot);
+  requestMetrics(req).mark("reconcile", performance.now() - reconcileStartedAt);
+  const snapshotTask = reconciliation.snapshot.database.tasks.find((item) => item.id === req.params.id);
   if (!snapshotTask) return res.status(404).json({ error: "任务不存在" });
   try {
     const requestActor = actor(req);
@@ -706,44 +823,12 @@ app.get("/api/reviews/:id", async (req, res) => {
   } catch (error) {
     return res.status(403).json({ error: errorMessage(error) });
   }
-  const snapshotRounds = reviewRounds(snapshot, snapshotTask);
+  const snapshotRounds = reviewSnapshotRounds(reconciliation.snapshot, snapshotTask);
   if (requestedRound !== undefined && !snapshotRounds.includes(requestedRound)) {
     return res.status(404).json({ error: "审核版本不存在" });
   }
-  const db = await reconcileStaleAiReviews();
-  const task = db.tasks.find((item) => item.id === req.params.id);
-  if (!task) return res.status(404).json({ error: "任务不存在" });
-  const baseIssues = baseIssuesForTask(db, task);
-  const effectiveIssues = effectiveIssuesForTask(db, task);
-  const rounds = reviewRounds(db, task);
-  const detailRound = requestedRound ?? task.submissionRound;
-  const activeRoundIssues = effectiveIssues.filter((issue) => issue.submissionRound === detailRound && !issue.excluded);
-  res.json({
-    task: normalizeAiOnlyTask(task),
-    submissions: db.submissions.filter((submission) => submission.taskId === task.id).sort((a, b) => a.submissionRound - b.submissionRound),
-    frames: db.frames.filter((frame) => frame.taskId === task.id && frame.submissionRound === detailRound).sort((a, b) => a.sortOrder - b.sortOrder),
-    results: db.results.filter((result) => result.taskId === task.id),
-    baseIssues,
-    effectiveIssues,
-    issues: effectiveIssues.filter((issue) => !issue.excluded),
-    issueModerations: taskIssueModerations(db, task.id),
-    issueCount: activeRoundIssues.length,
-    mustFixCount: activeRoundIssues.filter((issue) => issue.mustFix).length,
-    operationReviews: db.operationReviews.filter((review) => review.taskId === task.id).map((review) => ({ ...review, submissionRound: review.submissionRound ?? task.submissionRound ?? 1 })),
-    reviewReturns: db.reviewReturns.filter((reviewReturn) => reviewReturn.taskId === task.id),
-    finalReviewShares: db.finalReviewShares.filter((share) => share.taskId === task.id),
-    finalReviewAnnotations: db.finalReviewAnnotations
-      .filter((annotation) => (
-        annotation.taskId === task.id &&
-        annotation.submissionRound === detailRound &&
-        (annotation.status === "cancelled" || isSubmittedFinalReviewAnnotation(annotation))
-      ))
-      .map(safeFinalReviewAnnotation),
-    directorDecisions: db.directorDecisions.filter((decision) => decision.taskId === task.id).map((decision) => ({ ...decision, submissionRound: decision.submissionRound ?? task.submissionRound ?? 1 })),
-    rounds,
-    logs: db.logs.filter((item) => item.taskId === task.id),
-    job: safeReviewJob(latestReviewJob(db.jobs.filter((job) => job.taskId === task.id && job.submissionRound === task.submissionRound)))
-  });
+  scheduleReviewMaintenance(res, reconciliation.maintenance);
+  res.json(projectDetail(reconciliation.snapshot, reviewProjectionSession(req), req.params.id, requestedRound));
 });
 
 app.get("/api/reviews/:id/final-share", async (req, res) => {
@@ -1507,12 +1592,14 @@ function hasRecoverableAiReviewPublication(job: ReviewJob, recoveryTimeMs: numbe
   return !Number.isFinite(claimTimeMs) || claimTimeMs <= recoveryTimeMs - AI_REVIEW_PUBLICATION_CLAIM_MS;
 }
 
-export async function recoverPersistedAiReviewJobs() {
+export async function recoverPersistedAiReviewJobs(snapshotInput?: ReviewSnapshot | Database) {
   if (!usesVercelAiReviewQueue() || process.env.AI_REVIEW_DISABLE_BACKGROUND === "1") {
     return { attempted: 0, published: 0, failed: 0 };
   }
   const recoveryTimeMs = Date.now();
-  const snapshot = await readDb();
+  const snapshot = snapshotInput
+    ? "database" in snapshotInput ? snapshotInput.database : snapshotInput
+    : await readDb();
   const hasRecoverableJob = snapshot.jobs.some((job) => (
     job.status === "queued" &&
     hasRecoverableAiReviewPublication(job, recoveryTimeMs) &&
@@ -1842,41 +1929,62 @@ async function setTaskStatus(id: string, status: ReviewTask["status"], action?: 
   });
 }
 
-async function reconcileStaleAiReviews() {
-  await recoverPersistedAiReviewJobs();
-  const db = await readDb();
-  const staleTasks = db.tasks.filter((task) => isStaleAiReview(task, db.results, db.jobs));
-  if (staleTasks.length === 0) return db;
-  return mutateDb((currentDb) => {
-    currentDb.tasks.forEach((task) => {
-      if (!isStaleAiReview(task, currentDb.results, currentDb.jobs)) return;
-      const failedAt = now();
-      task.status = "ai_review_failed";
-      task.updatedAt = failedAt;
-      const activeJob = latestReviewJob(currentDb.jobs.filter((job) => (
-        job.taskId === task.id &&
-        job.submissionRound === task.submissionRound &&
-        (job.status === "queued" || job.status === "running")
-      )));
-      if (activeJob) {
-        activeJob.status = "failed";
-        activeJob.stage = "failed";
-        activeJob.error = "AI 初审超时，请重新发起";
-        activeJob.updatedAt = failedAt;
-        activeJob.finishedAt = failedAt;
-        delete activeJob.leaseExpiresAt;
-        delete activeJob.leaseToken;
-      }
-      currentDb.logs.unshift({
-        id: uid("log"),
-        taskId: task.id,
-        actorName: "System",
-        actorRole: "管理员",
-        action: "AI 初审超时，请刷新后重新发起",
-        createdAt: failedAt
+function reconcileStaleAiReviews(snapshot: ReviewSnapshot) {
+  const database = structuredClone(snapshot.database);
+  const recoveryTimeMs = Date.now();
+  const staleTasks = database.tasks.filter((task) => (
+    isStaleAiReview(task, database.results, database.jobs) &&
+    !hasPendingPublicationRecovery(database, task, recoveryTimeMs)
+  ));
+  const observedVersions = new Map(staleTasks.map((task) => [task.id, task.updatedAt]));
+  staleTasks.forEach((task) => applyStaleAiReviewFailure(database, task));
+  return {
+    snapshot: createReviewSnapshot(database, snapshot.readAt),
+    maintenance: async () => {
+      await recoverPersistedAiReviewJobs(snapshot);
+      if (observedVersions.size === 0) return;
+      await mutateDb((currentDb) => {
+        currentDb.tasks.forEach((task) => {
+          if (task.updatedAt !== observedVersions.get(task.id)) return;
+          if (!isStaleAiReview(task, currentDb.results, currentDb.jobs)) return;
+          applyStaleAiReviewFailure(currentDb, task);
+        });
       });
-    });
-    return currentDb;
+    }
+  };
+}
+
+function hasPendingPublicationRecovery(db: Database, task: ReviewTask, recoveryTimeMs: number) {
+  if (!usesVercelAiReviewQueue() || process.env.AI_REVIEW_DISABLE_BACKGROUND === "1") return false;
+  const latest = latestReviewJob(db.jobs.filter((job) => job.taskId === task.id && job.submissionRound === task.submissionRound));
+  return Boolean(latest && latest.status === "queued" && hasRecoverableAiReviewPublication(latest, recoveryTimeMs));
+}
+
+function applyStaleAiReviewFailure(db: Database, task: ReviewTask) {
+  const failedAt = now();
+  task.status = "ai_review_failed";
+  task.updatedAt = failedAt;
+  const activeJob = latestReviewJob(db.jobs.filter((job) => (
+    job.taskId === task.id &&
+    job.submissionRound === task.submissionRound &&
+    (job.status === "queued" || job.status === "running")
+  )));
+  if (activeJob) {
+    activeJob.status = "failed";
+    activeJob.stage = "failed";
+    activeJob.error = "AI 初审超时，请重新发起";
+    activeJob.updatedAt = failedAt;
+    activeJob.finishedAt = failedAt;
+    delete activeJob.leaseExpiresAt;
+    delete activeJob.leaseToken;
+  }
+  db.logs.unshift({
+    id: uid("log"),
+    taskId: task.id,
+    actorName: "System",
+    actorRole: "管理员",
+    action: "AI 初审超时，请刷新后重新发起",
+    createdAt: failedAt
   });
 }
 
