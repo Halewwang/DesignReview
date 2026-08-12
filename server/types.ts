@@ -259,6 +259,17 @@ export type ReviewSession = {
   trusted?: boolean;
 };
 
+export type TrustedReviewSession = {
+  id: string;
+  tokenHash: string;
+  accountId: string;
+  role: Role;
+  name: string;
+  bootstrap: boolean;
+  createdAt: string;
+  expiresAt: string;
+};
+
 export type ReviewJobStage = "queued" | "preparing" | "exporting" | "analyzing" | "reporting" | "succeeded" | "failed" | "cancelled";
 
 export type ReviewJob = {

@@ -279,6 +279,15 @@ export async function readSessions(): Promise<ReviewSession[]> {
   return normalizeSessions((await readDb()).sessions);
 }
 
+export async function deleteLegacySessionStore(): Promise<boolean> {
+  const removedDirectValue = await deleteStoreValue("sessions");
+  if (databaseUrl()) return removedDirectValue !== undefined;
+  const targetPath = sessionsPath();
+  if (!fs.existsSync(targetPath)) return removedDirectValue !== undefined;
+  fs.rmSync(targetPath);
+  return true;
+}
+
 export async function readStoreValue<T>(key: string): Promise<T | undefined> {
   assertStoreKey(key);
   const url = databaseUrl();
@@ -362,6 +371,42 @@ export async function deleteStoreValue<T>(key: string): Promise<T | undefined> {
   }));
 }
 
+export async function consumeStoreValue<T>(key: string, relatedKeysForValue: (value: T) => string[] = () => []): Promise<T | undefined> {
+  assertStoreKey(key);
+  assertDurableMutationStorage();
+  const url = databaseUrl();
+  if (url) {
+    await ensurePostgresSchema(url);
+    return withPostgresWriteClient(url, (sql) => runPostgresStorageTransaction(sql, async (transactionSql) => {
+      await transactionSql`select pg_advisory_xact_lock(hashtext(${key}))`;
+      const rows = await transactionSql`delete from emke_design_review_store where key = ${key} returning value`;
+      const value = rows[0]?.value as T | undefined;
+      if (value === undefined) return undefined;
+      const relatedKeys = sortStoreKeys([...new Set(relatedKeysForValue(value))].filter((relatedKey) => relatedKey !== key));
+      relatedKeys.forEach((relatedKey) => assertStoreKey(relatedKey));
+      for (const relatedKey of relatedKeys) {
+        await transactionSql`select pg_advisory_xact_lock(hashtext(${relatedKey}))`;
+        await transactionSql`delete from emke_design_review_store where key = ${relatedKey}`;
+      }
+      return value;
+    }));
+  }
+  return enqueueDirectStoreMutation(() => withDirectStoreLock(() => {
+    recoverDirectStoreTransaction();
+    const value = readDirectStoreValue<T>(key);
+    if (value === undefined) return undefined;
+    const relatedKeys = sortStoreKeys([...new Set(relatedKeysForValue(value))].filter((relatedKey) => relatedKey !== key));
+    relatedKeys.forEach((relatedKey) => assertStoreKey(relatedKey));
+    const normalizedKeys = sortStoreKeys([key, ...relatedKeys]);
+    const initialValues = new Map<string, unknown>(normalizedKeys.map((storeValueKey) => [storeValueKey, readDirectStoreValue(storeValueKey)]));
+    const values = new Map(initialValues);
+    const changed = new Set(normalizedKeys);
+    normalizedKeys.forEach((storeValueKey) => values.delete(storeValueKey));
+    persistLocalDirectStoreChanges(normalizedKeys, initialValues, values, changed);
+    return value;
+  }));
+}
+
 export async function listStoreKeys(prefix: string): Promise<string[]> {
   assertStoreKey(prefix, true);
   const url = databaseUrl();
@@ -392,7 +437,7 @@ export async function listStoreKeys(prefix: string): Promise<string[]> {
  * document is deliberately never involved in this boundary.
  */
 export async function mutateDirectStore<T>(keys: string[], mutator: (transaction: DirectStoreTransaction) => T | Promise<T>): Promise<T> {
-  const normalizedKeys = [...new Set(keys)].sort();
+  const normalizedKeys = sortStoreKeys([...new Set(keys)]);
   if (normalizedKeys.length === 0) throw new Error("直接存储事务至少需要一个键");
   normalizedKeys.forEach((key) => assertStoreKey(key));
   assertDurableMutationStorage();
@@ -433,42 +478,54 @@ export async function mutateDirectStore<T>(keys: string[], mutator: (transaction
     const transaction = directStoreTransaction(normalizedKeys, values, changed);
     const result = await mutator(transaction);
     if (changed.size === 0) return result;
-    const journalChanges: DirectStoreJournalChange[] = [];
-    for (const key of normalizedKeys) {
-      if (!changed.has(key)) continue;
-      journalChanges.push({
-        key,
-        beforeExists: initialValueKeys.has(key),
-        before: initialValues.get(key),
-        afterExists: values.has(key),
-        after: values.get(key)
-      });
-    }
-    const journal: DirectStoreJournal = {
-      version: 1,
-      state: "prepared",
-      changes: journalChanges
-    };
-    writeDirectStoreJournal(journal);
-    try {
-      applyDirectStoreJournal(journal, "after");
-      journal.state = "committed";
-      writeDirectStoreJournal(journal);
-    } catch (error) {
-      try {
-        recoverDirectStoreTransaction();
-      } catch {
-        // The prepared journal is intentionally retained for the next safe recovery attempt.
-      }
-      throw error;
-    }
-    try {
-      deleteDirectStoreJournal();
-    } catch {
-      // A committed journal is safe to replay during the next direct-store operation.
-    }
+    persistLocalDirectStoreChanges(normalizedKeys, initialValues, values, changed, initialValueKeys);
     return result;
   }));
+}
+
+function sortStoreKeys(keys: string[]) {
+  const priority = (key: string) => key.startsWith("session:") ? 0 : key.startsWith("session-account:") ? 1 : 2;
+  return keys.sort((left, right) => priority(left) - priority(right) || left.localeCompare(right));
+}
+
+function persistLocalDirectStoreChanges(
+  normalizedKeys: string[],
+  initialValues: Map<string, unknown>,
+  values: Map<string, unknown>,
+  changed: Set<string>,
+  knownInitialValueKeys?: Set<string>
+) {
+  const initialValueKeys = knownInitialValueKeys ?? new Set(normalizedKeys.filter((key) => initialValues.get(key) !== undefined));
+  const journalChanges: DirectStoreJournalChange[] = [];
+  for (const key of normalizedKeys) {
+    if (!changed.has(key)) continue;
+    journalChanges.push({
+      key,
+      beforeExists: initialValueKeys.has(key),
+      before: initialValues.get(key),
+      afterExists: values.has(key),
+      after: values.get(key)
+    });
+  }
+  const journal: DirectStoreJournal = { version: 1, state: "prepared", changes: journalChanges };
+  writeDirectStoreJournal(journal);
+  try {
+    applyDirectStoreJournal(journal, "after");
+    journal.state = "committed";
+    writeDirectStoreJournal(journal);
+  } catch (error) {
+    try {
+      recoverDirectStoreTransaction();
+    } catch {
+      // The prepared journal is intentionally retained for the next safe recovery attempt.
+    }
+    throw error;
+  }
+  try {
+    deleteDirectStoreJournal();
+  } catch {
+    // A committed journal is safe to replay during the next direct-store operation.
+  }
 }
 
 function directStoreTransaction(keys: string[], values: Map<string, unknown>, changed: Set<string>): DirectStoreTransaction {

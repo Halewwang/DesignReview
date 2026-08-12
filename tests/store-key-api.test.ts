@@ -301,6 +301,33 @@ describe("direct store keys in local mode", () => {
     fsyncSpy.mockRestore();
     await expect(store.writeStoreValue("account:sync-before-rename", { id: "sync-before-rename" })).resolves.toBeUndefined();
   });
+
+  it("rolls back both a consumed value and its related index when local cleanup fails", async () => {
+    const store = await loadLocalStore();
+    const sessionKey = "session:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const indexKey = "session-account:designer.hale:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    await store.writeStoreValue(sessionKey, { accountId: "designer.hale", tokenHash: "a".repeat(64) });
+    await store.writeStoreValue(indexKey, { tokenHash: "a".repeat(64) });
+    const indexPath = path.join(path.dirname(process.env.REVIEWS_DB_PATH!), "store", `${Buffer.from(indexKey).toString("base64url")}.json`);
+    const originalRemove = fs.rmSync;
+    let failed = false;
+    const removeSpy = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+      if (!failed && path.resolve(String(target)) === path.resolve(indexPath)) {
+        failed = true;
+        throw new Error("simulated related-index cleanup failure");
+      }
+      return originalRemove(target, options);
+    });
+
+    await expect(store.consumeStoreValue(sessionKey, () => [indexKey])).rejects.toThrow("simulated related-index cleanup failure");
+    removeSpy.mockRestore();
+    expect(await store.readStoreValue(sessionKey)).toMatchObject({ accountId: "designer.hale" });
+    expect(await store.readStoreValue(indexKey)).toMatchObject({ tokenHash: "a".repeat(64) });
+
+    await expect(store.consumeStoreValue(sessionKey, () => [indexKey])).resolves.toMatchObject({ accountId: "designer.hale" });
+    expect(await store.readStoreValue(sessionKey)).toBeUndefined();
+    expect(await store.readStoreValue(indexKey)).toBeUndefined();
+  });
 });
 
 const postgresMock = vi.hoisted(() => ({
@@ -309,6 +336,7 @@ const postgresMock = vi.hoisted(() => ({
   queries: [] as string[],
   keyLockTails: new Map<string, Promise<void>>(),
   failTransactionInsertAt: undefined as number | undefined,
+  failTransactionDeleteAt: undefined as number | undefined,
   beginBarrier: undefined as undefined | {
     participants: number;
     arrivals: number;
@@ -347,6 +375,7 @@ async function loadPostgresStore() {
   postgresMock.queries.length = 0;
   postgresMock.keyLockTails.clear();
   postgresMock.failTransactionInsertAt = undefined;
+  postgresMock.failTransactionDeleteAt = undefined;
   postgresMock.beginBarrier = undefined;
   postgresMock.factory.mockReset();
   postgresMock.factory.mockImplementation(() => {
@@ -355,7 +384,7 @@ async function loadPostgresStore() {
       end: ReturnType<typeof vi.fn>;
       json: (value: unknown) => unknown;
     };
-    type TransactionState = { releases: Array<() => void>; values: Map<string, unknown>; insertCount: number; lockCount: number };
+    type TransactionState = { releases: Array<() => void>; values: Map<string, unknown>; insertCount: number; deleteCount: number; lockCount: number };
     const makeSql = (transaction?: TransactionState): SqlMock => {
       const sql = vi.fn(async (strings: unknown, ...values: unknown[]) => {
         const text = queryText(strings);
@@ -376,6 +405,9 @@ async function loadPostgresStore() {
           return [...(transaction?.values ?? postgresMock.values).keys()].filter((key) => key.startsWith(prefix)).sort().map((key) => ({ key }));
         }
         if (text.startsWith("delete from emke_design_review_store")) {
+          if (transaction && postgresMock.failTransactionDeleteAt !== undefined && ++transaction.deleteCount === postgresMock.failTransactionDeleteAt) {
+            throw new Error("simulated related Postgres delete failure");
+          }
           const key = values[0] as string;
           const targetValues = transaction?.values ?? postgresMock.values;
           const value = targetValues.get(key);
@@ -407,7 +439,7 @@ async function loadPostgresStore() {
         }
         await barrier.promise;
       }
-      const transaction: TransactionState = { releases: [], values: new Map(postgresMock.values), insertCount: 0, lockCount: 0 };
+      const transaction: TransactionState = { releases: [], values: new Map(postgresMock.values), insertCount: 0, deleteCount: 0, lockCount: 0 };
       try {
         const result = await callback(makeSql(transaction));
         postgresMock.values.clear();
@@ -502,5 +534,18 @@ describe("direct store keys in Postgres mode", () => {
 
     expect(await store.readStoreValue("account:atomic.admin")).toBeUndefined();
     expect(await store.readStoreValue("trusted-accounts:initialized")).toBeUndefined();
+  });
+
+  it("rolls back a consumed Postgres value when related-index deletion fails", async () => {
+    const store = await loadPostgresStore();
+    const sessionKey = `session:${"b".repeat(64)}`;
+    const indexKey = `session-account:designer.hale:${"b".repeat(64)}`;
+    await store.writeStoreValue(sessionKey, { accountId: "designer.hale", tokenHash: "b".repeat(64) });
+    await store.writeStoreValue(indexKey, { tokenHash: "b".repeat(64) });
+    postgresMock.failTransactionDeleteAt = 2;
+
+    await expect(store.consumeStoreValue(sessionKey, () => [indexKey])).rejects.toThrow("simulated related Postgres delete failure");
+    expect(await store.readStoreValue(sessionKey)).toMatchObject({ accountId: "designer.hale" });
+    expect(await store.readStoreValue(indexKey)).toMatchObject({ tokenHash: "b".repeat(64) });
   });
 });

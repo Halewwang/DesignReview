@@ -3,9 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { app, drainAiReviewJobsForTest } from "../server/index";
-import { createEmptyDb, getStorageMode, isDurableStorage, mutateDb, readDb, readSessions } from "../server/db";
+import { createEmptyDb, getStorageMode, isDurableStorage, mutateDb, readDb, readSessions, readStoreValue, writeStoreValue } from "../server/db";
 import { hashAccessCode } from "../server/services/accessCodeHash";
 import { createTrustedAccount } from "../server/services/trustedAccounts";
+import { sessionKey, setSessionStoreObserverForTest } from "../server/services/sessionStore";
 import { startTestApiServer } from "./helpers/testApiServer";
 
 let testApi: Awaited<ReturnType<typeof startTestApiServer>>;
@@ -103,6 +104,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  setSessionStoreObserverForTest(undefined);
   await drainAiReviewJobsForTest();
   delete process.env.AI_REVIEW_DISABLE_BACKGROUND;
   delete process.env.AI_REVIEW_BACKGROUND_DELAY_MS;
@@ -112,6 +114,8 @@ afterEach(async () => {
 describe("API validation and health", () => {
   it("issues and revokes an opaque server-owned session", async () => {
     process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "0";
+    const sessionOperations: string[] = [];
+    setSessionStoreObserverForTest((operation) => sessionOperations.push(operation));
     const access = await openTrustedSession("设计师", "Hale", "hale.user");
 
     expect(access.status).toBe(200);
@@ -123,11 +127,22 @@ describe("API validation and health", () => {
       expiresAt: expect.any(String)
     });
     expect(access.body.session).not.toHaveProperty("accessCode");
+    expect(sessionOperations).toEqual(["create"]);
 
     const authorization = { Authorization: `Bearer ${access.body.session.token}` };
+    sessionOperations.length = 0;
     expect((await testRequest().get("/api/reviews").set(authorization)).status).toBe(200);
+    expect(sessionOperations).toEqual(["read"]);
+    sessionOperations.length = 0;
     expect((await testRequest().delete("/api/session").set(authorization)).status).toBe(200);
+    expect(sessionOperations).toEqual(["consume"]);
+    sessionOperations.length = 0;
+    expect((await testRequest().delete("/api/session").set(authorization)).status).toBe(200);
+    expect(sessionOperations).toEqual(["consume"]);
+    sessionOperations.length = 0;
     expect((await testRequest().get("/api/reviews").set(authorization)).status).toBe(401);
+    expect(sessionOperations).toEqual(["read"]);
+    setSessionStoreObserverForTest(undefined);
   });
 
   it("keeps session writes out of the review document", async () => {
@@ -194,10 +209,9 @@ describe("API validation and health", () => {
   it.each(["设计总监", "未知角色"])("rejects a persisted bearer session with the unsupported %s role", async (role) => {
     process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "0";
     const token = await issueSession("设计师", "Legacy User");
-    const sessionsPath = path.join(path.dirname(process.env.REVIEWS_DB_PATH!), "sessions.json");
-    const sessions = JSON.parse(fs.readFileSync(sessionsPath, "utf8"));
-    sessions[0].role = role;
-    fs.writeFileSync(sessionsPath, JSON.stringify(sessions, null, 2));
+    const key = sessionKey(token);
+    const session = await readStoreValue<Record<string, unknown>>(key);
+    await writeStoreValue(key, { ...session, role });
 
     const response = await testRequest()
       .get("/api/reviews")

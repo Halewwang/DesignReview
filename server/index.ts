@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import dotenv from "dotenv";
 import express from "express";
-import { ensureReviewSubmission, getStorageMode, isDurableStorage, mutateDb, mutateSessions, now, readDb, readSessions, uid, type Database } from "./db.js";
+import { ensureReviewSubmission, getStorageMode, isDurableStorage, mutateDb, now, readDb, uid, type Database } from "./db.js";
 import { getFrameImages, parseFigmaUrl, readFileStructure } from "./services/figma.js";
 import { loadBrandStandardAsync, parseMarkdownSections, saveUploadedBrandStandardAsync } from "./services/vis.js";
 import { aiReviewExecutionTimeoutMs, getAiProviderConfig, getAiProviderConfigAsync, getDefaultAiModel, getDefaultAiModelAsync, resolveAiIssueFrame, runAiReview, runWithDeadline, saveAiProviderConfigAsync, toReviewIssue } from "./services/aiReview.js";
@@ -16,6 +16,7 @@ import { DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET } from "../src/shared/uploads.
 import { clientDatabaseErrorMessage, isTransientDatabaseError } from "./services/databaseErrors.js";
 import { hashAccessCode, verifyAccessCodeWithFallback } from "./services/accessCodeHash.js";
 import { createFirstTrustedAdministrator, hasActiveTrustedAdministrator, readTrustedAccount, trustedAccountsInitialized } from "./services/trustedAccounts.js";
+import { consumeSession, createSession, purgeLegacySessionsIfInitialized, readSession } from "./services/sessionStore.js";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
 import { issueSubmissionRound, parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
 import { assertCanAppendOperationReview, executeWorkflowAction, parseOperationReviewInput, parseWorkflowActionInput, resolveOpenDesignReturn, revokeFinalReviewShares, ReviewLifecycleRequestError } from "./services/reviewLifecycle.js";
@@ -80,10 +81,6 @@ function bearerToken(req: express.Request) {
   return authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
 }
 
-function hashSessionToken(token: string) {
-  return crypto.createHash("sha256").update(token).digest("hex");
-}
-
 function matchesPlainSecret(provided: string, expected: string) {
   const providedBytes = Buffer.from(provided);
   const expectedBytes = Buffer.from(expected);
@@ -105,17 +102,15 @@ function expectedAccessCode(role: Role) {
 }
 
 async function requireAccess(req: express.Request, res: express.Response, next: express.NextFunction) {
-  if (req.path === "/api/access" || req.path === "/api/health") return next();
+  if (req.path === "/api/access" || req.path === "/api/health" || (req.path === "/api/session" && req.method === "DELETE")) return next();
   const token = bearerToken(req);
   if (token) {
-    const sessions = await readSessions();
-    const session = sessions.find((item) => item.tokenHash === hashSessionToken(token) && Date.parse(item.expiresAt) > Date.now());
+    const session = await readSession(token);
     if (session && isClientRole(session.role)) {
-      const initialized = await trustedAccountsInitialized();
-      if ((session.bootstrap || !session.trusted) && initialized) {
+      if (session.bootstrap && await trustedAccountsInitialized()) {
         return res.status(401).json({ error: "会话已失效，请重新登录" });
       }
-      requestActors.set(req, { actorName: session.name, actorRole: session.role, actorId: session.userId, bootstrap: session.bootstrap === true });
+      requestActors.set(req, { actorName: session.name, actorRole: session.role, actorId: session.accountId, bootstrap: session.bootstrap });
       if (session.bootstrap && !(req.path === "/api/accounts" && req.method === "POST")) {
         return res.status(403).json({ error: "Bootstrap 管理员只能创建首个可信管理员帐户" });
       }
@@ -446,20 +441,14 @@ app.post("/api/access", async (req, res) => {
   const createdAt = now();
   const expiresAt = new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString();
   try {
-    await mutateSessions((sessions) => {
-      const activeSessions = sessions.filter((item) => Date.parse(item.expiresAt) > Date.now());
-      sessions.splice(0, sessions.length, ...activeSessions);
-      sessions.push({
-        id: uid("session"),
-        tokenHash: hashSessionToken(token),
-        role: identity.role,
-        name: identity.name,
-        userId: identity.accountId,
-        createdAt,
-        expiresAt,
-        bootstrap: identity.bootstrap,
-        trusted: !identity.bootstrap
-      });
+    await createSession(token, {
+      id: uid("session"),
+      accountId: identity.accountId,
+      role: identity.role,
+      name: identity.name,
+      createdAt,
+      expiresAt,
+      bootstrap: identity.bootstrap
     });
     res.json({ session: { token, accountId: identity.accountId, name: identity.name, role: identity.role, expiresAt } });
   } catch (error) {
@@ -482,6 +471,7 @@ app.post("/api/accounts", async (req, res) => {
       legacyAliases: Array.isArray(req.body?.legacyAliases) ? req.body.legacyAliases : [],
       createdById: requestActor.actorId ?? "admin"
     });
+    await purgeLegacySessionsIfInitialized().catch(() => false);
     const { publicTrustedAccount } = await import("./services/trustedAccounts.js");
     return res.status(201).json({ account: publicTrustedAccount(account) });
   } catch (error) {
@@ -491,13 +481,7 @@ app.post("/api/accounts", async (req, res) => {
 
 app.delete("/api/session", async (req, res) => {
   const token = bearerToken(req);
-  if (token) {
-    const tokenHash = hashSessionToken(token);
-    await mutateSessions((sessions) => {
-      const remainingSessions = sessions.filter((item) => item.tokenHash !== tokenHash);
-      sessions.splice(0, sessions.length, ...remainingSessions);
-    });
-  }
+  if (token) await consumeSession(token);
   res.json({ ok: true });
 });
 
