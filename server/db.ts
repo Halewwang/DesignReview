@@ -52,6 +52,11 @@ export type DirectStoreTransaction = {
   delete(key: string): void;
 };
 
+export type DatabaseStoreTransaction = {
+  database: Database;
+  store: DirectStoreTransaction;
+};
+
 type DirectStoreJournalChange = {
   key: string;
   beforeExists: boolean;
@@ -140,6 +145,10 @@ function sessionsPath() {
 
 function directStoreDirectory() {
   return path.join(path.dirname(dbPath()), "store");
+}
+
+function localMediaDirectory() {
+  return path.join(path.dirname(dbPath()), "media");
 }
 
 function bundledDbPath() {
@@ -307,7 +316,10 @@ export async function readStoreValue<T>(key: string): Promise<T | undefined> {
     });
   }
 
-  if (key === storeKey) return readReviewStoreValue<T>();
+  if (key === storeKey) return enqueueDirectStoreRead(() => withDirectStoreLock(() => {
+    recoverDirectStoreTransaction();
+    return readReviewStoreValue<T>();
+  }));
   return enqueueDirectStoreRead(() => withDirectStoreLock(() => {
     recoverDirectStoreTransaction();
     return readDirectStoreValue<T>(key);
@@ -434,6 +446,7 @@ export async function listStoreKeys(prefix: string): Promise<string[]> {
         .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
         .flatMap((entry) => decodeDirectStoreKey(entry.name))
       : [];
+    keys.push(...listLocalMediaKeys());
     if (storeKey.startsWith(prefix) && fs.existsSync(dbPath())) keys.push(storeKey);
     return [...new Set(keys)].filter((key) => key.startsWith(prefix)).sort();
   }));
@@ -491,8 +504,84 @@ export async function mutateDirectStore<T>(keys: string[], mutator: (transaction
   }));
 }
 
+/**
+ * Applies review-core and direct-key changes as one durable storage operation.
+ * This is intentionally reserved for media cleanup paths that must prove a
+ * frame no longer references a direct media record before removing it.
+ */
+export async function mutateDbWithStore<T>(keys: string[], mutator: (transaction: DatabaseStoreTransaction) => T | Promise<T>): Promise<T> {
+  const normalizedKeys = sortStoreKeys([...new Set(keys)]);
+  if (normalizedKeys.some((key) => key === storeKey)) throw new Error("核心审核记录由数据库事务管理");
+  normalizedKeys.forEach((key) => assertStoreKey(key));
+  assertDurableMutationStorage();
+  const url = databaseUrl();
+  if (url) {
+    await ensurePostgresSchema(url);
+    return withPostgresWriteClient(url, (sql) => runPostgresStorageTransaction(sql, async (transactionSql) => {
+      const lockedKeys = sortStoreKeys([storeKey, ...normalizedKeys]);
+      const values = new Map<string, unknown>();
+      let database: Database | undefined;
+      for (const key of lockedKeys) {
+        await transactionSql`select pg_advisory_xact_lock(hashtext(${key}))`;
+        const rows = await transactionSql`select value from emke_design_review_store where key = ${key} limit 1 for update`;
+        if (key === storeKey) database = migrateDatabaseForStorage(rows[0]?.value).database;
+        else values.set(key, rows[0]?.value);
+      }
+      const currentDatabase = database ?? createEmptyDb();
+      const beforeDatabase = structuredClone(currentDatabase);
+      const changed = new Set<string>();
+      const store = directStoreTransaction(normalizedKeys, values, changed);
+      const result = await mutator({ database: currentDatabase, store });
+      const persistedDatabase = migrateDatabaseForStorage(currentDatabase).database;
+      if (!isDeepStrictEqual(beforeDatabase, persistedDatabase)) {
+        await transactionSql`
+          insert into emke_design_review_store (key, value, updated_at)
+          values (${storeKey}, ${transactionSql.json(persistedDatabase as postgres.JSONValue)}, now())
+          on conflict (key) do update set value = excluded.value, updated_at = now()
+        `;
+      }
+      for (const key of changed) {
+        const value = values.get(key);
+        if (value === undefined) await transactionSql`delete from emke_design_review_store where key = ${key}`;
+        else await transactionSql`
+          insert into emke_design_review_store (key, value, updated_at)
+          values (${key}, ${transactionSql.json(value as postgres.JSONValue)}, now())
+          on conflict (key) do update set value = excluded.value, updated_at = now()
+        `;
+      }
+      return result;
+    }));
+  }
+  const runMutation = () => enqueueDirectStoreMutation(() => withDirectStoreLock(async () => {
+    recoverDirectStoreTransaction();
+    const currentMigration = migrateDatabaseForStorage(readReviewStoreValue<Database>());
+    const database = currentMigration.database;
+    const beforeDatabase = structuredClone(database);
+    const values = new Map<string, unknown>(normalizedKeys.map((key) => [key, readDirectStoreValue(key)]));
+    const initialValues = new Map(values);
+    const initialValueKeys = new Set(normalizedKeys.filter((key) => initialValues.get(key) !== undefined));
+    const changed = new Set<string>();
+    const store = directStoreTransaction(normalizedKeys, values, changed);
+    const result = await mutator({ database, store });
+    const persistedDatabase = migrateDatabaseForStorage(database).database;
+    const allKeys = [storeKey, ...normalizedKeys];
+    const allValues = new Map<string, unknown>([[storeKey, persistedDatabase], ...values]);
+    const allInitialValues = new Map<string, unknown>([[storeKey, beforeDatabase], ...initialValues]);
+    const allInitialValueKeys = new Set<string>([storeKey, ...initialValueKeys]);
+    const allChanged = new Set(changed);
+    if (currentMigration.changed || !isDeepStrictEqual(beforeDatabase, persistedDatabase)) allChanged.add(storeKey);
+    if (allChanged.size > 0) {
+      persistLocalDirectStoreChanges(allKeys, allInitialValues, allValues, allChanged, allInitialValueKeys);
+    }
+    return result;
+  }));
+  const result = mutationQueue.then(runMutation, runMutation);
+  mutationQueue = result.catch(() => undefined);
+  return result;
+}
+
 function sortStoreKeys(keys: string[]) {
-  const priority = (key: string) => key.startsWith("session:") ? 0 : key.startsWith("session-account:") ? 1 : 2;
+  const priority = (key: string) => key === storeKey ? 0 : key.startsWith("session:") ? 1 : key.startsWith("session-account:") ? 2 : 3;
   return keys.sort((left, right) => priority(left) - priority(right) || left.localeCompare(right));
 }
 
@@ -565,7 +654,17 @@ function assertStoreKey(key: string, allowEmpty = false) {
 }
 
 function directStorePath(key: string) {
+  if (key === storeKey) return dbPath();
+  const mediaKey = mediaStoreKeySegments(key);
+  if (key.startsWith("media:") && !mediaKey) throw new Error("媒体存储键格式无效");
+  if (mediaKey) return path.join(localMediaDirectory(), mediaKey.taskId, mediaKey.frameId, `${mediaKey.variant}.json`);
   return path.join(directStoreDirectory(), `${Buffer.from(key).toString("base64url")}.json`);
+}
+
+function mediaStoreKeySegments(key: string): { taskId: string; frameId: string; variant: "thumbnail" | "exported" } | undefined {
+  const match = /^media:([A-Za-z0-9][A-Za-z0-9._-]{0,127}):([A-Za-z0-9][A-Za-z0-9._-]{0,127}):(thumbnail|exported)$/.exec(key);
+  if (!match) return undefined;
+  return { taskId: match[1], frameId: match[2], variant: match[3] as "thumbnail" | "exported" };
 }
 
 function directStoreTransactionJournalPath() {
@@ -709,8 +808,26 @@ function ensureDirectStoreDirectory() {
   }
 }
 
+function ensureDirectStoreFileDirectory(targetPath: string) {
+  const directory = path.dirname(targetPath);
+  const missingDirectories: string[] = [];
+  let current = directory;
+  while (!fs.existsSync(current)) {
+    missingDirectories.unshift(current);
+    const parent = path.dirname(current);
+    if (parent === current) throw new Error("本机存储目录不可用");
+    current = parent;
+  }
+  for (const missingDirectory of missingDirectories) {
+    fs.mkdirSync(missingDirectory, { mode: 0o700 });
+    fsyncDirectory(path.dirname(missingDirectory));
+    fsyncDirectory(missingDirectory);
+  }
+}
+
 function writeDirectStoreFile(targetPath: string, value: unknown) {
   ensureDirectStoreDirectory();
+  ensureDirectStoreFileDirectory(targetPath);
   const tempPath = `${targetPath}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   let fileDescriptor: number | undefined;
   try {
@@ -732,7 +849,34 @@ function writeDirectStoreFile(targetPath: string, value: unknown) {
 
 function deleteDirectStoreFile(targetPath: string) {
   fs.rmSync(targetPath);
-  fsyncDirectory(path.dirname(targetPath));
+  const parentDirectory = path.dirname(targetPath);
+  fsyncDirectory(parentDirectory);
+  removeEmptyLocalMediaAncestors(parentDirectory);
+}
+
+/**
+ * A direct media record is nested by task/frame.  After durable file removal,
+ * remove only empty frame and task directories, syncing each parent change.
+ * The media root itself remains as the stable traversal boundary for recovery.
+ */
+function removeEmptyLocalMediaAncestors(startDirectory: string) {
+  const mediaRoot = path.resolve(localMediaDirectory());
+  let directory = path.resolve(startDirectory);
+  while (directory !== mediaRoot && path.dirname(directory) !== directory && path.relative(mediaRoot, directory) && !path.relative(mediaRoot, directory).startsWith(`..${path.sep}`) && path.relative(mediaRoot, directory) !== "..") {
+    try {
+      if (fs.readdirSync(directory).length !== 0) return;
+      const parentDirectory = path.dirname(directory);
+      fs.rmdirSync(directory);
+      fsyncDirectory(parentDirectory);
+      directory = parentDirectory;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        directory = path.dirname(directory);
+        continue;
+      }
+      return;
+    }
+  }
 }
 
 function fsyncDirectory(directory: string) {
@@ -752,6 +896,26 @@ function decodeDirectStoreKey(fileName: string): string[] {
   } catch {
     return [];
   }
+}
+
+function listLocalMediaKeys() {
+  const root = localMediaDirectory();
+  if (!fs.existsSync(root)) return [];
+  const keys: string[] = [];
+  for (const taskEntry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!taskEntry.isDirectory() || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(taskEntry.name)) continue;
+    const taskDirectory = path.join(root, taskEntry.name);
+    for (const frameEntry of fs.readdirSync(taskDirectory, { withFileTypes: true })) {
+      if (!frameEntry.isDirectory() || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(frameEntry.name)) continue;
+      const frameDirectory = path.join(taskDirectory, frameEntry.name);
+      for (const variant of ["thumbnail", "exported"] as const) {
+        if (fs.existsSync(path.join(frameDirectory, `${variant}.json`))) {
+          keys.push(`media:${taskEntry.name}:${frameEntry.name}:${variant}`);
+        }
+      }
+    }
+  }
+  return keys;
 }
 
 function readReviewStoreValue<T>() {

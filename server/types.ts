@@ -48,6 +48,48 @@ export type ReviewSubmission = {
   createdAt: string;
 };
 
+export type ReviewMediaRef = {
+  id: string;
+  mimeType: string;
+  sha256: string;
+  width?: number;
+  height?: number;
+};
+
+export type ReviewMediaRecord = ReviewMediaRef & {
+  taskId: string;
+  frameId: string;
+  variant: "thumbnail" | "exported";
+  blobKey: string;
+  generation: string;
+};
+
+export type ReviewMediaBlob = {
+  mimeType: string;
+  sha256: string;
+  base64: string;
+};
+
+export type ReviewMediaLocator = {
+  opaqueId: string;
+  taskId: string;
+  frameId: string;
+  variant: "thumbnail" | "exported";
+  recordKey: string;
+  mimeType: string;
+  sha256: string;
+  width?: number;
+  height?: number;
+  generation: string;
+};
+
+export type TaskMediaAccess = {
+  taskId: string;
+  state: "active" | "recycled" | "purged";
+  version: number;
+  updatedAt: string;
+};
+
 export type ReviewFrame = {
   id: string;
   taskId: string;
@@ -59,6 +101,8 @@ export type ReviewFrame = {
   height: number;
   thumbnailUrl?: string;
   exportedImageUrl?: string;
+  thumbnailMedia?: ReviewMediaRef;
+  exportedMedia?: ReviewMediaRef;
   selected: boolean;
   sortOrder: number;
 };
