@@ -4639,6 +4639,40 @@ nav button,
 
 .workflow-overflow {
   position: relative;
+  display: none;
+}
+
+.workflow-utilities {
+  min-width: 0;
+}
+
+.workflow-utility-actions--wide {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.workflow-utility-actions--wide button {
+  min-height: var(--control-height);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 12px;
+  color: var(--foreground);
+  background: var(--surface-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--section-radius);
+  white-space: nowrap;
+}
+
+.workflow-utility-actions--wide button:hover {
+  background: var(--interactive-hover);
+}
+
+.workflow-utility-actions--wide .danger {
+  color: var(--danger);
 }
 
 .workflow-overflow summary {
@@ -5538,6 +5572,7 @@ nav button,
 
   .decision-strip-actions .primary {
     width: 100%;
+    min-height: 44px;
   }
 
   .workflow-overflow-panel {
@@ -5664,7 +5699,8 @@ nav button,
   }
 
   .decision-strip-actions .primary {
-    flex: 1 1 auto;
+    width: auto;
+    flex: 0 1 auto;
     justify-content: center;
   }
 
@@ -6376,12 +6412,17 @@ textarea {
 }
 
 .review-list-panel .issue {
-  background: color-mix(in oklch, var(--surface-secondary) 28%, var(--surface));
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: none;
 }
 
-.review-list-panel .issue.active {
-  background: color-mix(in oklch, var(--accent) 12%, var(--surface));
+.review-list-panel .issue.active,
+.review-list-panel .issue:hover,
+.review-list-panel .issue:focus-within {
+  background: color-mix(in oklch, var(--surface-secondary) 52%, var(--surface));
   border-color: var(--accent);
+  box-shadow: none;
 }
 
 [data-theme="dark"] .review-list-panel .issue {
@@ -6391,11 +6432,48 @@ textarea {
 [data-theme="dark"] .review-list-panel .issue.active {
   background: color-mix(in oklch, var(--accent) 18%, var(--surface));
   border-color: var(--accent);
+  box-shadow: none;
+}
+
+@media (max-width: 1180px) {
+  .workflow-utility-actions--wide {
+    display: none;
+  }
+
+  .workflow-overflow {
+    display: block;
+  }
+
+  .workflow-overflow summary {
+    min-height: 44px;
+  }
 }
 
 .workspace.detail .zoom-controls button {
   color: var(--default-foreground);
   background: var(--default);
+}
+
+.workspace.detail .zoom-controls input {
+  accent-color: var(--muted);
+}
+
+.decision-strip-actions .primary,
+.workflow-utility-actions--wide button {
+  min-height: var(--control-height);
+  height: var(--control-height);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--section-radius);
+  line-height: var(--line-ui);
+}
+
+@media (max-width: 760px) {
+  .decision-strip-actions .primary {
+    min-height: 44px;
+    height: 44px;
+  }
 }
 
 .workspace.detail .review-list-panel > .panel-head span {

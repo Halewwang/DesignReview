@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { reviewUiPermissions, runAiReviewJobIfAllowed, submitOperationReviewDraft } from "../src/shared/reviewFlow";
+import { reviewUiPermissions, submitOperationReviewDraft } from "../src/shared/reviewFlow";
 
 const mainSource = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
 const visComponentSource = mainSource.slice(mainSource.indexOf("function VisPage"), mainSource.indexOf("function SettingsPage"));
@@ -37,32 +37,9 @@ describe("operations review UI behavior", () => {
     expect(settingsComponentSource).toMatch(/if \(!permissions\.canMutateSettings\) {[\s\S]*?Only admins can edit system settings[\s\S]*?return \([\s\S]*?ai-config-form/);
   });
 
-  it.each(["部门负责人", "运营", "管理员"] as const)("does not run an active AI review job when %s opens the task", async (role) => {
-    const requests: string[] = [];
-
-    const started = await runAiReviewJobIfAllowed({
-      role,
-      aiReviewing: true,
-      job: { status: "queued" },
-      run: async () => { requests.push("/run-ai-review"); }
-    });
-
-    expect(started).toBe(false);
-    expect(requests).toEqual([]);
-  });
-
-  it("preserves automatic AI job execution for designers", async () => {
-    const requests: string[] = [];
-
-    const started = await runAiReviewJobIfAllowed({
-      role: "设计师",
-      aiReviewing: true,
-      job: { status: "queued" },
-      run: async () => { requests.push("/run-ai-review"); }
-    });
-
-    expect(started).toBe(true);
-    expect(requests).toEqual(["/run-ai-review"]);
+  it("keeps AI progress polling read-only because the server owns job execution", () => {
+    expect(mainSource).not.toContain("/run-ai-review");
+    expect(mainSource).toContain("window.setInterval(() => reload(), 10000)");
   });
 
   it("posts trimmed operations review fields, clears the draft, and reloads after success", async () => {

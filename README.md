@@ -19,6 +19,8 @@
 
 AI 只提供评分、问题和画面证据。即使 AI 分数较低或发现一票否决项，也会进入部门负责人审核，不会直接形成最终通过或返修结论。
 
+提交图片或选定 Frame 后，服务端会立即持久化 AI 作业。设计师可以关闭页面：本地环境由常驻执行器处理，Vercel 环境由 `emke-ai-review` Queue 的私有消费者处理，页面只轮询状态、不负责启动作业。成功后自动进入部门负责人审核；Provider 或后台发布失败时进入 `ai_review_failed`，设计师可在同一版本重新执行。队列可能重复投递，但作业租约、执行令牌和版本校验确保同一作业只写入一份结果。部署前已经排队且尚无发布记录的作业，会在内部用户读取工作台时使用原 `job.id` 补发一次；幂等键会过滤已存在的消息。
+
 流程包含两种退回：
 
 - **设计返修**：可由部门负责人、运营或终审提出。项目进入 `needs_revision`；设计师重新提交后生成 V2、V3 等新版本，保留旧版画面、AI 结果、问题、评价与退回历史，并重新执行 AI 初审。
@@ -66,20 +68,20 @@ npm run dev
 - `DATABASE_URL` / `POSTGRES_URL` / `POSTGRES_PRISMA_URL`: Postgres 连接串，读取优先级依次为 `DATABASE_URL`、`POSTGRES_URL`、`POSTGRES_PRISMA_URL`。只配置一个入口，避免旧值遮蔽正确连接。配置后 API 使用 Postgres 持久化任务、结果、日志、会话、运行时 AI 配置和线上上传的 VIS 标准源；未配置时本地 fallback 到 `data/reviews.json`。
 - `REVIEWS_SESSIONS_PATH`: 仅用于本地 JSON 模式覆盖会话文件路径；未配置时使用审核数据同目录下的 `sessions.json`。Vercel Production 仍必须使用 Postgres。
 
-未配置 AI Key 时，系统会返回开发占位审核结果，用于本地验证流程；接入真实审核必须配置视觉模型 API Key。未配置 Figma Token 时，Figma 读取会明确报错。
+未配置 AI Key 时，系统会返回开发占位审核结果，用于本地验证流程；接入真实审核必须配置视觉模型 API Key。已经配置 Provider 后，超时或请求失败会明确进入 `ai_review_failed`，不会用占位结果冒充真实 AI 结果。未配置 Figma Token 时，Figma 读取会明确报错。
 
 终审分享链接使用 `/final-review/<publicId>#<signature>`。`signature` 只位于浏览器 fragment，不进入页面或 API 的请求路径与查询参数；独立终审页首次打开后会把签名保存到当前标签页的 `sessionStorage`，并立即从地址栏清除 fragment。刷新时只从相同 `publicId` 的标签页储存恢复签名；公开 API 路径只包含 `publicId`，签名仅通过 `X-Final-Review-Signature` 传递。通过、设计退回、停用、过期或版本冲突后会清除该标签页凭证；等待运营补充时保留凭证，以便同一链接恢复。只有项目设计师本人可复制、重新生成、续期或普通停用 active/expired 链接；部门负责人、运营和管理员只能读取不含签名与链接的状态资料，paused 状态也不再向设计师返回 bearer。paused 运营补充只能由运营取消。schema v1 升级到 v2 时会保守停用全部 active/paused/expired 旧 path 链接，避免 expired 分享通过续期重新启用旧 bearer；若资料另检测到遗留完整凭证或签名，也会停用可能暴露且仍可启用的链接、保留并取消未提交草稿、恢复暂停中的运营补充状态，并写入不含秘密值的任务活动记录。部署人员必须轮换 `FINAL_REVIEW_LINK_SECRET` 并重新生成链接。
 
 ## Deploy on Vercel
 
-项目包含 `vercel.json` 和 `api/index.ts`，同一个 Vercel 项目会部署 Vite 前端和 `/api/*` Serverless Function。
+项目包含 `vercel.json`、`api/index.ts` 和私有的 `api/ai-review-worker.ts`，同一个 Vercel 项目会部署 Vite 前端、`/api/*` Serverless Function 和 Vercel Queue 消费者。提交接口在 Queue 接受消息后才返回成功，不依赖 Serverless 响应结束后的临时后台执行。
 
 1. 在 Supabase 创建项目，复制 **Transaction Pooler** 连接串。Shared Pooler 应使用 pooler 主机和 `6543` 端口；不要把默认依赖 IPv6 的 Direct 连接用于 Vercel Function。
 2. 在 Vercel 的 **Production** 环境只配置一个数据库入口，推荐使用 `DATABASE_URL`。环境变量新增或修改后必须重新部署，旧部署不会自动获得新值。
-3. 在 Vercel 环境变量中配置 `REVIEW_ACCESS_CODE`、`FINAL_REVIEW_LINK_SECRET`、`FINAL_REVIEW_SOURCE_RATE_LIMIT_ID`、`FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID`、`FIGMA_TOKEN`、`AI_PROVIDER_API_KEY`、`AI_PROVIDER_BASE_URL`、`AI_MODEL`、`MAX_UPLOAD_IMAGES_PER_TASK`、`MAX_FRAMES_PER_TASK`。`FINAL_REVIEW_LINK_SECRET` 不能使用 `.env.example` 的本地开发值，且必须是严格 64 位十六进制随机值；缺失、格式错误、明显重复占位或使用示例值时，Production 会拒绝生成和验证终审链接。
+3. 在 Vercel 环境变量中配置 `REVIEW_ACCESS_CODE`、`FINAL_REVIEW_LINK_SECRET`、`FINAL_REVIEW_SOURCE_RATE_LIMIT_ID`、`FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID`、`FIGMA_TOKEN`、`AI_PROVIDER_API_KEY`、`AI_PROVIDER_BASE_URL`、`AI_MODEL`、`MAX_UPLOAD_IMAGES_PER_TASK`、`MAX_FRAMES_PER_TASK`。`FINAL_REVIEW_LINK_SECRET` 不能使用 `.env.example` 的本地开发值，且必须是严格 64 位十六进制随机值；缺失、格式错误、明显重复占位或使用示例值时，Production 会拒绝生成和验证终审链接。Vercel Queues 使用平台 OIDC，不新增业务密钥；部署后要在 Queues 中确认 `emke-ai-review` Topic 与 Consumer Group 已注册。
 4. 在 Vercel Firewall 建立两条 `@vercel/firewall` Rate Limit 规则：`final-review-source` 按来源每 `60` 秒 `600` 次，`final-review-source-credential` 按来源与链接组合每 `60` 秒 `120` 次。Rate Limit ID 必须与上述两个环境变量完全一致。完成 **Review Changes** 后必须点选 **Publish**，仅设置环境变量或安装 SDK 不会启用规则。Preview 环境也要配置两个 ID；发布前必须实测正常放行、两层超限和规则缺失时的安全暂停。
 5. 推送到 GitHub 后通过项目现有 GitHub Actions 部署；如果改用 Vercel Git 集成，应关闭其中一条 Production 自动部署路径，避免同一提交重复部署。
-6. 部署后访问 `/api/health`，确认 HTTP 状态为 `200`、`storageMode` 为 `postgres`、`durableStorage` 为 `true`，再实际登录一次确认会话写入正常。发布前必须在 Preview 环境实测 Firewall 正常放行、超限 `429`、规则缺失时安全暂停，以及 Postgres 多实例并发。Task 10 只执行本地验收，不代为部署、Publish 或配置 Vercel Dashboard。
+6. 部署后访问 `/api/health`，确认 HTTP 状态为 `200`、`storageMode` 为 `postgres`、`durableStorage` 为 `true`，再实际登录一次确认会话写入正常。内部用户首次读取工作台时会补发部署前尚未发布的排队任务；补发只处理当前版本的最新任务，使用原 Job ID 去重，已发布任务不会重复发送。新增一个测试任务后，不打开详情页，确认 Queue 的消息已被消费且任务进入部门负责人审核；同时检查重复投递不会生成重复结果。发布前必须在 Preview 环境实测 Firewall 正常放行、超限 `429`、规则缺失时安全暂停，以及 Postgres 多实例并发。Task 10 只执行本地验收，不代为部署、Publish 或配置 Vercel Dashboard。
 
 ## Legacy data compatibility
 

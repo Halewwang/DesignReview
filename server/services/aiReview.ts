@@ -322,15 +322,7 @@ export async function runAiReview(args: {
   if (!aiConfig.configured) {
     raw = mockReview(args.task, args.frames, args.previousIssues, args.standardSource);
   } else {
-    try {
-      raw = await callVisionModel(args.task, args.frames, relevantSections, args.previousIssues, args.standardSource, aiConfig);
-    } catch (error) {
-      console.error("AI review provider failed, using local fallback", errorMessage(error));
-      raw = {
-        ...mockReview(args.task, args.frames, args.previousIssues, args.standardSource),
-        provider_error: errorMessage(error)
-      };
-    }
+    raw = await callVisionModel(args.task, args.frames, relevantSections, args.previousIssues, args.standardSource, aiConfig);
   }
   return normalizeAiReview(raw);
 }

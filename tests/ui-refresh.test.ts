@@ -233,11 +233,10 @@ describe("approved UI refresh contracts", () => {
   });
 
   it("places the decision strip before evidence and isolates destructive actions", () => {
-    const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function ReviewFlowRail"));
-    expect(detail).toContain("function DecisionStrip");
+    const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function DecisionStrip"));
+    expect(mainSource).toContain("function DecisionStrip");
     expect(detail.indexOf("<DecisionStrip")).toBeLessThan(detail.indexOf('className="review-layout"'));
-    expect(detail).toContain('className="workflow-overflow"');
-    expect(detail).toMatch(/workflow-overflow[\s\S]*?withdrawTask[\s\S]*?deleteTask/);
+    expect(detail).toMatch(/<WorkflowUtilityActions[\s\S]*?withdrawTask=\{withdrawTask\}[\s\S]*?deleteTask=\{deleteTask\}/);
   });
 
   it("aligns the decision actions, canvas toolbar, and issue panel to one desktop grid", () => {
@@ -256,7 +255,8 @@ describe("approved UI refresh contracts", () => {
     expect(resolveCssValue(stylesSource, decision["column-gap"], 1440)).toBe("16px");
     expect(resolveCssValue(stylesSource, decision["margin-bottom"], 1440)).toBe("16px");
     expect(actions.width).toBe("100%");
-    expect(primary.flex).toBe("1 1 auto");
+    expect(primary.flex).toBe("0 1 auto");
+    expect(primary.width).toBe("auto");
 
     expect(resolveCssValue(stylesSource, toolbar.padding, 1440)).toBe(resolveCssValue(stylesSource, decision.padding, 1440));
     expect(toolbar["margin-bottom"]).toBe("0");
@@ -285,7 +285,7 @@ describe("approved UI refresh contracts", () => {
   });
 
   it("keeps administrator detail access read-only without a business decision", () => {
-    const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function ReviewFlowRail"));
+    const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function DecisionStrip"));
     const primaryAction = detail.slice(detail.indexOf("const primaryAction"), detail.indexOf("const secondaryAction"));
 
     expect(canManageReviewTask({ role: "设计师", ownsTask: true, selectedRound: 2, submissionRound: 2 })).toBe(true);
@@ -298,7 +298,7 @@ describe("approved UI refresh contracts", () => {
   });
 
   it("links issue checklist actions to matching canvas annotations", () => {
-    const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function ReviewFlowRail"));
+    const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function DecisionStrip"));
     const issueCard = mainSource.slice(mainSource.indexOf("function IssueCard"), mainSource.indexOf("function displayIssueTitle"));
 
     expect(detail).toContain("<IssueCard issue={issue}");
@@ -327,7 +327,7 @@ describe("approved UI refresh contracts", () => {
   });
 
   it("groups secondary review evidence into accessible audit disclosures", () => {
-    const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function ReviewFlowRail"));
+    const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function DecisionStrip"));
     const mobileDecisionActions = resolveCssDeclarations(stylesSource, ".decision-strip-actions", 390);
     const mobileWorkspace = resolveCssDeclarations(stylesSource, ".workspace.detail", 390);
     const narrowDecisionActions = resolveCssDeclarations(stylesSource, ".decision-strip-actions", 380);
@@ -349,7 +349,7 @@ describe("approved UI refresh contracts", () => {
     expect(narrowDecisionActions["grid-template-columns"]).toBe("1fr");
     expect(narrowPrimary["white-space"]).toBe("normal");
     expect(narrowPrimary["min-width"]).toBe("0");
-    expect(narrowOverflow["min-height"]).toBe("calc(var(--control-height) + var(--space-2))");
+    expect(narrowOverflow["min-height"]).toBe("44px");
   });
 
   it("keeps the six-stage workflow legible and horizontally available on mobile", () => {
@@ -362,13 +362,6 @@ describe("approved UI refresh contracts", () => {
     expect(mobileStep["min-height"]).toBe("96px");
     expect(mobileLabel["white-space"]).toBe("normal");
     expect(mobileRail["grid-template-columns"]).not.toBe("1fr");
-  });
-
-  it("uses native disclosure semantics for ordinary overflow buttons", () => {
-    const overflow = mainSource.slice(mainSource.indexOf("function WorkflowOverflowMenu"), mainSource.indexOf("function DecisionStrip"));
-
-    expect(overflow).toContain('className="workflow-overflow-panel"');
-    expect(overflow).not.toContain('role="menu"');
   });
 
   it("provides global focus and reduced-motion behavior", () => {

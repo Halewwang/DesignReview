@@ -56,6 +56,13 @@ export type ReviewTimelineStageState = "complete" | "active" | "idle" | "blocked
 export type ReviewTimelineStage = {
   key: ReviewTimelineStageKey;
   state: ReviewTimelineStageState;
+  stateLabelKey?: "Waiting for resubmission" | "Queued" | "In progress";
+};
+
+export type ReviewTimelineContext = {
+  hasCurrentResult?: boolean;
+  jobStatus?: string;
+  jobStage?: string;
 };
 
 export type ReviewAppView = "dashboard" | "new" | "frames" | "detail" | "vis" | "settings";
@@ -67,11 +74,6 @@ export type ReviewNavigationState = {
 
 export type ReviewRoundRecord = {
   submissionRound?: number;
-};
-
-export type AutoRunnableReviewJob = {
-  status: string;
-  leaseExpiresAt?: string;
 };
 
 export type OperationReviewDraft = {
@@ -127,12 +129,23 @@ export function dashboardCommandCenter<T extends ReviewFlowTask>(
   };
 }
 
-export function reviewTimeline(status: ReviewFlowStatus | string): ReviewTimelineStage[] {
+export function reviewTimeline(status: ReviewFlowStatus | string, context: ReviewTimelineContext = {}): ReviewTimelineStage[] {
   const activeIndex = timelineActiveIndex(status);
-  return timelineKeys.map((key, index) => ({
-    key,
-    state: timelineStageState(status, activeIndex, index)
-  }));
+  return timelineKeys.map((key, index) => {
+    if (status === "needs_revision" && context.hasCurrentResult) {
+      if (key === "design_submission") return { key, state: "active", stateLabelKey: "Waiting for resubmission" };
+      if (key === "ai_review") return { key, state: "complete" };
+    }
+    const stage: ReviewTimelineStage = {
+      key,
+      state: timelineStageState(status, activeIndex, index)
+    };
+    if (key === "ai_review" && stage.state === "active" && ["ai_reviewing", "resubmitted"].includes(status)) {
+      const queued = context.jobStatus === "queued" || context.jobStage === "queued" || !context.jobStatus;
+      stage.stateLabelKey = queued ? "Queued" : "In progress";
+    }
+    return stage;
+  });
 }
 
 export function isCurrentUserTask(task: ReviewFlowTask, currentUser: ReviewFlowUser) {
@@ -236,26 +249,6 @@ export function locateReviewIssue({
     annotation?.focus({ preventScroll: true });
     annotation?.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
   });
-}
-
-export async function runAiReviewJobIfAllowed({
-  role,
-  aiReviewing,
-  job,
-  run,
-  now = Date.now()
-}: {
-  role: ClientRole;
-  aiReviewing: boolean;
-  job?: AutoRunnableReviewJob;
-  run: () => Promise<void>;
-  now?: number;
-}) {
-  if (role !== "设计师" || !aiReviewing || !job) return false;
-  const leaseExpired = job.status === "running" && (!job.leaseExpiresAt || Date.parse(job.leaseExpiresAt) <= now);
-  if (job.status !== "queued" && !leaseExpired) return false;
-  await run();
-  return true;
 }
 
 export async function submitOperationReviewDraft({

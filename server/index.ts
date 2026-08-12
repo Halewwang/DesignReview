@@ -1,5 +1,6 @@
 import cors from "cors";
 import { checkRateLimit } from "@vercel/firewall";
+import { DuplicateMessageError, send as sendQueueMessage } from "@vercel/queue";
 import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import dotenv from "dotenv";
@@ -42,6 +43,8 @@ export const app = express();
 const port = Number(process.env.API_PORT ?? 8787);
 const accessCode = process.env.REVIEW_ACCESS_CODE ?? "emke.de";
 type RequestActor = { actorName: string; actorRole: Role; actorId?: string };
+export type AiReviewQueueMessage = { jobId: string; taskId: string; submissionRound: number };
+export const AI_REVIEW_QUEUE_TOPIC = "emke-ai-review";
 const requestActors = new WeakMap<express.Request, RequestActor>();
 
 app.use(cors());
@@ -918,9 +921,10 @@ app.post("/api/reviews/upload-images", async (req, res) => {
       db.frames.push(...frames);
       db.logs.unshift({ id: uid("log"), taskId: task.id, ...requestActor, action: `上传 ${frames.length} 张图片并创建审核任务`, createdAt: now() });
       db.logs.unshift({ id: uid("log"), taskId: task.id, ...requestActor, action: "开始 AI 初审", createdAt: now() });
-      enqueueAiReviewJob(db, task, requestActor);
-      return { task, frames };
+      const job = enqueueAiReviewJob(db, task, requestActor);
+      return { task, frames, job };
     });
+    await dispatchAiReviewJob(created.job);
     res.status(202).json({ accepted: true, task: created.task, frames: created.frames });
   } catch (error) {
     res.status(errorStatus(error)).json({ error: errorMessage(error) });
@@ -1044,7 +1048,6 @@ app.post("/api/reviews/:id/select-frames", async (req, res) => {
 });
 
 app.post("/api/reviews/:id/start-ai-review", async (req, res) => {
-  let startedAiReview = false;
   const requestActor = actor(req);
   try {
     assertRole(requestActor.actorRole, ["设计师"], "开始 AI 初审");
@@ -1068,16 +1071,16 @@ app.post("/api/reviews/:id/start-ai-review", async (req, res) => {
     const current = await mutateDb((currentDb) => {
       const currentTask = currentDb.tasks.find((item) => item.id === task.id);
       if (!currentTask) throw new Error("任务不存在");
+      assertTransition(currentTask.status, ["frame_selection", "ai_review_failed"], "开始 AI 初审");
       currentTask.status = "ai_reviewing";
       currentTask.updatedAt = now();
       currentDb.logs.unshift({ id: uid("log"), taskId: currentTask.id, ...requestActor, action: "开始 AI 初审", createdAt: now() });
-      enqueueAiReviewJob(currentDb, currentTask, requestActor);
-      return currentTask;
+      const job = enqueueAiReviewJob(currentDb, currentTask, requestActor);
+      return { task: currentTask, job };
     });
-    startedAiReview = true;
-    res.status(202).json({ accepted: true, task: current, frames: selectedFrames });
+    await dispatchAiReviewJob(current.job);
+    res.status(202).json({ accepted: true, task: current.task, frames: selectedFrames });
   } catch (error) {
-    if (startedAiReview) await setTaskStatus(req.params.id, "ai_review_failed", `AI 初审失败：${errorMessage(error)}`, requestActor);
     res.status(errorStatus(error)).json({ error: errorMessage(error) });
   }
 });
@@ -1172,9 +1175,10 @@ app.post("/api/reviews/:id/resubmit", async (req, res) => {
         db.logs.unshift({ id: uid("log"), taskId: current.id, ...requestActor, action: "重新提交", createdAt: now() });
         db.logs.unshift({ id: uid("log"), taskId: current.id, ...requestActor, action: `上传 ${frames.length} 张图片并重新提交`, createdAt: now() });
         db.logs.unshift({ id: uid("log"), taskId: current.id, ...requestActor, action: "开始 AI 初审", createdAt: now() });
-        enqueueAiReviewJob(db, current, requestActor);
-        return { task: current, frames };
+        const job = enqueueAiReviewJob(db, current, requestActor);
+        return { task: current, frames, job };
       });
+      await dispatchAiReviewJob(created.job);
       return res.status(202).json({ accepted: true, task: created.task, frames: created.frames });
     }
     const figmaUrl = typeof req.body.figmaUrl === "string" && req.body.figmaUrl.trim() ? req.body.figmaUrl.trim() : existing.figmaUrl;
@@ -1211,10 +1215,11 @@ app.post("/api/reviews/:id/run-ai-review", async (req, res) => {
     assertRole(requestActor.actorRole, ["设计师"], "运行 AI 初审");
     const task = await getTask(req.params.id);
     assertTaskActorPermission(req, task, "审核");
-    const claim = await claimAiReviewJob(task.id);
-    if (!claim.claimed) return res.status(202).json(claim);
-    const job = await runAiReviewJob(claim.job.id);
-    res.json({ claimed: true, job });
+    const db = await readDb();
+    const job = latestReviewJob(db.jobs.filter((item) => item.taskId === task.id && item.submissionRound === task.submissionRound));
+    if (!job) throw new Error("AI 审核作业不存在，请重新发起审核");
+    const result = await processAiReviewQueueMessage(queueMessageFor(job));
+    res.status(result.claimed ? 200 : 202).json(result);
   } catch (error) {
     res.status(errorStatus(error)).json({ error: errorMessage(error) });
   }
@@ -1229,6 +1234,7 @@ function enqueueAiReviewJob(db: Database, task: ReviewTask, requestActor: Reques
       job.stage = "cancelled";
       job.updatedAt = createdAt;
       job.finishedAt = createdAt;
+      delete job.leaseToken;
     }
   });
   const job: ReviewJob = {
@@ -1244,27 +1250,151 @@ function enqueueAiReviewJob(db: Database, task: ReviewTask, requestActor: Reques
     createdAt,
     updatedAt: createdAt
   };
+  if (usesVercelAiReviewQueue() && process.env.AI_REVIEW_DISABLE_BACKGROUND !== "1") {
+    job.publicationStatus = "publishing";
+    job.publicationToken = crypto.randomUUID();
+  }
   db.jobs.push(job);
   return job;
 }
 
-async function claimAiReviewJob(taskId: string) {
+function queueMessageFor(job: ReviewJob): AiReviewQueueMessage {
+  return { jobId: job.id, taskId: job.taskId, submissionRound: job.submissionRound };
+}
+
+function usesVercelAiReviewQueue() {
+  return process.env.AI_REVIEW_QUEUE_MODE === "vercel" || process.env.VERCEL === "1";
+}
+
+async function dispatchAiReviewJob(job: ReviewJob) {
+  if (process.env.AI_REVIEW_DISABLE_BACKGROUND === "1") return;
+  if (!usesVercelAiReviewQueue()) return;
+  try {
+    await sendQueueMessage(AI_REVIEW_QUEUE_TOPIC, queueMessageFor(job), {
+      idempotencyKey: job.id,
+      retentionSeconds: 604_800
+    });
+  } catch (error) {
+    if (error instanceof DuplicateMessageError) {
+      await markAiReviewPublished(job.id, job.publicationToken);
+      return;
+    }
+    const message = `AI 后台任务发布失败：${errorMessage(error)}`;
+    const requestActor: RequestActor = { actorName: job.actorName, actorRole: job.actorRole, actorId: job.actorId };
+    await markAiReviewPublicationFailed(job, message, requestActor);
+    throw new Error(message);
+  }
+  await markAiReviewPublished(job.id, job.publicationToken);
+}
+
+async function markAiReviewPublished(jobId: string, publicationToken?: string) {
+  await mutateDb((db) => {
+    const job = db.jobs.find((item) => item.id === jobId);
+    if (!job || job.publicationStatus !== "publishing" || !publicationToken || job.publicationToken !== publicationToken) return;
+    const publishedAt = now();
+    job.publicationStatus = "published";
+    job.publishedAt = publishedAt;
+    if (job.status === "queued") job.updatedAt = publishedAt;
+    delete job.publicationToken;
+  });
+}
+
+async function markAiReviewPublicationFailed(job: ReviewJob, message: string, requestActor: RequestActor) {
+  await mutateDb((db) => {
+    const currentJob = db.jobs.find((item) => item.id === job.id);
+    if (
+      !currentJob ||
+      currentJob.status !== "queued" ||
+      currentJob.publicationStatus !== "publishing" ||
+      !job.publicationToken ||
+      currentJob.publicationToken !== job.publicationToken ||
+      latestReviewJob(db.jobs.filter((item) => item.taskId === job.taskId && item.submissionRound === job.submissionRound))?.id !== job.id
+    ) return;
+    const task = db.tasks.find((item) => item.id === job.taskId);
+    const failedAt = now();
+    if (task && task.status === "ai_reviewing" && task.submissionRound === job.submissionRound) {
+      task.status = "ai_review_failed";
+      task.updatedAt = failedAt;
+      db.logs.unshift({ id: uid("log"), taskId: task.id, ...requestActor, action: `AI 初审失败：${message}`, createdAt: failedAt });
+    }
+    currentJob.status = "failed";
+    currentJob.stage = "failed";
+    currentJob.error = message;
+    currentJob.updatedAt = failedAt;
+    currentJob.finishedAt = failedAt;
+    delete currentJob.publicationToken;
+  });
+}
+
+export async function recoverPersistedAiReviewJobs() {
+  if (!usesVercelAiReviewQueue() || process.env.AI_REVIEW_DISABLE_BACKGROUND === "1") {
+    return { attempted: 0, published: 0, failed: 0 };
+  }
+  const snapshot = await readDb();
+  const hasRecoverableJob = snapshot.jobs.some((job) => (
+    job.status === "queued" &&
+    !job.publicationStatus &&
+    !job.publishedAt &&
+    latestReviewJob(snapshot.jobs.filter((candidate) => candidate.taskId === job.taskId && candidate.submissionRound === job.submissionRound))?.id === job.id &&
+    snapshot.tasks.some((task) => task.id === job.taskId && task.status === "ai_reviewing" && task.submissionRound === job.submissionRound)
+  ));
+  if (!hasRecoverableJob) return { attempted: 0, published: 0, failed: 0 };
+  const jobs = await mutateDb((db) => {
+    const recoverable = db.jobs.filter((job) => (
+      job.status === "queued" &&
+      !job.publicationStatus &&
+      !job.publishedAt &&
+      latestReviewJob(db.jobs.filter((candidate) => candidate.taskId === job.taskId && candidate.submissionRound === job.submissionRound))?.id === job.id &&
+      db.tasks.some((task) => task.id === job.taskId && task.status === "ai_reviewing" && task.submissionRound === job.submissionRound)
+    ));
+    recoverable.forEach((job) => {
+      job.publicationStatus = "publishing";
+      job.publicationToken = crypto.randomUUID();
+    });
+    return recoverable.map((job) => ({ ...job }));
+  });
+  const outcomes = await Promise.all(jobs.map(async (job) => {
+    try {
+      await dispatchAiReviewJob(job);
+      return "published" as const;
+    } catch {
+      return "failed" as const;
+    }
+  }));
+  const published = outcomes.reduce((count, outcome) => count + (outcome === "published" ? 1 : 0), 0);
+  const failed = outcomes.length - published;
+  return { attempted: jobs.length, published, failed };
+}
+
+async function claimAiReviewJob(message: AiReviewQueueMessage) {
   return mutateDb((db) => {
-    const task = db.tasks.find((item) => item.id === taskId);
-    if (!task) throw new Error("任务不存在");
-    const job = latestReviewJob(db.jobs.filter((item) => item.taskId === taskId && item.submissionRound === task.submissionRound));
-    if (!job) throw new Error("AI 审核作业不存在，请重新发起审核");
+    const job = db.jobs.find((item) => item.id === message.jobId);
+    if (!job || job.taskId !== message.taskId || job.submissionRound !== message.submissionRound) {
+      return { claimed: false as const, reason: "inactive" as const };
+    }
+    const task = db.tasks.find((item) => item.id === message.taskId);
+    if (!task || task.status !== "ai_reviewing" || task.submissionRound !== message.submissionRound) {
+      retireAiReviewJob(job);
+      return { claimed: false as const, reason: "inactive" as const, job: { ...job } };
+    }
+    const currentJob = latestReviewJob(db.jobs.filter((item) => item.taskId === message.taskId && item.submissionRound === message.submissionRound));
+    if (currentJob?.id !== job.id) {
+      retireAiReviewJob(job);
+      return { claimed: false as const, reason: "inactive" as const, job: { ...job } };
+    }
     const leaseExpired = job.status === "running" && (!job.leaseExpiresAt || Date.parse(job.leaseExpiresAt) <= Date.now());
-    if (job.status !== "queued" && !leaseExpired) return { claimed: false, job: { ...job } };
+    if (job.status === "running" && !leaseExpired) return { claimed: false as const, reason: "busy" as const, job: { ...job } };
+    if (job.status !== "queued" && !leaseExpired) return { claimed: false as const, reason: "inactive" as const, job: { ...job } };
     const startedAt = now();
     job.status = "running";
     job.stage = "preparing";
     job.attempt += 1;
     job.startedAt = startedAt;
     job.updatedAt = startedAt;
-    job.leaseExpiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    job.leaseExpiresAt = new Date(Date.now() + 6 * 60 * 1000).toISOString();
+    job.leaseToken = crypto.randomUUID();
     delete job.error;
-    return { claimed: true, job: { ...job } };
+    return { claimed: true as const, job: { ...job } };
   });
 }
 
@@ -1273,29 +1403,69 @@ export async function drainAiReviewJobsForTest() {
     const db = await readDb();
     const job = db.jobs.find((item) => item.status === "queued" || (item.status === "running" && (!item.leaseExpiresAt || Date.parse(item.leaseExpiresAt) <= Date.now())));
     if (!job) return;
-    const claim = await claimAiReviewJob(job.taskId);
-    if (claim.claimed) await runAiReviewJob(claim.job.id);
+    await processAiReviewQueueMessage(queueMessageFor(job));
   }
 }
 
-async function runAiReviewJob(jobId: string) {
+export async function processAiReviewQueueMessage(message: AiReviewQueueMessage) {
+  const claim = await claimAiReviewJob(message);
+  if (!claim.claimed) return claim;
+  const job = await runAiReviewJob(claim.job.id, claim.job.leaseToken!);
+  return { claimed: true as const, job };
+}
+
+export function startLocalAiReviewWorker(options: { intervalMs?: number; force?: boolean } = {}) {
+  if ((!options.force && process.env.AI_REVIEW_DISABLE_BACKGROUND === "1") || usesVercelAiReviewQueue()) {
+    return { stop() {} };
+  }
+  const intervalMs = Math.max(5, options.intervalMs ?? Number(process.env.AI_REVIEW_LOCAL_POLL_MS ?? 1_000));
+  let stopped = false;
+  let running = false;
+  const tick = async () => {
+    if (stopped || running) return;
+    running = true;
+    try {
+      const db = await readDb();
+      const job = db.jobs.find((item) => item.status === "queued" || (item.status === "running" && (!item.leaseExpiresAt || Date.parse(item.leaseExpiresAt) <= Date.now())));
+      if (job) await processAiReviewQueueMessage(queueMessageFor(job));
+    } catch (error) {
+      console.error("AI review worker failed", errorMessage(error));
+    } finally {
+      running = false;
+    }
+  };
+  const timer = setInterval(tick, intervalMs);
+  timer.unref?.();
+  void tick();
+  return {
+    stop() {
+      stopped = true;
+      clearInterval(timer);
+    }
+  };
+}
+
+async function runAiReviewJob(jobId: string, leaseToken: string) {
   const initialDb = await readDb();
   const job = initialDb.jobs.find((item) => item.id === jobId);
   if (!job) throw new Error("AI 审核作业不存在");
+  if (!isCurrentAiReviewExecution(initialDb, jobId, leaseToken)) return job;
   const requestActor: RequestActor = { actorName: job.actorName, actorRole: job.actorRole, actorId: job.actorId };
   try {
-    await completeAiReview(job.taskId, job.submissionRound, requestActor, job.id);
+    await completeAiReview(job.taskId, job.submissionRound, requestActor, job.id, leaseToken);
   } catch (error) {
     console.error("AI review job failed", errorMessage(error));
-    await markAiReviewFailed(job.taskId, job.submissionRound, requestActor, errorMessage(error), job.id);
+    await markAiReviewFailed(job.taskId, job.submissionRound, requestActor, errorMessage(error), job.id, leaseToken);
   }
   return (await readDb()).jobs.find((item) => item.id === jobId);
 }
 
-async function completeAiReview(taskId: string, submissionRound: number, requestActor: RequestActor, jobId: string) {
+async function completeAiReview(taskId: string, submissionRound: number, requestActor: RequestActor, jobId: string, leaseToken: string) {
   let db = await readDb();
   let task = db.tasks.find((item) => item.id === taskId);
-  if (!task || task.status !== "ai_reviewing" || task.submissionRound !== submissionRound) throw new Error("任务已不在当前 AI 审核轮次");
+  if (!task || task.status !== "ai_reviewing" || task.submissionRound !== submissionRound || !isCurrentAiReviewExecution(db, jobId, leaseToken)) {
+    return;
+  }
   const currentTask = task;
   let selectedFrames = db.frames.filter((frame) => frame.taskId === currentTask.id && frame.submissionRound === submissionRound && frame.selected);
   if (selectedFrames.length === 0) throw new Error("请先选择需要审核的 Frame");
@@ -1308,10 +1478,10 @@ async function completeAiReview(taskId: string, submissionRound: number, request
       ...frame,
       exportedImageUrl: frame.exportedImageUrl || frame.thumbnailUrl
     }));
-    await updateReviewJobStage(jobId, "analyzing");
+    await updateReviewJobStage(jobId, "analyzing", leaseToken);
   } else {
     if (!currentTask.figmaFileKey) throw new Error("任务尚未读取 Figma 文件");
-    await updateReviewJobStage(jobId, "exporting");
+    await updateReviewJobStage(jobId, "exporting", leaseToken);
     await logWithActor(currentTask.id, requestActor, "导出 Figma Frame 图片");
     const exports = await getFrameImages(currentTask.figmaFileKey, selectedFrames.map((frame) => frame.figmaNodeId), "png", 2);
     selectedFrames = await mutateDb((currentDb) => {
@@ -1320,24 +1490,26 @@ async function completeAiReview(taskId: string, submissionRound: number, request
       });
       return currentDb.frames.filter((frame) => frame.taskId === taskId && frame.submissionRound === submissionRound && frame.selected);
     });
-    await updateReviewJobStage(jobId, "analyzing");
+    await updateReviewJobStage(jobId, "analyzing", leaseToken);
   }
 
+  db = await readDb();
+  if (!isCurrentAiReviewExecution(db, jobId, leaseToken)) return;
   await logWithActor(task.id, requestActor, "AI 正在分析图片并生成报告");
   db = await readDb();
   task = db.tasks.find((item) => item.id === taskId);
-  if (!task || task.status !== "ai_reviewing" || task.submissionRound !== submissionRound) return;
+  if (!task || task.status !== "ai_reviewing" || task.submissionRound !== submissionRound || !isCurrentAiReviewExecution(db, jobId, leaseToken)) return;
   const previousRound = getPreviousIssueRound(submissionRound, db.issues.filter((issue) => issue.taskId === task.id).map(issueSubmissionRound));
   const previousIssues = previousRound ? db.issues.filter((issue) => issue.taskId === task.id && issueSubmissionRound(issue) === previousRound) : [];
   const standard = await loadBrandStandardAsync();
   const sections = parseMarkdownSections(standard.content);
   const review = await runAiReview({ task, frames: selectedFrames, sections, previousIssues, standardSource: standard });
   const resultId = uid("result");
-  await updateReviewJobStage(jobId, "reporting");
+  await updateReviewJobStage(jobId, "reporting", leaseToken);
 
   await mutateDb((currentDb) => {
     const currentTask = currentDb.tasks.find((item) => item.id === taskId);
-    if (!currentTask || currentTask.status !== "ai_reviewing" || currentTask.submissionRound !== submissionRound) return;
+    if (!currentTask || currentTask.status !== "ai_reviewing" || currentTask.submissionRound !== submissionRound || !isCurrentAiReviewExecution(currentDb, jobId, leaseToken)) return;
     currentTask.status = "department_review";
     currentTask.aiTotalScore = review.total_score;
     currentTask.updatedAt = now();
@@ -1369,43 +1541,66 @@ async function completeAiReview(taskId: string, submissionRound: number, request
       currentJob.updatedAt = finishedAt;
       currentJob.finishedAt = finishedAt;
       delete currentJob.leaseExpiresAt;
+      delete currentJob.leaseToken;
     }
   });
 }
 
-async function markAiReviewFailed(taskId: string, submissionRound: number, requestActor: RequestActor, message: string, jobId?: string) {
+async function markAiReviewFailed(taskId: string, submissionRound: number, requestActor: RequestActor, message: string, jobId: string, leaseToken?: string) {
   await mutateDb((db) => {
+    const job = db.jobs.find((item) => item.id === jobId);
+    if (!job || latestReviewJob(db.jobs.filter((item) => item.taskId === taskId && item.submissionRound === submissionRound))?.id !== job.id) return;
+    const ownsQueuedPublication = !leaseToken && job.status === "queued";
+    const ownsRunningExecution = Boolean(leaseToken) && job.status === "running" && job.leaseToken === leaseToken;
+    if (!ownsQueuedPublication && !ownsRunningExecution) return;
     const task = db.tasks.find((item) => item.id === taskId);
     if (task && task.status === "ai_reviewing" && task.submissionRound === submissionRound) {
       task.status = "ai_review_failed";
       task.updatedAt = now();
       db.logs.unshift({ id: uid("log"), taskId, ...requestActor, action: `AI 初审失败：${message}`, createdAt: now() });
     }
-    const job = jobId ? db.jobs.find((item) => item.id === jobId) : undefined;
-    if (job) {
-      const finishedAt = now();
-      job.status = "failed";
-      job.stage = "failed";
-      job.error = message;
-      job.updatedAt = finishedAt;
-      job.finishedAt = finishedAt;
-      delete job.leaseExpiresAt;
-    }
+    const finishedAt = now();
+    job.status = "failed";
+    job.stage = "failed";
+    job.error = message;
+    job.updatedAt = finishedAt;
+    job.finishedAt = finishedAt;
+    delete job.leaseExpiresAt;
+    delete job.leaseToken;
   });
 }
 
-async function updateReviewJobStage(jobId: string, stage: ReviewJob["stage"]) {
+async function updateReviewJobStage(jobId: string, stage: ReviewJob["stage"], leaseToken: string) {
   await mutateDb((db) => {
     const job = db.jobs.find((item) => item.id === jobId);
-    if (!job || job.status !== "running") return;
+    if (!job || job.status !== "running" || job.leaseToken !== leaseToken || latestReviewJob(db.jobs.filter((item) => item.taskId === job.taskId && item.submissionRound === job.submissionRound))?.id !== job.id) return;
     job.stage = stage;
     job.updatedAt = now();
-    job.leaseExpiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    job.leaseExpiresAt = new Date(Date.now() + 6 * 60 * 1000).toISOString();
   });
 }
 
 function latestReviewJob(jobs: ReviewJob[]) {
-  return [...jobs].sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))[0];
+  return jobs.reduce<ReviewJob | undefined>((latest, job) => (
+    !latest || Date.parse(job.createdAt) >= Date.parse(latest.createdAt) ? job : latest
+  ), undefined);
+}
+
+function isCurrentAiReviewExecution(db: Database, jobId: string, leaseToken: string) {
+  const job = db.jobs.find((item) => item.id === jobId);
+  if (!job || job.status !== "running" || job.leaseToken !== leaseToken) return false;
+  return latestReviewJob(db.jobs.filter((item) => item.taskId === job.taskId && item.submissionRound === job.submissionRound))?.id === job.id;
+}
+
+function retireAiReviewJob(job: ReviewJob) {
+  if (job.status !== "queued" && job.status !== "running") return;
+  const finishedAt = now();
+  job.status = "cancelled";
+  job.stage = "cancelled";
+  job.updatedAt = finishedAt;
+  job.finishedAt = finishedAt;
+  delete job.leaseExpiresAt;
+  delete job.leaseToken;
 }
 
 function cancelActiveReviewJobs(db: Database, taskId: string) {
@@ -1417,6 +1612,7 @@ function cancelActiveReviewJobs(db: Database, taskId: string) {
     job.updatedAt = finishedAt;
     job.finishedAt = finishedAt;
     delete job.leaseExpiresAt;
+    delete job.leaseToken;
   });
 }
 
@@ -1452,21 +1648,37 @@ async function setTaskStatus(id: string, status: ReviewTask["status"], action?: 
 }
 
 async function reconcileStaleAiReviews() {
+  await recoverPersistedAiReviewJobs();
   const db = await readDb();
   const staleTasks = db.tasks.filter((task) => isStaleAiReview(task, db.results, db.jobs));
   if (staleTasks.length === 0) return db;
   return mutateDb((currentDb) => {
     currentDb.tasks.forEach((task) => {
       if (!isStaleAiReview(task, currentDb.results, currentDb.jobs)) return;
+      const failedAt = now();
       task.status = "ai_review_failed";
-      task.updatedAt = now();
+      task.updatedAt = failedAt;
+      const activeJob = latestReviewJob(currentDb.jobs.filter((job) => (
+        job.taskId === task.id &&
+        job.submissionRound === task.submissionRound &&
+        (job.status === "queued" || job.status === "running")
+      )));
+      if (activeJob) {
+        activeJob.status = "failed";
+        activeJob.stage = "failed";
+        activeJob.error = "AI 初审超时，请重新发起";
+        activeJob.updatedAt = failedAt;
+        activeJob.finishedAt = failedAt;
+        delete activeJob.leaseExpiresAt;
+        delete activeJob.leaseToken;
+      }
       currentDb.logs.unshift({
         id: uid("log"),
         taskId: task.id,
         actorName: "System",
         actorRole: "管理员",
         action: "AI 初审超时，请刷新后重新发起",
-        createdAt: now()
+        createdAt: failedAt
       });
     });
     return currentDb;
@@ -1476,7 +1688,19 @@ async function reconcileStaleAiReviews() {
 function isStaleAiReview(task: ReviewTask, results: Array<{ taskId: string; submissionRound: number }>, jobs: ReviewJob[]) {
   if (task.status !== "ai_reviewing") return false;
   if (results.some((result) => result.taskId === task.id && result.submissionRound === task.submissionRound)) return false;
-  if (jobs.some((job) => job.taskId === task.id && job.submissionRound === task.submissionRound && (job.status === "queued" || job.status === "running"))) return false;
+  const activeJob = latestReviewJob(jobs.filter((job) => (
+    job.taskId === task.id &&
+    job.submissionRound === task.submissionRound &&
+    (job.status === "queued" || job.status === "running")
+  )));
+  if (activeJob) {
+    const updatedAt = Date.parse(activeJob.updatedAt || activeJob.createdAt);
+    if (!Number.isFinite(updatedAt)) return false;
+    const staleMinutes = activeJob.status === "queued"
+      ? Number(process.env.AI_REVIEW_QUEUED_STALE_MINUTES ?? 15)
+      : Number(process.env.AI_REVIEW_RUNNING_STALE_MINUTES ?? 12);
+    return Date.now() - updatedAt > staleMinutes * 60 * 1000;
+  }
   const updatedAt = Date.parse(task.updatedAt);
   if (!Number.isFinite(updatedAt)) return false;
   const staleMs = Number(process.env.AI_REVIEW_STALE_MINUTES ?? 6) * 60 * 1000;
@@ -1732,6 +1956,7 @@ function errorStatus(error: unknown) {
   if (error instanceof FinalReviewRequestError) return error.status;
   const message = errorMessage(error);
   if (message.includes("持久数据库")) return 503;
+  if (message.includes("AI 后台任务发布失败")) return 503;
   if (message.includes("Figma API 限流") || message.includes("Rate limit")) return 429;
   if (message.includes("无权")) return 403;
   if (
@@ -1758,6 +1983,7 @@ function safeAiProviderConfig() {
 
 if (process.env.NODE_ENV !== "test" && process.env.VERCEL !== "1") {
   app.listen(port, () => {
+    startLocalAiReviewWorker();
     console.log(`EMKE Design Review API listening on http://localhost:${port}`);
   });
 }

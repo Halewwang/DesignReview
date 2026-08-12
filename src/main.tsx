@@ -7,13 +7,11 @@ import ImageIcon from "lucide-react/dist/esm/icons/image.mjs";
 import KeyRound from "lucide-react/dist/esm/icons/key-round.mjs";
 import Maximize2 from "lucide-react/dist/esm/icons/maximize-2.mjs";
 import Minus from "lucide-react/dist/esm/icons/minus.mjs";
-import MoreHorizontal from "lucide-react/dist/esm/icons/more-horizontal.mjs";
 import Plus from "lucide-react/dist/esm/icons/plus.mjs";
 import RefreshCw from "lucide-react/dist/esm/icons/refresh-cw.mjs";
 import Settings from "lucide-react/dist/esm/icons/settings.mjs";
 import Sparkles from "lucide-react/dist/esm/icons/sparkles.mjs";
 import Trash2 from "lucide-react/dist/esm/icons/trash-2.mjs";
-import Undo2 from "lucide-react/dist/esm/icons/undo-2.mjs";
 import UploadCloud from "lucide-react/dist/esm/icons/upload-cloud.mjs";
 import { AccessPreferences } from "./AccessPreferences";
 import { AppShell } from "./AppShell";
@@ -23,7 +21,7 @@ import "./styles.css";
 import { formatDeductionItem } from "./shared/aiDisplay";
 import { encodeHeaderValue } from "./shared/headerEncoding";
 import { defaultTaskFilters, filterIssues, filterTasks, IssueFilters, TaskFilters } from "./shared/filters";
-import { canManageReviewTask, dashboardCommandCenter, filterReviewFramesByRound, locateReviewIssue, normalizeStoredReviewNavigation, reviewRoundNavigation, reviewTimeline, reviewTimelineLabelKeys, reviewUiPermissions, runAiReviewJobIfAllowed, selectReviewRoundData, sortIssuesByPriority, type ReviewAppView, type ReviewTimelineStageState } from "./shared/reviewFlow";
+import { canManageReviewTask, dashboardCommandCenter, filterReviewFramesByRound, locateReviewIssue, normalizeStoredReviewNavigation, reviewRoundNavigation, reviewUiPermissions, selectReviewRoundData, sortIssuesByPriority, type ReviewAppView } from "./shared/reviewFlow";
 import { scoreTone } from "./shared/scoreDisplay";
 import { detectPreferredLanguage, languageLabel, localizeDynamicText, type Language } from "./shared/i18n";
 import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
@@ -40,6 +38,8 @@ import { FinalSharePanel } from "./review/FinalSharePanel";
 import { selectRoundShare } from "./review/finalSharePresentation";
 import { createInternalReviewActions, type InternalFinalShare, type InternalReviewRequest } from "./review/internalReviewApi";
 import { CurrentRoundBusinessActions, WorkflowActionPanel, type OpenReviewReturn } from "./review/WorkflowActionPanel";
+import { WorkflowUtilityActions } from "./review/WorkflowUtilityActions";
+import { aiReviewProgressStep, ReviewFlowRail as ReviewFlowRailView } from "./review/ReviewFlowRail";
 import { FinalReviewPage } from "./final-review/FinalReviewPage";
 import { resolveFinalReviewRouteAccess } from "./final-review/finalReviewApi";
 
@@ -171,12 +171,6 @@ const aiRubric = [
 const defaultAccessCode = "emke.de";
 const languageStorageKey = "emke-language";
 const navigationStorageKey = "emke-navigation:v1";
-const reviewFlowStateLabels: Record<ReviewTimelineStageState, string> = {
-  complete: "Complete",
-  active: "Current",
-  idle: "Pending",
-  blocked: "Blocked"
-};
 const primaryQueueDescription: Record<Role, string> = {
   设计师: "Designer maintenance and final-share queue",
   部门负责人: "Department review queue",
@@ -348,6 +342,9 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Complete": "完成",
     "Pending": "待定",
     "Blocked": "阻断",
+    "Queued": "排队中",
+    "Waiting for resubmission": "等待重新提交",
+    "Review utilities": "审核辅助操作",
     "Zoom out": "缩小",
     "Zoom": "缩放比例",
     "Zoom in": "放大",
@@ -442,7 +439,7 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "The system is analyzing selected images. This usually takes 1-3 minutes.": "系统正在分析已选图片，通常需要 1-3 分钟。",
     "If it runs longer than a few minutes, refresh this page. Timed-out reviews will become retryable automatically.": "如果等待超过几分钟，请刷新页面。超时的审核会自动变为可重新发起。",
     "Step 1": "步骤 1",
-    "Image exported": "图片已准备",
+    "Preparing images": "准备图片",
     "Step 2": "步骤 2",
     "AI visual analysis": "AI 视觉分析",
     "Step 3": "步骤 3",
@@ -1376,7 +1373,6 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   const [error, setError] = useState("");
   const [resubmitBusy, setResubmitBusy] = useState(false);
   const uploadResubmitInputRef = useRef<HTMLInputElement>(null);
-  const runningJobRef = useRef("");
   const roundData = selectReviewRoundData({
     selectedRound,
     taskSubmissionRound: detailData?.task.submissionRound,
@@ -1431,25 +1427,6 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
     const timer = window.setInterval(() => reload(), 10000);
     return () => window.clearInterval(timer);
   }, [aiReviewing, reload]);
-  useEffect(() => {
-    if (!reviewJob) return;
-    const runKey = `${reviewJob.id}:${reviewJob.attempt}`;
-    if (runningJobRef.current === runKey) return;
-    runAiReviewJobIfAllowed({
-      role: session.role,
-      aiReviewing,
-      job: reviewJob,
-      run: async () => {
-        runningJobRef.current = runKey;
-        await api(`/api/reviews/${taskId}/run-ai-review`, session, { method: "POST" });
-      }
-    })
-      .then((started) => { if (started) reload(); })
-      .catch((err) => setError(err instanceof Error ? err.message : t("AI pre-review failed")))
-      .finally(() => {
-        if (runningJobRef.current === runKey) runningJobRef.current = "";
-      });
-  }, [aiReviewing, reviewJob, reload, session, taskId, t]);
 
   async function resubmit() {
     setError("");
@@ -1595,14 +1572,14 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
           <span className={`status ${detailData.task.status}`}>{label(detailData.task.status)}</span>
         </div>
       </section>
-      <ReviewFlowRail status={detailData.task.status} />
+      <ReviewFlowRailView status={detailData.task.status} hasCurrentResult={Boolean(result)} job={reviewJob} t={t} />
       <DecisionStrip
         status={detailData.task.status}
         score={result?.totalScore}
         mustFixCount={issues.filter((issue) => issue.mustFix).length}
         round={currentRound}
         primaryAction={<CurrentRoundBusinessActions submissionRound={detailData.task.submissionRound} selectedRound={currentRound}>{primaryAction}</CurrentRoundBusinessActions>}
-        overflow={<CurrentRoundBusinessActions submissionRound={detailData.task.submissionRound} selectedRound={currentRound}><WorkflowOverflowMenu secondaryAction={secondaryAction} reload={reload} canWithdraw={canWithdraw} withdrawTask={withdrawTask} canDelete={canDelete} deleteTask={deleteTask} /></CurrentRoundBusinessActions>}
+        overflow={<CurrentRoundBusinessActions submissionRound={detailData.task.submissionRound} selectedRound={currentRound}><WorkflowUtilityActions secondaryAction={secondaryAction} reload={reload} canWithdraw={canWithdraw} withdrawTask={withdrawTask} canDelete={canDelete} deleteTask={deleteTask} t={t} /></CurrentRoundBusinessActions>}
       />
       {(loadError || error) && <div className="error" role="alert">{loadError || error}</div>}
       <WorkflowActionPanel
@@ -1739,35 +1716,6 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   );
 }
 
-function WorkflowOverflowMenu({
-  secondaryAction,
-  reload,
-  canWithdraw,
-  withdrawTask,
-  canDelete,
-  deleteTask
-}: {
-  secondaryAction: React.ReactNode;
-  reload: () => void;
-  canWithdraw: boolean;
-  withdrawTask: () => void;
-  canDelete: boolean;
-  deleteTask: () => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <details className="workflow-overflow">
-      <summary>{t("More")}<MoreHorizontal size={16} /></summary>
-      <div className="workflow-overflow-panel">
-        {secondaryAction}
-        <button type="button" onClick={reload}><RefreshCw size={16} />{t("Refresh")}</button>
-        {canWithdraw ? <button type="button" onClick={withdrawTask}><Undo2 size={16} />{t("Withdraw")}</button> : null}
-        {canDelete ? <button className="danger" type="button" onClick={deleteTask}><Trash2 size={16} />{t("Void")}</button> : null}
-      </div>
-    </details>
-  );
-}
-
 function DecisionStrip({
   status,
   score,
@@ -1800,25 +1748,9 @@ function DecisionStrip({
   );
 }
 
-function ReviewFlowRail({ status }: { status: ReviewStatus }) {
-  const { t } = useI18n();
-
-  return (
-    <nav className="review-flow-rail" aria-label={t("Primary workflow")}>
-      {reviewTimeline(status).map((stage, index) => (
-        <div className={`review-flow-step ${stage.state}`} key={stage.key}>
-          <span>{index + 1}</span>
-          <strong>{t(reviewTimelineLabelKeys[stage.key])}</strong>
-          <em>{t(reviewFlowStateLabels[stage.state])}</em>
-        </div>
-      ))}
-    </nav>
-  );
-}
-
 function AiReviewProgressPanel({ minutes, job, onRefresh }: { minutes: number; job?: ReviewJob; onRefresh: () => void }) {
   const { t } = useI18n();
-  const activeStep = job?.stage === "reporting" ? 3 : job?.stage === "analyzing" ? 2 : 1;
+  const activeStep = aiReviewProgressStep(job?.stage);
   const stageLabel = job?.stage === "queued" ? t("Queued for review") : job?.stage === "preparing" ? t("Preparing review") : job?.stage === "exporting" ? t("Exporting images") : job?.stage === "reporting" ? t("Generating report") : t("AI visual analysis");
   return (
     <section className="panel ai-progress-panel">
@@ -1830,7 +1762,7 @@ function AiReviewProgressPanel({ minutes, job, onRefresh }: { minutes: number; j
         <p>{t("If it runs longer than a few minutes, refresh this page. Timed-out reviews will become retryable automatically.")}</p>
       </div>
       <div className="ai-progress-steps" aria-label={t("AI review in progress")}>
-        <span className={activeStep === 1 ? "active" : ""}><b>{t("Step 1")}</b>{t("Image exported")}</span>
+        <span className={activeStep === 1 ? "active" : ""}><b>{t("Step 1")}</b>{t("Preparing images")}</span>
         <span className={activeStep === 2 ? "active" : ""}><b>{t("Step 2")}</b>{t("AI visual analysis")}</span>
         <span className={activeStep === 3 ? "active" : ""}><b>{t("Step 3")}</b>{t("Generating report")}</span>
       </div>

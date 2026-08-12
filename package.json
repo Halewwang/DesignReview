@@ -16,6 +16,7 @@
   "type": "module",
   "dependencies": {
     "@vercel/firewall": "1.2.4",
+    "@vercel/queue": "^0.4.0",
     "@vitejs/plugin-react": "^6.0.1",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",

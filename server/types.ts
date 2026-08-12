@@ -259,6 +259,10 @@ export type ReviewJob = {
   updatedAt: string;
   startedAt?: string;
   finishedAt?: string;
+  publicationStatus?: "publishing" | "published";
+  publicationToken?: string;
+  publishedAt?: string;
   leaseExpiresAt?: string;
+  leaseToken?: string;
   error?: string;
 };

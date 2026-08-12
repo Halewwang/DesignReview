@@ -563,7 +563,7 @@ describe("API validation and health", () => {
     expect(db.logs[0]).toMatchObject({ taskId: "task_stale", action: "AI 初审超时，请刷新后重新发起" });
   });
 
-  it("keeps an old AI review resumable when it still has a persisted job", async () => {
+  it("fails an old queued AI review that can no longer be delivered", async () => {
     await mutateDb((db) => {
       db.tasks.push({
         id: "task_resumable",
@@ -597,8 +597,12 @@ describe("API validation and health", () => {
 
     const response = await testRequest().get("/api/reviews").set(designerHeaders);
 
-    expect(response.body.find((item: any) => item.id === "task_resumable")?.status).toBe("ai_reviewing");
-    expect((await readDb()).jobs.find((job) => job.id === "job_resumable")?.status).toBe("queued");
+    expect(response.body.find((item: any) => item.id === "task_resumable")?.status).toBe("ai_review_failed");
+    expect((await readDb()).jobs.find((job) => job.id === "job_resumable")).toMatchObject({
+      status: "failed",
+      stage: "failed",
+      error: "AI 初审超时，请重新发起"
+    });
   });
 
   it("retries failed upload-based AI reviews without requiring Figma data", async () => {

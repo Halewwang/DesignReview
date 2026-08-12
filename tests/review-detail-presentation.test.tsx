@@ -145,25 +145,34 @@ describe("review detail layout and disclosure presentation", () => {
     expect(issueScroll["overflow-y"]).toBe("auto");
   });
 
-  it("uses a white light list surface, neutral cards, accent selection, and a dark contrast override", () => {
+  it("uses restrained neutral light cards without shadows and a dark contrast override", () => {
     const panel = resolveCssDeclarations(stylesSource, ".workspace.detail .review-list-panel", 1440);
     const card = resolveCssDeclarations(stylesSource, ".review-list-panel .issue", 1440);
     const activeCard = resolveCssDeclarations(stylesSource, ".review-list-panel .issue.active", 1440);
+    const hoverCard = resolveCssDeclarations(stylesSource, ".review-list-panel .issue:hover", 1440);
     const darkCard = resolveCssDeclarations(stylesSource, '[data-theme="dark"] .review-list-panel .issue', 1440);
+    const darkActiveCard = resolveCssDeclarations(stylesSource, '[data-theme="dark"] .review-list-panel .issue.active', 1440);
 
     expect(panel.background).toBe("var(--surface)");
-    expect(card.background).toBe("color-mix(in oklch, var(--surface-secondary) 28%, var(--surface))");
-    expect(activeCard.background).toBe("color-mix(in oklch, var(--accent) 12%, var(--surface))");
+    expect(card.background).toBe("var(--surface)");
+    expect(card.border).toBe("1px solid var(--border)");
+    expect(card["box-shadow"]).toBe("none");
+    expect(activeCard.background).toBe("color-mix(in oklch, var(--surface-secondary) 52%, var(--surface))");
     expect(activeCard["border-color"]).toBe("var(--accent)");
+    expect(activeCard["box-shadow"]).toBe("none");
+    expect(hoverCard["box-shadow"]).toBe("none");
     expect(darkCard.background).toBe("color-mix(in oklch, var(--surface-secondary) 78%, black)");
+    expect(darkActiveCard["border-color"]).toBe("var(--accent)");
   });
 
   it("uses neutral controls and readable issue counts in light mode", () => {
     const zoomButton = resolveCssDeclarations(stylesSource, ".workspace.detail .zoom-controls button", 1440);
+    const zoomSlider = resolveCssDeclarations(stylesSource, ".workspace.detail .zoom-controls input", 1440);
     const issueCount = resolveCssDeclarations(stylesSource, ".workspace.detail .review-list-panel > .panel-head span", 1440);
 
     expect(zoomButton.background).toBe("var(--default)");
     expect(zoomButton.color).toBe("var(--default-foreground)");
+    expect(zoomSlider["accent-color"]).toBe("var(--muted)");
     expect(issueCount.color).toBe("var(--default-foreground)");
   });
 });

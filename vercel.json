@@ -4,6 +4,17 @@
   "functions": {
     "api/index.ts": {
       "maxDuration": 300
+    },
+    "api/ai-review-worker.ts": {
+      "maxDuration": 300,
+      "experimentalTriggers": [
+        {
+          "type": "queue/v2beta",
+          "topic": "emke-ai-review",
+          "retryAfterSeconds": 30,
+          "initialDelaySeconds": 0
+        }
+      ]
     }
   },
   "headers": [

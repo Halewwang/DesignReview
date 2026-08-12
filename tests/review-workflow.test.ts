@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { assertRole, assertTaskPermission, canViewTask, normalizeAiOnlyStatus } from "../server/services/workflow.js";
 import { CLIENT_ROLES, REVIEW_STATUSES } from "../src/shared/reviewContracts.js";
-import { dashboardCommandCenter, normalizeStoredReviewNavigation, reviewTimeline, runAiReviewJobIfAllowed } from "../src/shared/reviewFlow.js";
+import { dashboardCommandCenter, normalizeStoredReviewNavigation, reviewTimeline } from "../src/shared/reviewFlow.js";
 
 const currentDesigner = { currentUserId: "designer-1", currentUserName: "Hale" };
 const tasks = [
@@ -43,16 +43,6 @@ describe("strict role permissions", () => {
     expect(canViewTask(role, tasks[0], "reader")).toBe(true);
   });
 
-  it("allows only a designer to actively run an AI job", async () => {
-    const run = vi.fn(async () => undefined);
-    for (const role of ["部门负责人", "运营", "管理员"] as const) {
-      expect(await runAiReviewJobIfAllowed({ role, aiReviewing: true, job: { status: "queued" }, run })).toBe(false);
-    }
-    expect(run).not.toHaveBeenCalled();
-
-    expect(await runAiReviewJobIfAllowed({ role: "设计师", aiReviewing: true, job: { status: "queued" }, run })).toBe(true);
-    expect(run).toHaveBeenCalledOnce();
-  });
 });
 
 describe("six-stage workflow presentation", () => {
@@ -77,6 +67,33 @@ describe("six-stage workflow presentation", () => {
   ] as const)("marks %s at the %s stage", (status, activeStage) => {
     const timeline = reviewTimeline(status);
     expect(timeline.find((stage) => stage.state === "active")?.key).toBe(activeStage);
+  });
+
+  it("keeps the current-round AI result complete while a designer is waiting to resubmit", () => {
+    const timeline = reviewTimeline("needs_revision", { hasCurrentResult: true });
+
+    expect(timeline.find((stage) => stage.key === "design_submission")).toEqual({
+      key: "design_submission",
+      state: "active",
+      stateLabelKey: "Waiting for resubmission"
+    });
+    expect(timeline.find((stage) => stage.key === "ai_review")).toEqual({
+      key: "ai_review",
+      state: "complete"
+    });
+  });
+
+  it("distinguishes an AI job waiting in the queue from one already running", () => {
+    expect(reviewTimeline("ai_reviewing", { jobStatus: "queued", jobStage: "queued" }).find((stage) => stage.key === "ai_review")).toEqual({
+      key: "ai_review",
+      state: "active",
+      stateLabelKey: "Queued"
+    });
+    expect(reviewTimeline("ai_reviewing", { jobStatus: "running", jobStage: "analyzing" }).find((stage) => stage.key === "ai_review")).toEqual({
+      key: "ai_review",
+      state: "active",
+      stateLabelKey: "In progress"
+    });
   });
 });
 
