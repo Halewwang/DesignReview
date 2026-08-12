@@ -74,6 +74,8 @@
   --primary-action: #0d66ff;
   --primary-action-hover: #2f7cff;
   --primary-action-foreground: #ffffff;
+  --ai-progress-active-text: #1f5f8f;
+  --ai-progress-step-background: #f1f2f3;
 }
 
 .dark,
@@ -130,6 +132,8 @@
   --color-electric-blue: var(--accent);
   --color-tangerine: var(--danger);
   --color-emerald: var(--success);
+  --ai-progress-active-text: #8bc7f3;
+  --ai-progress-step-background: #292929;
 }
 
 * { box-sizing: border-box; }
@@ -4062,19 +4066,23 @@ nav button,
   align-items: center;
   padding: 9px 11px;
   color: var(--muted);
-  background: var(--surface-secondary);
+  background: var(--ai-progress-step-background);
   border: 1px solid var(--border);
   border-radius: var(--field-radius);
   font-size: 12px;
 }
 
+.ai-progress-steps span.active,
+.ai-progress-steps span.active b {
+  color: var(--ai-progress-active-text);
+}
+
 .ai-progress-steps span.active {
-  color: var(--foreground);
   border-color: var(--accent);
 }
 
 .ai-progress-steps b {
-  color: var(--accent);
+  color: var(--ai-progress-active-text);
   font-size: 11px;
 }
 
@@ -6630,6 +6638,10 @@ textarea {
 .final-share-copy-actions button,
 .department-issue-actions button {
   min-height: var(--control-height);
+}
+
+.workflow-action-buttons button {
+  border-radius: 10px;
 }
 
 .department-review-panel {

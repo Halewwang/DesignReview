@@ -3,8 +3,32 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { resolveCssDeclarations } from "./css-cascade";
 
 const stylesSource = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+
+function hexToRgb(value: string | undefined): [number, number, number] | undefined {
+  const match = value?.match(/^#([0-9a-f]{6})$/i);
+  if (!match) return undefined;
+  const raw = match[1];
+  return [0, 2, 4].map((offset) => Number.parseInt(raw.slice(offset, offset + 2), 16)) as [number, number, number];
+}
+
+function contrastRatio(foreground: string | undefined, background: string | undefined) {
+  const foregroundRgb = hexToRgb(foreground);
+  const backgroundRgb = hexToRgb(background);
+  if (!foregroundRgb || !backgroundRgb) return 0;
+  const luminance = ([red, green, blue]: [number, number, number]) => {
+    const channels = [red, green, blue].map((channel) => {
+      const value = channel / 255;
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    });
+    return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+  };
+  const lighter = Math.max(luminance(foregroundRgb), luminance(backgroundRgb));
+  const darker = Math.min(luminance(foregroundRgb), luminance(backgroundRgb));
+  return (lighter + 0.05) / (darker + 0.05);
+}
 
 function renderLightThemeSurfaces() {
   document.documentElement.dataset.theme = "light";
@@ -50,6 +74,20 @@ afterEach(() => {
 });
 
 describe("default light theme readability", () => {
+  it("keeps active AI progress text readable in light and dark themes", () => {
+    const lightTokens = resolveCssDeclarations(stylesSource, ":root", 1440);
+    const darkTokens = resolveCssDeclarations(stylesSource, '[data-theme="dark"]', 1440);
+    const activeStep = resolveCssDeclarations(stylesSource, ".ai-progress-steps span.active", 1440);
+    const activeLabel = resolveCssDeclarations(stylesSource, ".ai-progress-steps span.active b", 1440);
+    const step = resolveCssDeclarations(stylesSource, ".ai-progress-steps span", 1440);
+
+    expect(activeStep.color).toBe("var(--ai-progress-active-text)");
+    expect(activeLabel.color).toBe("var(--ai-progress-active-text)");
+    expect(step.background).toBe("var(--ai-progress-step-background)");
+    expect(contrastRatio(lightTokens["--ai-progress-active-text"], lightTokens["--ai-progress-step-background"])).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(darkTokens["--ai-progress-active-text"], darkTokens["--ai-progress-step-background"])).toBeGreaterThanOrEqual(4.5);
+  });
+
   it("uses semantic foregrounds and surfaces for upload previews and score issues", () => {
     renderLightThemeSurfaces();
 
