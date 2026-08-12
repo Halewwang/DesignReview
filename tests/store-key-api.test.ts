@@ -77,6 +77,57 @@ describe("direct store keys in local mode", () => {
     const storageDirectory = path.join(path.dirname(process.env.REVIEWS_DB_PATH!), "store");
     expect(fs.readdirSync(storageDirectory).filter((name) => name.endsWith(".tmp"))).toEqual([]);
   });
+
+  it("rolls back every local direct key when the second multi-key commit write fails, then permits a safe retry", async () => {
+    const store = await loadLocalStore();
+    const accountKey = "account:atomic.admin";
+    const markerKey = "trusted-accounts:initialized";
+    const originalRename = fs.renameSync;
+    let directValueWrites = 0;
+    const renameSpy = vi.spyOn(fs, "renameSync").mockImplementation((source, target) => {
+      if (
+        String(target).includes(`${path.sep}store${path.sep}`) &&
+        String(target).endsWith(".json") &&
+        path.basename(String(target)) !== "direct-store-transaction.json" &&
+        ++directValueWrites === 2
+      ) {
+        throw new Error("simulated second direct-key write failure");
+      }
+      return originalRename(source, target);
+    });
+
+    await expect(store.mutateDirectStore([accountKey, markerKey], (transaction: any) => {
+      transaction.write(accountKey, { id: "atomic.admin" });
+      transaction.write(markerKey, { accountId: "atomic.admin" });
+    })).rejects.toThrow("simulated second direct-key write failure");
+    renameSpy.mockRestore();
+
+    expect(await store.readStoreValue(accountKey)).toBeUndefined();
+    expect(await store.readStoreValue(markerKey)).toBeUndefined();
+
+    await store.mutateDirectStore([accountKey, markerKey], (transaction: any) => {
+      transaction.write(accountKey, { id: "atomic.admin" });
+      transaction.write(markerKey, { accountId: "atomic.admin" });
+    });
+    expect(await store.readStoreValue(accountKey)).toEqual({ id: "atomic.admin" });
+    expect(await store.readStoreValue(markerKey)).toEqual({ accountId: "atomic.admin" });
+  });
+
+  it("recovers an interrupted prepared journal before returning a direct-store read", async () => {
+    const store = await loadLocalStore();
+    const accountKey = "account:recovery.admin";
+    const storageDirectory = path.join(path.dirname(process.env.REVIEWS_DB_PATH!), "store");
+    fs.mkdirSync(storageDirectory, { recursive: true });
+    fs.writeFileSync(path.join(storageDirectory, `${Buffer.from(accountKey).toString("base64url")}.json`), JSON.stringify({ id: "recovery.admin" }));
+    fs.writeFileSync(path.join(storageDirectory, "direct-store-transaction.json"), JSON.stringify({
+      version: 1,
+      state: "prepared",
+      changes: [{ key: accountKey, beforeExists: false, afterExists: true, after: { id: "recovery.admin" } }]
+    }));
+
+    expect(await store.readStoreValue(accountKey)).toBeUndefined();
+    expect(fs.existsSync(path.join(storageDirectory, "direct-store-transaction.json"))).toBe(false);
+  });
 });
 
 const postgresMock = vi.hoisted(() => ({
@@ -84,6 +135,7 @@ const postgresMock = vi.hoisted(() => ({
   values: new Map<string, unknown>(),
   queries: [] as string[],
   keyLockTails: new Map<string, Promise<void>>(),
+  failTransactionInsertAt: undefined as number | undefined,
   beginBarrier: undefined as undefined | {
     participants: number;
     arrivals: number;
@@ -121,6 +173,7 @@ async function loadPostgresStore() {
   postgresMock.values.clear();
   postgresMock.queries.length = 0;
   postgresMock.keyLockTails.clear();
+  postgresMock.failTransactionInsertAt = undefined;
   postgresMock.beginBarrier = undefined;
   postgresMock.factory.mockReset();
   postgresMock.factory.mockImplementation(() => {
@@ -129,7 +182,7 @@ async function loadPostgresStore() {
       end: ReturnType<typeof vi.fn>;
       json: (value: unknown) => unknown;
     };
-    type TransactionState = { releases: Array<() => void> };
+    type TransactionState = { releases: Array<() => void>; values: Map<string, unknown>; insertCount: number; lockCount: number };
     const makeSql = (transaction?: TransactionState): SqlMock => {
       const sql = vi.fn(async (strings: unknown, ...values: unknown[]) => {
         const text = queryText(strings);
@@ -137,24 +190,30 @@ async function loadPostgresStore() {
         if (text.startsWith("select pg_advisory_xact_lock")) {
           if (!transaction) throw new Error("advisory transaction lock used outside a transaction");
           transaction.releases.push(await acquirePostgresKeyLock(String(values[0])));
+          if (transaction.lockCount === 0) transaction.values = new Map(postgresMock.values);
+          transaction.lockCount += 1;
           return [];
         }
         if (text.startsWith("select value from emke_design_review_store")) {
-          const value = postgresMock.values.get(values[0] as string);
+          const value = (transaction?.values ?? postgresMock.values).get(values[0] as string);
           return value === undefined ? [] : [{ value }];
         }
         if (text.startsWith("select key from emke_design_review_store")) {
           const prefix = String(values[0]);
-          return [...postgresMock.values.keys()].filter((key) => key.startsWith(prefix)).sort().map((key) => ({ key }));
+          return [...(transaction?.values ?? postgresMock.values).keys()].filter((key) => key.startsWith(prefix)).sort().map((key) => ({ key }));
         }
         if (text.startsWith("delete from emke_design_review_store")) {
           const key = values[0] as string;
-          const value = postgresMock.values.get(key);
-          postgresMock.values.delete(key);
+          const targetValues = transaction?.values ?? postgresMock.values;
+          const value = targetValues.get(key);
+          targetValues.delete(key);
           return value === undefined ? [] : [{ value }];
         }
         if (text.startsWith("insert into emke_design_review_store")) {
-          postgresMock.values.set(values[0] as string, values[1]);
+          if (transaction && postgresMock.failTransactionInsertAt !== undefined && ++transaction.insertCount === postgresMock.failTransactionInsertAt) {
+            throw new Error("simulated second Postgres upsert failure");
+          }
+          (transaction?.values ?? postgresMock.values).set(values[0] as string, values[1]);
           return [];
         }
         return [];
@@ -175,9 +234,12 @@ async function loadPostgresStore() {
         }
         await barrier.promise;
       }
-      const transaction: TransactionState = { releases: [] };
+      const transaction: TransactionState = { releases: [], values: new Map(postgresMock.values), insertCount: 0, lockCount: 0 };
       try {
-        return await callback(makeSql(transaction));
+        const result = await callback(makeSql(transaction));
+        postgresMock.values.clear();
+        for (const [key, value] of transaction.values) postgresMock.values.set(key, value);
+        return result;
       } finally {
         for (const release of transaction.releases.reverse()) release();
       }
@@ -254,5 +316,18 @@ describe("direct store keys in Postgres mode", () => {
     expect(await store.readStoreValue("account:race")).toEqual(candidates[successfulIndexes[0]]);
     expect(postgresMock.queries.filter((query) => query.startsWith("select pg_advisory_xact_lock"))).toHaveLength(2);
     expect(postgresMock.queries.filter((query) => query.includes("for update"))).toHaveLength(2);
+  });
+
+  it("rolls back every direct key when the second Postgres upsert fails", async () => {
+    const store = await loadPostgresStore();
+    postgresMock.failTransactionInsertAt = 2;
+
+    await expect(store.mutateDirectStore(["account:atomic.admin", "trusted-accounts:initialized"], (transaction: any) => {
+      transaction.write("account:atomic.admin", { id: "atomic.admin" });
+      transaction.write("trusted-accounts:initialized", { accountId: "atomic.admin" });
+    })).rejects.toThrow("simulated second Postgres upsert failure");
+
+    expect(await store.readStoreValue("account:atomic.admin")).toBeUndefined();
+    expect(await store.readStoreValue("trusted-accounts:initialized")).toBeUndefined();
   });
 });

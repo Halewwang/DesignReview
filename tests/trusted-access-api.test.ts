@@ -81,12 +81,37 @@ describe("trusted access-code hashing", () => {
     await expect(hashAccessCode(accessCode)).rejects.toThrow(/access code|访问码/i);
   });
 
+  it.each([9, 10, 256, 257])("counts astral Unicode characters as code points at the %i-character boundary", async (length) => {
+    const accessCode = "🪷".repeat(length);
+    if (length < 10 || length > 256) {
+      await expect(hashAccessCode(accessCode)).rejects.toThrow(/access code|访问码/i);
+      return;
+    }
+    await expect(hashAccessCode(accessCode)).resolves.toMatch(/^scrypt\$v1\$/);
+  });
+
   it.each([
     "scrypt$v2$N=16384,r=8,p=1$invalid$invalid",
     "scrypt$v1$N=1,r=8,p=1$invalid$invalid",
     "not-a-hash"
   ])("rejects malformed encoded hashes without treating them as valid", async (encodedHash) => {
     await expect(verifyAccessCode("test-only-access-code", encodedHash)).resolves.toBe(false);
+  });
+
+  it("rejects every unsupported parameter, length, and field shape without treating it as valid", async () => {
+    const salt = Buffer.alloc(16).toString("base64url");
+    const derivedKey = Buffer.alloc(32).toString("base64url");
+    const malformedHashes = [
+      `scrypt$v1$N=16384,r=1,p=1$${salt}$${derivedKey}`,
+      `scrypt$v1$N=16384,r=8,p=2$${salt}$${derivedKey}`,
+      `scrypt$v1$N=16384,r=8,p=1$${Buffer.alloc(15).toString("base64url")}$${derivedKey}`,
+      `scrypt$v1$N=16384,r=8,p=1$${salt}$${Buffer.alloc(31).toString("base64url")}`,
+      `scrypt$v1$N=16384,r=8,p=1$${salt}$${derivedKey}$extra`
+    ];
+
+    for (const encodedHash of malformedHashes) {
+      await expect(verifyAccessCode("test-only-access-code", encodedHash)).resolves.toBe(false);
+    }
   });
 });
 
@@ -128,6 +153,33 @@ describe("trusted account access API", () => {
       { status: 401, body: { error: "账号或访问码错误" } },
       { status: 401, body: { error: "账号或访问码错误" } }
     ]);
+  });
+
+  it("performs one scrypt verification for every failed account or bootstrap login branch", async () => {
+    const { setAccessCodeVerificationObserverForTest } = await import("../server/services/accessCodeHash.js");
+    let verifications = 0;
+    setAccessCodeVerificationObserverForTest(() => { verifications += 1; });
+    await seedTrustedAccount({ id: "disabled.user", active: false });
+    await seedTrustedAccount({ id: "active.user", displayName: "Active User", legacyAliases: [] });
+
+    try {
+      const responses = await Promise.all([
+        request().post("/api/access").send({ accountId: "unknown.user", accessCode: "test-only-access-code" }),
+        request().post("/api/access").send({ accountId: "disabled.user", accessCode: "test-only-access-code" }),
+        request().post("/api/access").send({ accountId: "active.user", accessCode: "incorrect-test-code" }),
+        request().post("/api/access").send({ accountId: "admin", accessCode: "incorrect-test-code" })
+      ]);
+
+      expect(responses.map((response) => ({ status: response.status, body: response.body }))).toEqual([
+        { status: 401, body: { error: "账号或访问码错误" } },
+        { status: 401, body: { error: "账号或访问码错误" } },
+        { status: 401, body: { error: "账号或访问码错误" } },
+        { status: 401, body: { error: "账号或访问码错误" } }
+      ]);
+      expect(verifications).toBe(4);
+    } finally {
+      setAccessCodeVerificationObserverForTest(undefined);
+    }
   });
 
   it("rejects the legacy role-selection contract even when its access code is supplied", async () => {

@@ -6,6 +6,9 @@ const saltBytes = 16;
 const derivedKeyBytes = 32;
 const minimumCodePoints = 10;
 const maximumCodePoints = 256;
+const processDummyAccessCode = crypto.randomBytes(32).toString("base64url");
+const processDummyAccessCodeHash = hashAccessCode(processDummyAccessCode);
+let accessCodeVerificationObserver: (() => void) | undefined;
 
 export async function hashAccessCode(code: string): Promise<string> {
   assertAccessCodeLength(code);
@@ -16,10 +19,19 @@ export async function hashAccessCode(code: string): Promise<string> {
 
 export async function verifyAccessCode(code: string, encodedHash: string): Promise<boolean> {
   if (!isAccessCodeLengthValid(code)) return false;
+  accessCodeVerificationObserver?.();
   const parsed = parseEncodedHash(encodedHash);
   if (!parsed) return false;
   const derivedKey = await deriveKey(code, parsed.salt);
   return derivedKey.length === parsed.derivedKey.length && crypto.timingSafeEqual(derivedKey, parsed.derivedKey);
+}
+
+export async function verifyAccessCodeWithFallback(code: string, encodedHash?: string): Promise<boolean> {
+  return verifyAccessCode(code, encodedHash ?? await processDummyAccessCodeHash);
+}
+
+export function setAccessCodeVerificationObserverForTest(observer: (() => void) | undefined) {
+  accessCodeVerificationObserver = observer;
 }
 
 function assertAccessCodeLength(code: string) {

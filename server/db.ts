@@ -29,6 +29,7 @@ export type Database = {
 export const CURRENT_DATABASE_SCHEMA_VERSION = 2;
 const storeKey = "reviews";
 const sessionStoreKey = "sessions";
+const directStoreTransactionJournalName = "direct-store-transaction.json";
 let schemaReadyForUrl: string | undefined;
 let cachedSql: { url: string; sql: Sql } | undefined;
 let mutationQueue: Promise<unknown> = Promise.resolve();
@@ -45,6 +46,20 @@ export type DirectStoreTransaction = {
   read<T>(key: string): T | undefined;
   write<T>(key: string, value: T): void;
   delete(key: string): void;
+};
+
+type DirectStoreJournalChange = {
+  key: string;
+  beforeExists: boolean;
+  before?: unknown;
+  afterExists: boolean;
+  after?: unknown;
+};
+
+type DirectStoreJournal = {
+  version: 1;
+  state: "prepared" | "committed";
+  changes: DirectStoreJournalChange[];
 };
 
 export class StoreConflictError extends Error {
@@ -274,7 +289,10 @@ export async function readStoreValue<T>(key: string): Promise<T | undefined> {
   }
 
   if (key === storeKey) return readReviewStoreValue<T>();
-  return enqueueDirectStoreRead(() => readDirectStoreValue<T>(key));
+  return enqueueDirectStoreRead(() => {
+    recoverDirectStoreTransaction();
+    return readDirectStoreValue<T>(key);
+  });
 }
 
 export async function writeStoreValue<T>(key: string, value: T, options?: StoreWriteOptions): Promise<void> {
@@ -303,6 +321,7 @@ export async function writeStoreValue<T>(key: string, value: T, options?: StoreW
     return;
   }
   await enqueueDirectStoreMutation(() => {
+    recoverDirectStoreTransaction();
     const current = readDirectStoreValue<T>(key);
     if (hasExpectedUpdatedAt(options) && !matchesExpectedUpdatedAt(current, options.expectedUpdatedAt)) {
       throw new StoreConflictError();
@@ -332,6 +351,7 @@ export async function deleteStoreValue<T>(key: string): Promise<T | undefined> {
     return previous;
   }
   return enqueueDirectStoreMutation(() => {
+    recoverDirectStoreTransaction();
     const targetPath = directStorePath(key);
     if (!fs.existsSync(targetPath)) return undefined;
     const previous = JSON.parse(fs.readFileSync(targetPath, "utf8")) as T;
@@ -353,6 +373,7 @@ export async function listStoreKeys(prefix: string): Promise<string[]> {
     });
   }
   return enqueueDirectStoreRead(() => {
+    recoverDirectStoreTransaction();
     const keys = fs.existsSync(directStoreDirectory())
       ? fs.readdirSync(directStoreDirectory(), { withFileTypes: true })
         .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
@@ -402,20 +423,47 @@ export async function mutateDirectStore<T>(keys: string[], mutator: (transaction
     }));
   }
   return enqueueDirectStoreMutation(async () => {
+    recoverDirectStoreTransaction();
     const values = new Map<string, unknown>(normalizedKeys.map((key) => [key, readDirectStoreValue(key)]));
+    const initialValues = new Map(values);
+    const initialValueKeys = new Set(normalizedKeys.filter((key) => initialValues.get(key) !== undefined));
     const changed = new Set<string>();
     const transaction = directStoreTransaction(normalizedKeys, values, changed);
     const result = await mutator(transaction);
-    const targetDir = directStoreDirectory();
-    if (changed.size > 0 && !fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
-    for (const key of changed) {
-      const targetPath = directStorePath(key);
-      const value = values.get(key);
-      if (value === undefined) {
-        if (fs.existsSync(targetPath)) fs.rmSync(targetPath);
-      } else {
-        writeJsonFileAtomic(targetPath, value);
+    if (changed.size === 0) return result;
+    const journalChanges: DirectStoreJournalChange[] = [];
+    for (const key of normalizedKeys) {
+      if (!changed.has(key)) continue;
+      journalChanges.push({
+        key,
+        beforeExists: initialValueKeys.has(key),
+        before: initialValues.get(key),
+        afterExists: values.has(key),
+        after: values.get(key)
+      });
+    }
+    const journal: DirectStoreJournal = {
+      version: 1,
+      state: "prepared",
+      changes: journalChanges
+    };
+    writeDirectStoreJournal(journal);
+    try {
+      applyDirectStoreJournal(journal, "after");
+      journal.state = "committed";
+      writeDirectStoreJournal(journal);
+    } catch (error) {
+      try {
+        recoverDirectStoreTransaction();
+      } catch {
+        // The prepared journal is intentionally retained for the next safe recovery attempt.
       }
+      throw error;
+    }
+    try {
+      deleteDirectStoreJournal();
+    } catch {
+      // A committed journal is safe to replay during the next direct-store operation.
     }
     return result;
   });
@@ -451,6 +499,61 @@ function assertStoreKey(key: string, allowEmpty = false) {
 
 function directStorePath(key: string) {
   return path.join(directStoreDirectory(), `${Buffer.from(key).toString("base64url")}.json`);
+}
+
+function directStoreTransactionJournalPath() {
+  return path.join(directStoreDirectory(), directStoreTransactionJournalName);
+}
+
+function recoverDirectStoreTransaction() {
+  const journal = readDirectStoreJournal();
+  if (!journal) return;
+  applyDirectStoreJournal(journal, journal.state === "committed" ? "after" : "before");
+  deleteDirectStoreJournal();
+}
+
+function readDirectStoreJournal(): DirectStoreJournal | undefined {
+  const journalPath = directStoreTransactionJournalPath();
+  if (!fs.existsSync(journalPath)) return undefined;
+  try {
+    const journal = JSON.parse(fs.readFileSync(journalPath, "utf8")) as DirectStoreJournal;
+    if (journal.version !== 1 || (journal.state !== "prepared" && journal.state !== "committed") || !Array.isArray(journal.changes) || journal.changes.length === 0) {
+      throw new Error("invalid journal");
+    }
+    for (const change of journal.changes) {
+      assertStoreKey(change.key);
+      if (typeof change.beforeExists !== "boolean" || typeof change.afterExists !== "boolean") throw new Error("invalid journal");
+    }
+    return journal;
+  } catch {
+    throw new Error("直接存储事务恢复失败");
+  }
+}
+
+function writeDirectStoreJournal(journal: DirectStoreJournal) {
+  const targetDir = directStoreDirectory();
+  if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+  writeJsonFileAtomic(directStoreTransactionJournalPath(), journal, 0o600);
+}
+
+function deleteDirectStoreJournal() {
+  const journalPath = directStoreTransactionJournalPath();
+  if (fs.existsSync(journalPath)) fs.rmSync(journalPath);
+}
+
+function applyDirectStoreJournal(journal: DirectStoreJournal, valueName: "before" | "after") {
+  const targetDir = directStoreDirectory();
+  if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+  for (const change of journal.changes) {
+    const exists = valueName === "before" ? change.beforeExists : change.afterExists;
+    const value = valueName === "before" ? change.before : change.after;
+    const targetPath = directStorePath(change.key);
+    if (!exists) {
+      if (fs.existsSync(targetPath)) fs.rmSync(targetPath);
+      continue;
+    }
+    writeJsonFileAtomic(targetPath, value, 0o600);
+  }
 }
 
 function decodeDirectStoreKey(fileName: string): string[] {
@@ -501,10 +604,11 @@ function enqueueDirectStoreMutation<T>(operation: () => T | Promise<T>): Promise
   return enqueueDirectStoreRead(operation);
 }
 
-function writeJsonFileAtomic(targetPath: string, value: unknown) {
+function writeJsonFileAtomic(targetPath: string, value: unknown, mode?: number) {
   const tempPath = `${targetPath}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   try {
-    fs.writeFileSync(tempPath, JSON.stringify(value, null, 2));
+    if (mode === undefined) fs.writeFileSync(tempPath, JSON.stringify(value, null, 2));
+    else fs.writeFileSync(tempPath, JSON.stringify(value, null, 2), { mode });
     fs.renameSync(tempPath, targetPath);
   } finally {
     if (fs.existsSync(tempPath)) fs.rmSync(tempPath, { force: true });

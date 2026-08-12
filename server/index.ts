@@ -14,7 +14,7 @@ import { decodeHeaderValue } from "../src/shared/headerEncoding.js";
 import { isClientRole } from "../src/shared/reviewContracts.js";
 import { DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET } from "../src/shared/uploads.js";
 import { clientDatabaseErrorMessage, isTransientDatabaseError } from "./services/databaseErrors.js";
-import { hashAccessCode, verifyAccessCode } from "./services/accessCodeHash.js";
+import { hashAccessCode, verifyAccessCodeWithFallback } from "./services/accessCodeHash.js";
 import { createFirstTrustedAdministrator, hasActiveTrustedAdministrator, readTrustedAccount, trustedAccountsInitialized } from "./services/trustedAccounts.js";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
 import { issueSubmissionRound, parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
@@ -428,13 +428,14 @@ app.post("/api/access", async (req, res) => {
   try {
     if (accountId === "admin") {
       const bootstrapAccessCode = process.env.REVIEW_ADMIN_ACCESS_CODE?.trim();
-      if (!bootstrapAccessCode || await trustedAccountsInitialized() || await hasActiveTrustedAdministrator() || !matchesPlainSecret(submittedAccessCode, bootstrapAccessCode)) {
-        return genericFailure();
-      }
+      const [initialized, hasActiveAdministrator] = await Promise.all([trustedAccountsInitialized(), hasActiveTrustedAdministrator()]);
+      await verifyAccessCodeWithFallback(submittedAccessCode);
+      if (!bootstrapAccessCode || initialized || hasActiveAdministrator || !matchesPlainSecret(submittedAccessCode, bootstrapAccessCode)) return genericFailure();
       identity = { accountId: "admin", name: "Bootstrap administrator", role: "管理员", bootstrap: true };
     } else {
       const account = await readTrustedAccount(accountId);
-      if (!account || !account.active || !await verifyAccessCode(submittedAccessCode, account.accessCodeHash)) return genericFailure();
+      const accessCodeVerified = await verifyAccessCodeWithFallback(submittedAccessCode, account?.accessCodeHash);
+      if (!account || !account.active || !accessCodeVerified) return genericFailure();
       identity = { accountId: account.id, name: account.displayName, role: account.role, bootstrap: false };
     }
   } catch {
