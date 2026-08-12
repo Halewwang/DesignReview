@@ -17,7 +17,7 @@
 - Every delete and restore request includes the last observed `updatedAt`. Stale actions return `409` and make no change.
 - Delete/delete is idempotent. Delete/restore, restore/purge, workflow/delete, and background-write/delete have deterministic single-winner behavior.
 - Recycled projects are absent from normal lists, queues, search, counts, scores, and status polling.
-- Delete cancels active AI/Figma work, revokes active/paused final-review shares, rotates media access, and blocks every late project write.
+- Delete cancels active AI work and any late callback from a retired Figma-import worker still running during a rolling deployment, revokes active/paused final-review shares, rotates media access, and blocks every late project write.
 - Restore never resumes a cancelled job or re-enables an old final-review link.
 - Automatic and manual purge use the same idempotent service.
 - Purge removes task, rounds, frames, media, results, issues, moderation, operations reviews, returns, shares, final annotations, decisions, logs, and jobs. It never removes accounts or sessions.
@@ -91,12 +91,12 @@ export type DeletionCertificate = {
 `POST /api/reviews/:id/recycle` accepts `{ reason, expectedUpdatedAt }` and returns `{ projectId, deletedAt, purgeAfter, updatedAt, alreadyRecycled }`.
 
 - [ ] Add failing API cases for designer own/foreign, department visible, administrator any, operations denial, stale `updatedAt`, all active workflow stages, all rounds affected, missing/oversized reason, repeated delete, and deleted project detail returning a stable `410` recycle state.
-- [ ] Add concurrency cases for delete/delete, delete/workflow transition, delete/Figma completion, delete/AI result, and delete/late log. Exactly one incompatible mutation may win; no project content may change after recycled state wins.
+- [ ] Add concurrency cases for delete/delete, delete/workflow transition, delete/a late callback from a retired Figma-import worker, delete/AI result, and delete/late log. Exactly one incompatible mutation may win; no project content may change after recycled state wins.
 - [ ] Run `npx vitest run tests/recycle-bin-api.test.ts tests/ai-review-background-api.test.ts tests/api-storage.test.ts --reporter=dot` and confirm current `DELETE` merely changes status to `voided` and permits late-write windows.
 - [ ] Replace the current destructive-looking `DELETE /api/reviews/:id` behavior with `POST /recycle`. Keep the old endpoint as a `410` compatibility response explaining that clients must refresh; do not silently apply new semantics to stale clients without a reason/version.
 - [ ] In one compare-and-set review mutation: authorize, compare `expectedUpdatedAt`, set status/deletion metadata, cancel all queued/running jobs for the task, revoke active/paused final shares, and append a safe deletion audit event.
 - [ ] In the same storage transaction when Postgres is used, set `media-access:<taskId>` to `recycled` and increment its version. In local mode, write a recovery journal before the two atomic file replacements and complete/replay it idempotently after interruption.
-- [ ] Add `assertProjectWritable(task, expectedRound?)` immediately before every Figma frame write, AI result/issue write, job progress write, log append, moderation, workflow transition, and share mutation. A recycled task returns a typed no-op/cancel result to queue workers and `410` to interactive clients.
+- [ ] Add `assertProjectWritable(task, expectedRound?)` immediately before every project frame write, AI result/issue write, job progress write, log append, moderation, workflow transition, and share mutation. Keep explicit coverage for retired Figma-worker callbacks during rolling deployment. A recycled task returns a typed no-op/cancel result to queue workers and `410` to interactive clients.
 - [ ] Make repeated authorized recycle return the existing deletion metadata even if the original `expectedUpdatedAt` is old. An unauthorized caller still receives `403` and learns no additional deletion detail.
 - [ ] Rerun focused tests plus `npx vitest run tests/staged-review-api.test.ts tests/final-review-api.test.ts tests/department-review-api.test.ts --reporter=dot`.
 - [ ] Commit as `feat: move deleted projects to recycle bin`.

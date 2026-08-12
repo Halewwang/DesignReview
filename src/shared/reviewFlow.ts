@@ -65,7 +65,7 @@ export type ReviewTimelineContext = {
   jobStage?: string;
 };
 
-export type ReviewAppView = "dashboard" | "new" | "frames" | "detail" | "vis" | "settings";
+export type ReviewAppView = "dashboard" | "new" | "detail" | "vis" | "settings";
 
 export type ReviewNavigationState = {
   view: ReviewAppView;
@@ -83,10 +83,10 @@ export type OperationReviewDraft = {
 
 const issueSeverityRank: Record<string, number> = { 严重: 0, 中等: 1, 轻微: 2, 建议: 3 };
 
-const actionStatuses = new Set(["draft", "frame_selection", "figma_read_failed", "ai_review_failed"]);
-const liveReviewStatuses = new Set(["figma_reading", "ai_reviewing", "resubmitted", "department_review", "operation_review", "final_review"]);
+const actionStatuses = new Set(["draft", "figma_reading", "frame_selection", "figma_read_failed", "ai_review_failed"]);
+const liveReviewStatuses = new Set(["ai_reviewing", "resubmitted", "department_review", "operation_review", "final_review"]);
 const referenceStatuses = new Set(["approved", "archived", "withdrawn", "voided"]);
-const reviewViews = new Set<ReviewAppView>(["dashboard", "new", "frames", "detail", "vis", "settings"]);
+const reviewViews = new Set<ReviewAppView>(["dashboard", "new", "detail", "vis", "settings"]);
 
 export function mobileBackTarget(view: ReviewAppView): ReviewAppView | null {
   return view === "dashboard" ? null : "dashboard";
@@ -159,13 +159,16 @@ export function isCurrentUserTask(task: ReviewFlowTask, currentUser: ReviewFlowU
 
 export function normalizeStoredReviewNavigation(value: unknown, role?: ClientRole): ReviewNavigationState {
   const input = value && typeof value === "object" ? value as Partial<ReviewNavigationState> : {};
-  const view = reviewViews.has(input.view as ReviewAppView) ? input.view as ReviewAppView : "dashboard";
   const activeTaskId = typeof input.activeTaskId === "string" && input.activeTaskId.trim() ? input.activeTaskId.trim() : null;
-  if (role && role !== "设计师" && (view === "new" || view === "frames")) return { view: "dashboard", activeTaskId: null };
-  if ((view === "detail" || view === "frames") && !activeTaskId) return { view: "dashboard", activeTaskId: null };
+  const legacyFrameView = (input as { view?: unknown }).view === "frames";
+  const view = legacyFrameView && activeTaskId
+    ? "detail"
+    : reviewViews.has(input.view as ReviewAppView) ? input.view as ReviewAppView : "dashboard";
+  if (role && role !== "设计师" && view === "new") return { view: "dashboard", activeTaskId: null };
+  if (view === "detail" && !activeTaskId) return { view: "dashboard", activeTaskId: null };
   return {
     view,
-    activeTaskId: view === "detail" || view === "frames" ? activeTaskId : null
+    activeTaskId: view === "detail" ? activeTaskId : null
   };
 }
 

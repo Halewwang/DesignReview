@@ -1,0 +1,153 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const postgresMock = vi.hoisted(() => ({ factory: vi.fn() }));
+vi.mock("postgres", () => ({ default: postgresMock.factory }));
+
+type Failure = {
+  failReviewUpsert?: boolean;
+  failAfterCommit?: boolean;
+  lockGroups: string[][];
+};
+
+function queryText(strings: unknown) {
+  return Array.isArray(strings) ? strings.join("?").replace(/\s+/g, " ").trim() : String(strings);
+}
+
+function cloneRecords(records: Map<string, unknown>) {
+  return new Map([...records].map(([key, value]) => [key, structuredClone(value)]));
+}
+
+function createPostgresFixture(records: Map<string, unknown>, failure: Failure, locks: string[] = []) {
+  const sql = vi.fn(async (strings: unknown, ...values: unknown[]) => {
+    const text = queryText(strings);
+    if (text.startsWith("create table") || text.includes("set_config")) return [];
+    if (text.includes("pg_advisory_xact_lock")) {
+      locks.push(String(values[0]));
+      return [];
+    }
+    if (text.startsWith("select value from emke_design_review_store")) {
+      const value = records.get(String(values[0]));
+      return value === undefined ? [] : [{ value: structuredClone(value) }];
+    }
+    if (text.startsWith("insert into emke_design_review_store")) {
+      const key = String(values[0]);
+      if (failure.failReviewUpsert && key === "reviews") throw new Error("fixture review upsert failure");
+      records.set(key, structuredClone(values[1]));
+      return [];
+    }
+    if (text.startsWith("delete from emke_design_review_store")) {
+      const previous = records.get(String(values[0]));
+      records.delete(String(values[0]));
+      return previous === undefined ? [] : [{ value: structuredClone(previous) }];
+    }
+    throw new Error(`unexpected PostgreSQL fixture query: ${text}`);
+  }) as ReturnType<typeof vi.fn> & {
+    begin: ReturnType<typeof vi.fn>;
+    end: ReturnType<typeof vi.fn>;
+    json: (value: unknown) => unknown;
+  };
+  sql.json = (value) => value;
+  sql.end = vi.fn(async () => undefined);
+  sql.begin = vi.fn(async (callback: (transactionSql: typeof sql) => unknown) => {
+    const transactionRecords = cloneRecords(records);
+    const transactionLocks: string[] = [];
+    const transactionSql = createPostgresFixture(transactionRecords, failure, transactionLocks);
+    const result = await callback(transactionSql);
+    records.clear();
+    for (const [key, value] of transactionRecords) records.set(key, value);
+    failure.lockGroups.push(transactionLocks);
+    if (failure.failAfterCommit && transactionLocks.includes("reviews") && transactionLocks.includes("media-migration:lease")) {
+      failure.failAfterCommit = false;
+      throw new Error("fixture commit result unknown");
+    }
+    return result;
+  });
+  return sql;
+}
+
+async function loadPostgresMigration(failure: Failure) {
+  vi.resetModules();
+  const records = new Map<string, unknown>();
+  postgresMock.factory.mockReset();
+  postgresMock.factory.mockImplementation(() => createPostgresFixture(records, failure));
+  process.env.DATABASE_URL = "postgresql://fixture.invalid/reviews";
+  delete process.env.POSTGRES_URL;
+  delete process.env.POSTGRES_PRISMA_URL;
+  delete process.env.VERCEL;
+  const db = await import("../server/db.js");
+  const migration = await import("../server/services/reviewMediaMigration.js");
+  const media = await import("../server/services/reviewMedia.js");
+  return { db, migration, media, records };
+}
+
+const image = `data:image/png;base64,${Buffer.from("postgres-migration").toString("base64")}`;
+
+function frame() {
+  return {
+    id: "frame_pg_migration",
+    taskId: "task_pg_migration",
+    submissionRound: 1,
+    figmaNodeId: "upload_1",
+    pageName: "Uploaded",
+    frameName: "hero.png",
+    width: 640,
+    height: 480,
+    exportedImageUrl: image,
+    selected: true,
+    sortOrder: 0
+  };
+}
+
+async function seed(db: typeof import("../server/db.js")) {
+  await db.mutateDb((database) => {
+    Object.assign(database, db.createEmptyDb());
+    database.tasks.push({ id: "task_pg_migration", title: "Migration", contentType: "官网 Banner", description: "", source: "upload", status: "draft", priority: "普通", submitterName: "Hale", submitterRole: "设计师", createdAt: "2026-08-12T00:00:00.000Z", updatedAt: "2026-08-12T00:00:00.000Z", submissionRound: 1 });
+    database.frames.push(frame());
+  });
+}
+
+afterEach(() => {
+  delete process.env.DATABASE_URL;
+  delete process.env.POSTGRES_URL;
+  delete process.env.POSTGRES_PRISMA_URL;
+  vi.restoreAllMocks();
+});
+
+describe("review media migration PostgreSQL parity", () => {
+  it("fences the lease and review-core CAS in the same transaction", async () => {
+    const failure: Failure = { lockGroups: [] };
+    const { db, migration } = await loadPostgresMigration(failure);
+    await seed(db);
+    failure.lockGroups.length = 0;
+
+    await expect(migration.migrateReviewMediaStorage({ dryRun: false, batchSize: 1 })).resolves.toMatchObject({ migratedFrames: 1, complete: true });
+
+    expect((await db.readDb()).frames[0]).toMatchObject({ exportedMedia: expect.any(Object) });
+    expect(failure.lockGroups.some((group) => group.includes("reviews") && group.includes("media-migration:lease"))).toBe(true);
+  });
+
+  it("rolls back a failed core CAS and removes only the unreferenced prepared media", async () => {
+    const failure: Failure = { lockGroups: [] };
+    const { db, migration, media } = await loadPostgresMigration(failure);
+    await seed(db);
+    failure.failReviewUpsert = true;
+
+    await expect(migration.migrateReviewMediaStorage({ dryRun: false, batchSize: 1 })).rejects.toThrow("fixture review upsert failure");
+
+    expect((await db.readDb()).frames[0]).toMatchObject({ exportedImageUrl: image });
+    expect(await db.readStoreValue(media.mediaRecordKey("task_pg_migration", "frame_pg_migration", "exported"))).toBeUndefined();
+  });
+
+  it("does not delete referenced media when the commit succeeded but its result was unknown", async () => {
+    const failure: Failure = { lockGroups: [] };
+    const { db, migration, media } = await loadPostgresMigration(failure);
+    await seed(db);
+    failure.failAfterCommit = true;
+
+    await expect(migration.migrateReviewMediaStorage({ dryRun: false, batchSize: 1 })).rejects.toThrow("fixture commit result unknown");
+
+    const storedFrame = (await db.readDb()).frames[0]!;
+    expect(storedFrame).toMatchObject({ exportedMedia: expect.any(Object) });
+    expect(await db.readStoreValue(media.mediaRecordKey("task_pg_migration", "frame_pg_migration", "exported"))).toBeDefined();
+  });
+});

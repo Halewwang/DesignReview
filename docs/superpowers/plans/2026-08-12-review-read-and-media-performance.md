@@ -140,6 +140,7 @@ export type MediaMigrationReport = {
   deduplicatedVariants: number;
   skippedFrames: number;
   remainingInlineCharacters: number;
+  complete: boolean;
 };
 
 export async function migrateReviewMediaStorage(options: {
@@ -148,14 +149,14 @@ export async function migrateReviewMediaStorage(options: {
 }): Promise<MediaMigrationReport>;
 ```
 
-- [ ] Add failing cases for new upload, Figma export, identical thumbnail/export, distinct variants, external HTTPS URLs, malformed legacy data, migration interruption, rerun after interruption, and verification failure preserving original inline data.
+- [ ] Add failing cases for new upload, historical Figma records without any remote fetch, identical thumbnail/export, distinct variants, external HTTPS URLs, malformed legacy data, migration interruption, rerun after interruption, and verification failure preserving original inline data.
 - [ ] Run `npx vitest run tests/review-media-migration.test.ts tests/ai-review-background-api.test.ts tests/review-versioning-api.test.ts --reporter=dot` and confirm new writes still embed image data.
-- [ ] Change upload and Figma-completion paths to write media first, read the stored record back, verify its MIME/SHA-256/length, then save only `ReviewMediaRef` in the frame. A failed frame mutation removes only the newly unreferenced media record.
-- [ ] Implement migration in bounded batches. For each frame: write/deduplicate media, verify direct reads, compare-and-set the current frame, then remove inline data from the review record. Keep external HTTPS URLs as external references.
-- [ ] Make the migration script require an explicit `--dry-run` or `--apply` flag; default to refusal. Print counts and byte totals only. Do not print IDs, titles, URLs, or content.
+- [ ] Change image upload paths to write media first, read the stored record back, verify its MIME/SHA-256/length, then save only `ReviewMediaRef` in the frame. Figma completion is retired; historical Figma records remain readable but never trigger a Figma or CDN request. A failed frame mutation removes only the newly unreferenced media record.
+- [ ] Implement one bounded batch per maintenance request. For each frame: write/deduplicate media, verify direct reads, lease-fence and compare-and-set the current frame in one core/direct transaction, then remove inline data from the review record. Keep external HTTPS URLs as external references.
+- [ ] Make the migration script require an explicit `--dry-run` or `--apply` flag; default to refusal. In apply mode, call bounded batches until the remaining inline count reaches zero. Print counts and byte totals only. Do not print IDs, titles, URLs, or content.
 - [ ] Add an administrator-only maintenance endpoint that reports migration counts and requires the same explicit apply flag. It is disabled unless `REVIEW_MEDIA_MIGRATION_ENABLED=1`.
-- [ ] Assert `remainingInlineCharacters === 0` before an applied migration reports success; repeated runs must return zero migrated frames without error.
-- [ ] Rerun focused tests and `npx vitest run tests/api-storage.test.ts tests/ai-review-background-api.test.ts --reporter=dot` to cover both upload and Figma-backed frame paths.
+- [ ] Assert `remainingInlineCharacters === 0` before the CLI reports a completed apply; each endpoint response includes `complete`, and repeated runs must return zero migrated frames without error.
+- [ ] Rerun focused tests and `npx vitest run tests/api-storage.test.ts tests/ai-review-background-api.test.ts --reporter=dot` to cover uploads plus historical Figma records that must be restored through image upload without remote access.
 - [ ] Commit as `feat: migrate review images to media records`.
 
 ---

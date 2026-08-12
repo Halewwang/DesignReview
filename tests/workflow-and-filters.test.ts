@@ -4,7 +4,7 @@ import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPe
 import { aiImageDetail, aiProviderTimeoutMs, aiReviewBaseUrl, aiReviewCompletionTuning, aiReviewExecutionTimeoutMs, normalizeAiReview, reviewRubric, runAiReview, runWithAiProviderTimeout, runWithDeadline, toReviewIssue } from "../server/services/aiReview";
 import { defaultTaskFilters, filterIssues, filterTasks } from "../src/shared/filters";
 import { canManageReviewTask, dashboardCommandCenter, locateReviewIssue, mobileBackTarget, normalizeStoredReviewNavigation, resolveIssueFrameId, reviewTimeline, selectReviewRoundData, sortIssuesByPriority } from "../src/shared/reviewFlow";
-import { clearUploadDraftState, validateFigmaReviewUrl } from "../src/shared/newTaskForm";
+import { clearUploadDraftState } from "../src/shared/newTaskForm";
 import * as uploadHelpers from "../src/shared/uploads";
 import { partitionImageFiles, validateImageFiles } from "../src/shared/uploads";
 
@@ -19,7 +19,6 @@ const baseTask = {
   id: "task_1",
   title: "Homepage banner",
   contentType: "官网 Banner",
-  figmaFileName: "EMKE Website",
   submitterName: "Hale",
   submitterId: "EMKE-Hale",
   status: "needs_revision",
@@ -312,19 +311,6 @@ describe("AI schema validation", () => {
     expect(mobileBackTarget("vis")).toBe("dashboard");
   });
 
-  it("validates a recoverable Figma URL without discarding the entered value", () => {
-    expect(validateFigmaReviewUrl("figma dot com")).toEqual({
-      input: "figma dot com",
-      normalizedUrl: "",
-      error: "invalid"
-    });
-    expect(validateFigmaReviewUrl("  https://www.figma.com/design/file-key/EMKE  ")).toEqual({
-      input: "  https://www.figma.com/design/file-key/EMKE  ",
-      normalizedUrl: "https://www.figma.com/design/file-key/EMKE",
-      error: null
-    });
-  });
-
   it("clears accepted uploads and their recoverable errors together", () => {
     expect(clearUploadDraftState()).toEqual({ images: [], uploadErrors: {} });
   });
@@ -582,7 +568,7 @@ describe("front-end filters", () => {
       contentType: "官网 Banner",
       status: "needs_revision",
       submitterId: "hale",
-      keyword: "website",
+      keyword: "homepage",
       onlyMine: true,
       currentUserId: "EMKE-Hale",
       currentUserName: "Hale"
@@ -597,6 +583,7 @@ describe("front-end filters", () => {
       { ...baseTask, id: "task_failed", status: "ai_review_failed", submitterId: "Other", submitterName: "Other", aiTotalScore: undefined },
       { ...baseTask, id: "task_mine_revision", status: "needs_revision", submitterId: "EMKE-Hale", aiTotalScore: 76 },
       { ...baseTask, id: "task_other_revision", status: "needs_revision", submitterId: "Other", submitterName: "Other", aiTotalScore: 68 },
+      { ...baseTask, id: "task_legacy_recovery", status: "figma_reading", submitterId: "EMKE-Hale", aiTotalScore: undefined },
       { ...baseTask, id: "task_reviewing", status: "ai_reviewing", submitterId: "Other", submitterName: "Other", aiTotalScore: undefined },
       { ...baseTask, id: "task_approved", status: "approved", submitterId: "Other", submitterName: "Other", aiTotalScore: 94 },
       { ...baseTask, id: "task_archived", status: "archived", submitterId: "Other", submitterName: "Other", aiTotalScore: 88 }
@@ -604,13 +591,13 @@ describe("front-end filters", () => {
 
     const commandCenter = dashboardCommandCenter(tasks, { currentUserId: "EMKE-Hale", currentUserName: "Hale" });
 
-    expect(commandCenter.primaryAction.map((task) => task.id)).toEqual(["task_frame", "task_mine_revision"]);
+    expect(commandCenter.primaryAction.map((task) => task.id)).toEqual(["task_frame", "task_mine_revision", "task_legacy_recovery"]);
     expect(commandCenter.liveReview.map((task) => task.id)).toEqual(["task_reviewing"]);
     expect(commandCenter.revisionRisk.map((task) => task.id)).toEqual(["task_other_revision"]);
     expect(commandCenter.reference.map((task) => task.id)).toEqual(["task_approved", "task_archived"]);
     expect(commandCenter.metrics).toMatchObject({
-      total: 7,
-      primaryAction: 2,
+      total: 8,
+      primaryAction: 3,
       liveReview: 1,
       revisionRisk: 1,
       approved: 1,
@@ -658,13 +645,13 @@ describe("front-end filters", () => {
     ]);
   });
 
-  it("restores task detail or Frame selection navigation only when an active task id exists", () => {
+  it("restores task detail and redirects removed Frame-selection bookmarks to detail", () => {
     expect(normalizeStoredReviewNavigation({ view: "detail", activeTaskId: "task_123" })).toEqual({
       view: "detail",
       activeTaskId: "task_123"
     });
     expect(normalizeStoredReviewNavigation({ view: "frames", activeTaskId: "task_123" })).toEqual({
-      view: "frames",
+      view: "detail",
       activeTaskId: "task_123"
     });
     expect(normalizeStoredReviewNavigation({ view: "detail" })).toEqual({
@@ -677,14 +664,14 @@ describe("front-end filters", () => {
     });
   });
 
-  it.each(["部门负责人", "运营", "管理员"] as const)("resolves %s navigation away from task creation and Frame selection before render", (role) => {
+  it.each(["部门负责人", "运营", "管理员"] as const)("resolves %s navigation away from task creation while preserving old task bookmarks", (role) => {
     expect(normalizeStoredReviewNavigation({ view: "new", activeTaskId: null }, role)).toEqual({
       view: "dashboard",
       activeTaskId: null
     });
     expect(normalizeStoredReviewNavigation({ view: "frames", activeTaskId: "task_123" }, role)).toEqual({
-      view: "dashboard",
-      activeTaskId: null
+      view: "detail",
+      activeTaskId: "task_123"
     });
     expect(normalizeStoredReviewNavigation({ view: "detail", activeTaskId: "task_123" }, role)).toEqual({
       view: "detail",
@@ -694,10 +681,10 @@ describe("front-end filters", () => {
     expect(normalizeStoredReviewNavigation({ view: "settings" }, role)).toEqual({ view: "settings", activeTaskId: null });
   });
 
-  it("preserves task creation and Frame navigation for designers", () => {
+  it("preserves task creation and redirects a designer's old Frame bookmark", () => {
     expect(normalizeStoredReviewNavigation({ view: "new" }, "设计师")).toEqual({ view: "new", activeTaskId: null });
     expect(normalizeStoredReviewNavigation({ view: "frames", activeTaskId: "task_123" }, "设计师")).toEqual({
-      view: "frames",
+      view: "detail",
       activeTaskId: "task_123"
     });
   });
@@ -913,7 +900,7 @@ describe("operations UI contracts", () => {
   it("labels the full staged pipeline as live review and describes each role's primary queue", () => {
     expect(mainSource).not.toContain('"Live AI review"');
     expect(mainSource).toContain('"Live review": "进行中审核"');
-    expect(mainSource).toContain('"Designer maintenance queue": "设计维护：选择 Frame、重试、撤回、作废或重新提交本人任务。"');
+    expect(mainSource).toContain('"Designer maintenance and final-share queue": "设计维护：处理本人返修、异常任务，并复制当前终审链接。"');
     expect(mainSource).toContain('"Department review queue": "部门待审：处理部门审核阶段的任务。"');
     expect(mainSource).toContain('"Operations review queue": "运营待审：处理运营审核阶段的任务。"');
     expect(mainSource).toContain('"No administrator business tasks": "管理员无业务待办；可查看全部任务并管理系统设置。"');

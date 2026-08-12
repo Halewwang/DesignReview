@@ -1298,6 +1298,7 @@ function normalizeDatabase(input: unknown): Database {
   const db = (input && typeof input === "object" && !Array.isArray(input) ? input : {}) as Partial<Database>;
   const tasks = (Array.isArray(db.tasks) ? db.tasks : []).map((task) => ({
     ...task,
+    writeGeneration: Number.isSafeInteger((task as ReviewTask).writeGeneration) && ((task as ReviewTask).writeGeneration ?? 0) >= 1 ? (task as ReviewTask).writeGeneration : 1,
     status: (task as { status: string }).status === "director_review"
       ? "department_review"
       : task.status

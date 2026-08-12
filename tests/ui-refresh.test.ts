@@ -127,23 +127,11 @@ describe("approved UI refresh contracts", () => {
   });
 
   it("renders the approved three-section task form and a disabled reason", () => {
-    const task = mainSource.slice(mainSource.indexOf("function NewTask"), mainSource.indexOf("function FrameSelection"));
+    const task = mainSource.slice(mainSource.indexOf("function NewTask"), mainSource.indexOf("function ReviewDetail"));
     expect(task).toContain('className="form-section basic-information"');
     expect(task).toContain('className="form-section review-assets"');
     expect(task).toContain('className="submission-summary"');
     expect(task).toContain('aria-describedby="new-task-submit-reason"');
-  });
-
-  it("provides recoverable field-level Figma validation and a distinct clear-all upload action", () => {
-    const task = mainSource.slice(mainSource.indexOf("function NewTask"), mainSource.indexOf("function FrameSelection"));
-
-    expect(task).toContain('id="figma-url-help"');
-    expect(task).toContain('id="figma-url-error"');
-    expect(task).toContain('aria-describedby={figmaFieldError ? "figma-url-help figma-url-error" : "figma-url-help"}');
-    expect(task).toContain('aria-invalid={Boolean(figmaFieldError)}');
-    expect(task).toMatch(/value=\{form\.figmaUrl\}[\s\S]*?setForm\(\{ \.\.\.form, figmaUrl: event\.target\.value \}\)/);
-    expect(task).toMatch(/className="ghost upload-clear-all"[\s\S]*?onClick=\{clearAllImages\}/);
-    expect(task).toContain('t("Clear all")');
   });
 
   it("resolves the final responsive cascade to approved type and action colors", () => {

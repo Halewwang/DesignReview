@@ -872,8 +872,8 @@ function buildSafePayload(db: Database, task: ReviewTask, share: FinalReviewShar
         frameName: stringValue(frame.frameName),
         width: finiteNumber(frame.width),
         height: finiteNumber(frame.height),
-        thumbnailUrl: stringValue(frame.thumbnailUrl),
-        exportedImageUrl: stringValue(frame.exportedImageUrl),
+        thumbnailUrl: safePublicFrameUrl(task, frame.thumbnailUrl),
+        exportedImageUrl: safePublicFrameUrl(task, frame.exportedImageUrl),
         sortOrder: finiteNumber(frame.sortOrder)
       })),
     aiEvidence: result ? {
@@ -947,6 +947,12 @@ function buildSafePayload(db: Database, task: ReviewTask, share: FinalReviewShar
         createdAt: stringValue(item.createdAt)
       }))
   };
+}
+
+function safePublicFrameUrl(task: ReviewTask, value: unknown) {
+  if (task.source === "figma") return undefined;
+  const url = stringValue(value);
+  return url && /^https:\/\//i.test(url) ? url : undefined;
 }
 
 function safeShareState(share: FinalReviewShare) {

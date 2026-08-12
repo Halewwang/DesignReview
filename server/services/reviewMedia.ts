@@ -303,6 +303,17 @@ export async function cleanupReviewMediaIfUnreferenced(receipt: ReviewMediaRecei
   });
 }
 
+/** Recovers a media record left between direct-media commit and core-frame CAS. */
+export async function cleanupOrphanedReviewMedia(taskIdInput: string, frameIdInput: string, variant: MediaVariant) {
+  const taskId = normalizeMediaId(taskIdInput, "任务");
+  const frameId = normalizeMediaId(frameIdInput, "画面");
+  const recordKey = mediaRecordKey(taskId, frameId, variant);
+  const record = normalizeRecord(await readStoreValue(recordKey));
+  const access = await getTaskMediaAccess(taskId);
+  if (!record || !access || access.state !== "active") return { deleted: false, accessDeleted: false };
+  return cleanupReviewMediaIfUnreferenced(receiptFromRecord(record, recordKey, access, true, false));
+}
+
 export async function setTaskMediaAccess(taskId: string, state: TaskMediaAccess["state"]) {
   const normalized = normalizeMediaId(taskId, "任务");
   return mutateDirectStore([taskMediaAccessKey(normalized)], (store) => transitionTaskMediaAccessInStore(store, {

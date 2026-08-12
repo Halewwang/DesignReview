@@ -2085,7 +2085,6 @@ describe("public share state and payload", () => {
       frameName: "current.png",
       width: 1200,
       height: 800,
-      thumbnailUrl: "data:image/png;base64,Q1VSUkVOVA==",
       exportedImageUrl: "https://images.example/current.png",
       sortOrder: 0
     }]);

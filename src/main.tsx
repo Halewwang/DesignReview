@@ -32,7 +32,7 @@ import { applyTheme, persistTheme, readStoredTheme, type Theme } from "./shared/
 import { DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET, partitionImageFiles, prepareUploadImageDrafts, uploadRequestErrorMessage, uploadRequestKey, uploadRequestSignature, validateImageFiles, type UploadRequestKeyCache } from "./shared/uploads";
 import { createLatestRequestController, createRequestIdentityKey } from "./shared/requestControl";
 import { buildVisOutline, countVisOutlineNodes, filterVisOutline, findVisOutlineNode, hasVisOutlineNodes, resolveVisExpandedChapterKeys, type VisDisplaySection } from "./shared/visDisplay";
-import { clearUploadDraftState, validateFigmaReviewUrl } from "./shared/newTaskForm";
+import { clearUploadDraftState } from "./shared/newTaskForm";
 import type { ClientRole as Role, ReviewStatus } from "./shared/reviewContracts";
 import { ReviewAuditDisclosure, ReviewCanvas, ReviewIssueCard } from "./review/ReviewCanvas";
 import { buildIssueAnnotationIndex, issueAccessibleName, issueLocationLabel, resolveIssueTitle, visibleAnnotatedIssuesForFrame } from "./review/issuePresentation";
@@ -54,7 +54,6 @@ type Task = {
   title: string;
   contentType: ContentType;
   description: string;
-  figmaUrl?: string;
   source?: "figma" | "upload";
   status: ReviewStatus;
   priority: "普通" | "加急";
@@ -73,7 +72,8 @@ type Task = {
 type Frame = {
   id: string;
   submissionRound?: number;
-  figmaNodeId: string;
+  thumbnailMedia?: { id: string; mimeType: string; sha256: string; width?: number; height?: number };
+  exportedMedia?: { id: string; mimeType: string; sha256: string; width?: number; height?: number };
   pageName: string;
   frameName: string;
   width: number;
@@ -261,13 +261,11 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Watching": "观察中",
     "Reference": "参考",
     "Priority work": "优先处理",
-    "Designer maintenance queue": "设计维护：选择 Frame、重试、撤回、作废或重新提交本人任务。",
     "Designer maintenance and final-share queue": "设计维护：处理本人返修、异常任务，并复制当前终审链接。",
     "Department review queue": "部门待审：处理部门审核阶段的任务。",
     "Operations review queue": "运营待审：处理运营审核阶段的任务。",
     "No administrator business tasks": "管理员无业务待办；可查看全部任务并管理系统设置。",
     "Pipeline": "流程状态",
-    "Reviews currently reading Figma, running AI, or comparing resubmissions.": "正在读取 Figma、运行 AI 或比对重新提交的审核。",
     "Outcome watch": "结果观察",
     "Returned work from other submitters and completed reference items.": "其他提交人的返修结果，以及已通过/归档的参考任务。",
     "Browse all reviews": "浏览全部审核",
@@ -282,7 +280,7 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "No tasks match the current filters": "当前筛选条件下暂无任务",
     "No review tasks yet. Create a task and start AI review first.": "暂无审核任务。先新建任务并发起 AI 初审。",
     "Search tasks": "搜索任务",
-    "Search task name / Figma file / submitter": "搜索任务名 / Figma 文件 / 提交人",
+    "Search task name / file name / submitter": "搜索任务名 / 文件名 / 提交人",
     "Content type": "内容类型",
     "All types": "全部类型",
     "Task status": "任务状态",
@@ -300,22 +298,17 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Example: Mother's Day website banner review": "例如：母亲节官网 Banner 审核",
     "Submission method": "提交方式",
     "Upload images": "上传图片",
-    "Figma link": "Figma 链接",
     "Project notes": "项目说明",
     "Use case, channel, key product selling points": "使用场景、投放渠道、重点产品卖点",
     "Review images": "审核图片",
     "Choose PNG / JPG / WebP images": "选择 PNG / JPG / WebP 图片",
     "Up to {count} images per task, each no larger than 20MB": "单个项目最多 {count} 张，单张不超过 20MB",
     "Remove image": "移除图片",
-    "Figma project link": "Figma 项目链接",
-    "Paste a Figma design or file link and make sure the review account has access": "请粘贴 Figma design 或 file 链接，并确保审核账号拥有访问权限",
-    "Enter a valid Figma design or file link": "请输入有效的 Figma design 或 file 链接",
     "Clear all": "清空全部",
     "Used to track submitters, e.g. EMKE-Hale": "用于追踪提交人，例如 EMKE-Hale",
     "Priority": "优先级",
     "Processing...": "处理中...",
     "Create and AI review ({count})": "创建并 AI 初审 ({count})",
-    "Read Figma": "读取 Figma",
     "Please upload at least 1 image": "请至少上传 1 张图片",
     "A task can include at most {count} images": "单个项目最多上传 {count} 张图片",
     "Only PNG, JPG, and WebP images are supported": "仅支持 PNG、JPG、WebP 图片",
@@ -329,19 +322,6 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Create failed": "创建失败",
     "Enter a task name to continue": "请输入任务名称后继续",
     "Upload at least one valid image to continue": "请至少上传一张有效图片后继续",
-    "Enter a Figma link to continue": "请输入 Figma 链接后继续",
-    "Choose Frames to review": "选择需要审核的 Frame",
-    "Only manually selected top-level Frames are exported. Up to {max} per review. Selected {selected}/{max}.": "只导出手动选择的顶层 Frame，单次最多 {max} 个。已选 {selected}/{max}。",
-    "Start AI review ({count})": "开始 AI 初审 ({count})",
-    "The current selection exceeds the limit. Reduce it to {max} Frames or fewer.": "当前选择超过单次上限，请减少到 {max} 个 Frame 以内。",
-    "Select current Page": "全选当前 Page",
-    "Deselect current Page": "取消当前 Page",
-    "No thumbnail": "暂无缩略图",
-    "Retry in {seconds}s": "等待 {seconds}s 后重试",
-    "Reload Figma": "重新读取 Figma",
-    "Reload task": "重新读取任务",
-    "AI pre-review failed": "AI 初审失败",
-    "Figma read failed": "读取 Figma 失败",
     "Loading review details...": "读取审核详情...",
     "Round {round} submission": "第 {round} 轮提交",
     "No project notes": "无项目说明",
@@ -350,6 +330,7 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Edit name / ID": "编辑名称 / ID",
     "Submitting...": "提交中...",
     "Upload images and resubmit": "上传图片重新提交",
+    "Upload images and continue": "上传图片继续审核",
     "Resubmit": "重新提交",
     "Retry AI review": "重新 AI 初审",
     "Withdraw": "撤回",
@@ -443,13 +424,11 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Only admins can edit system settings": "仅管理员可编辑系统设置",
     "Current role: {role}. Use an admin role to update AI Key, model, or VIS configuration.": "当前身份：{role}。如需修改 AI Key、模型或 VIS 配置，请使用管理员身份进入。",
     "Configured": "已配置",
-    "FIGMA_TOKEN not configured": "未配置 FIGMA_TOKEN",
     "Key not configured, local placeholder review is used": "未配置 Key，本地使用占位审核",
     "Current source": "当前来源",
     "Environment variables": "环境变量",
     "Runtime config": "运行时配置",
     "System preset": "系统预设",
-    "Max Frame count": "最大 Frame 数",
     "Max upload image count": "最大上传图片数",
     "VIS standard source path": "VIS 标准源路径",
     "AI model endpoint": "AI 模型接口",
@@ -698,9 +677,8 @@ function App() {
       <AppErrorBoundary resetKey={`${view}:${activeTaskId ?? ""}`} onDashboard={() => navigate("dashboard")}>
         <Shell theme={theme} onThemeChange={setTheme} session={session} view={view} onView={navigate} onLogout={leaveSession} onSwitchAccount={leaveSession}>
           {view === "dashboard" && <Dashboard session={session} onNew={() => navigate("new")} onOpen={(id) => navigate("detail", id)} />}
-          {view === "new" && <NewTask session={session} onBack={() => navigate("dashboard")} onFrames={(id) => navigate("frames", id)} onDetail={(id) => navigate("detail", id)} />}
-          {view === "frames" && activeTaskId && <FrameSelection session={session} taskId={activeTaskId} onBack={() => navigate("dashboard")} onDetail={() => navigate("detail", activeTaskId)} />}
-          {view === "detail" && activeTaskId && <ReviewDetail session={session} taskId={activeTaskId} onFrames={() => navigate("frames", activeTaskId)} onDashboard={() => navigate("dashboard")} />}
+          {view === "new" && <NewTask session={session} onBack={() => navigate("dashboard")} onDetail={(id) => navigate("detail", id)} />}
+          {view === "detail" && activeTaskId && <ReviewDetail session={session} taskId={activeTaskId} onDashboard={() => navigate("dashboard")} />}
           {view === "vis" && <VisPage session={session} />}
           {view === "settings" && <SettingsPage session={session} onSessionInvalidated={clearSession} />}
         </Shell>
@@ -1013,7 +991,7 @@ function TaskFilterBar({ filters, onChange }: { filters: TaskFilters; onChange: 
       <div className="filter-bar-grid">
         <input
           aria-label={t("Search tasks")}
-          placeholder={t("Search task name / Figma file / submitter")}
+          placeholder={t("Search task name / file name / submitter")}
           value={filters.keyword ?? ""}
           onChange={(event) => onChange({ ...filters, keyword: event.target.value })}
         />
@@ -1085,71 +1063,48 @@ function FormSection({ className, title, children }: { className: string; title:
   );
 }
 
-function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; onBack: () => void; onFrames: (id: string) => void; onDetail: (id: string) => void }) {
+function NewTask({ session, onBack, onDetail }: { session: Session; onBack: () => void; onDetail: (id: string) => void }) {
   const { t, label } = useI18n();
-  const [form, setForm] = useState({ title: "", contentType: "官网 Banner" as ContentType, description: "", figmaUrl: "", priority: "普通" });
+  const [form, setForm] = useState({ title: "", contentType: "官网 Banner" as ContentType, description: "", priority: "普通" });
   const { data: health } = useApi<any>("/api/health", session, null);
-  const [sourceMode, setSourceMode] = useState<"upload" | "figma">("upload");
   const [images, setImages] = useState<UploadedImageDraft[]>([]);
   const [uploadErrors, setUploadErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [figmaFieldError, setFigmaFieldError] = useState("");
   const uploadRequestKeyRef = useRef<UploadRequestKeyCache | undefined>(undefined);
   const maxUploadImages = Number(health?.maxUploadImagesPerTask ?? 9);
   const maxUploadDataUrlCharacters = Number(health?.maxUploadDataUrlCharacters ?? DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET);
   const submitReason = !form.title.trim()
     ? t("Enter a task name to continue")
-    : sourceMode === "upload" && images.length === 0
+    : images.length === 0
       ? t("Upload at least one valid image to continue")
-      : sourceMode === "figma" && !form.figmaUrl.trim()
-        ? t("Enter a Figma link to continue")
-        : "";
+      : "";
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     setError("");
-    let submittedFigmaUrl = form.figmaUrl;
-    if (sourceMode === "figma") {
-      const validation = validateFigmaReviewUrl(form.figmaUrl);
-      if (validation.error) {
-        setFigmaFieldError(validation.error === "required" ? t("Enter a Figma link to continue") : t("Enter a valid Figma design or file link"));
-        return;
-      }
-      submittedFigmaUrl = validation.normalizedUrl;
-      setFigmaFieldError("");
-    }
     setBusy(true);
-    let createdTaskId = "";
     try {
-      if (sourceMode === "upload") {
-        if (images.length === 0) throw new Error(t("Please upload at least 1 image"));
-        if (images.length > maxUploadImages) throw new Error(t("A task can include at most {count} images", { count: maxUploadImages }));
-        const preparedImages = await prepareUploadImageDrafts(images, uploadPreparationOptions(maxUploadDataUrlCharacters, t));
-        setImages(preparedImages);
-        const body = {
-          ...form,
-          images: preparedImages.map(({ fileName, mimeType, dataUrl }) => ({ fileName, mimeType, dataUrl }))
-        };
-        const signature = uploadRequestSignature({ kind: "upload_create", ...form }, preparedImages);
-        uploadRequestKeyRef.current = uploadRequestKey(uploadRequestKeyRef.current, signature);
-        const response = await api<{ task: Task }>("/api/reviews/upload-images", session, {
-          method: "POST",
-          body,
-          idempotencyKey: uploadRequestKeyRef.current.key,
-          payloadTooLargeMessage: t("The images exceed the online submission limit. Reduce the image count and try again.")
-        });
-        onDetail(response.task.id);
-        return;
-      }
-      const task = await api<Task>("/api/reviews", session, { method: "POST", body: { ...form, figmaUrl: submittedFigmaUrl } });
-      createdTaskId = task.id;
-      await api(`/api/reviews/${task.id}/read-figma`, session, { method: "POST" });
-      onFrames(task.id);
+      if (images.length === 0) throw new Error(t("Please upload at least 1 image"));
+      if (images.length > maxUploadImages) throw new Error(t("A task can include at most {count} images", { count: maxUploadImages }));
+      const preparedImages = await prepareUploadImageDrafts(images, uploadPreparationOptions(maxUploadDataUrlCharacters, t));
+      setImages(preparedImages);
+      const body = {
+        ...form,
+        images: preparedImages.map(({ fileName, mimeType, dataUrl }) => ({ fileName, mimeType, dataUrl }))
+      };
+      const signature = uploadRequestSignature({ kind: "upload_create", ...form }, preparedImages);
+      uploadRequestKeyRef.current = uploadRequestKey(uploadRequestKeyRef.current, signature);
+      const response = await api<{ task: Task }>("/api/reviews/upload-images", session, {
+        method: "POST",
+        body,
+        idempotencyKey: uploadRequestKeyRef.current.key,
+        payloadTooLargeMessage: t("The images exceed the online submission limit. Reduce the image count and try again.")
+      });
+      onDetail(response.task.id);
     } catch (err) {
       if ((err as { status?: number }).status === 409) uploadRequestKeyRef.current = undefined;
       setError(err instanceof Error ? err.message : t("Create failed"));
-      if (createdTaskId) onFrames(createdTaskId);
     } finally {
       setBusy(false);
     }
@@ -1203,11 +1158,6 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
     setUploadErrors(cleared.uploadErrors);
   }
 
-  function validateFigmaField() {
-    const validation = validateFigmaReviewUrl(form.figmaUrl);
-    setFigmaFieldError(validation.error === "invalid" ? t("Enter a valid Figma design or file link") : "");
-  }
-
   return (
     <main className="workspace narrow task-workspace">
       <div className="task-page-top">
@@ -1231,15 +1181,7 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
           <label>{t("Project notes")}<textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} placeholder={t("Use case, channel, key product selling points")} /></label>
         </FormSection>
         <FormSection className="form-section review-assets" title={t("Review assets")}>
-          <fieldset className="choice-field compact">
-            <legend>{t("Submission method")}</legend>
-            <div className="choice-group">
-              <button type="button" className={sourceMode === "upload" ? "active" : ""} aria-pressed={sourceMode === "upload"} onClick={() => setSourceMode("upload")}><UploadCloud size={15} /> {t("Upload images")}</button>
-              <button type="button" className={sourceMode === "figma" ? "active" : ""} aria-pressed={sourceMode === "figma"} onClick={() => setSourceMode("figma")}><ImageIcon size={15} /> {t("Figma link")}</button>
-            </div>
-          </fieldset>
-          {sourceMode === "upload" ? (
-            <section className="image-upload-field">
+          <section className="image-upload-field">
               <div className="upload-label-row">
                 <span>{t("Review images")}</span>
                 <span className="upload-label-actions">
@@ -1268,36 +1210,14 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
                   ))}
                 </div>
               )}
-            </section>
-          ) : (
-            <label className="figma-source-field">
-              {t("Figma project link")}
-              <input
-                value={form.figmaUrl}
-                onChange={(event) => {
-                  setForm({ ...form, figmaUrl: event.target.value });
-                  if (figmaFieldError) {
-                    const validation = validateFigmaReviewUrl(event.target.value);
-                    setFigmaFieldError(validation.error ? t("Enter a valid Figma design or file link") : "");
-                  }
-                }}
-                onBlur={validateFigmaField}
-                placeholder="https://www.figma.com/design/..."
-                required={sourceMode === "figma"}
-                aria-invalid={Boolean(figmaFieldError)}
-                aria-describedby={figmaFieldError ? "figma-url-help figma-url-error" : "figma-url-help"}
-              />
-              <small className="field-help" id="figma-url-help">{t("Paste a Figma design or file link and make sure the review account has access")}</small>
-              {figmaFieldError ? <small className="field-error" id="figma-url-error" role="alert">{figmaFieldError}</small> : null}
-            </label>
-          )}
+          </section>
         </FormSection>
         <FormSection className="form-section submission-summary" title={t("Submission summary")}>
           <div className="submission-summary">
             <div className="submission-details">
               <div><span>{t("Task name")}</span><strong>{form.title.trim() || "--"}</strong></div>
-              <div><span>{t("Submission method")}</span><strong>{sourceMode === "upload" ? t("Upload images") : t("Figma link")}</strong></div>
-              <div><span>{t("Review images")}</span><strong>{sourceMode === "upload" ? `${images.length}/${maxUploadImages}` : form.figmaUrl.trim() || "--"}</strong></div>
+              <div><span>{t("Submission method")}</span><strong>{t("Upload images")}</strong></div>
+              <div><span>{t("Review images")}</span><strong>{images.length}/{maxUploadImages}</strong></div>
               <div><span>{t("Submitter: {name}", { name: session.name })}</span><strong>ID {session.accountId}</strong></div>
             </div>
             <fieldset className="choice-field compact">
@@ -1313,106 +1233,14 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
         {error && <div className="error" role="alert">{error}</div>}
         <div className="form-submit">
           <p className="submit-reason" id="new-task-submit-reason" aria-live="polite">{submitReason}</p>
-          <button className="primary" type="submit" disabled={busy || Boolean(submitReason)} aria-describedby="new-task-submit-reason">{busy ? t("Processing...") : sourceMode === "upload" ? t("Create and AI review ({count})", { count: images.length }) : t("Read Figma")} <ChevronRight size={16} /></button>
+          <button className="primary" type="submit" disabled={busy || Boolean(submitReason)} aria-describedby="new-task-submit-reason">{busy ? t("Processing...") : t("Create and AI review ({count})", { count: images.length })} <ChevronRight size={16} /></button>
         </div>
       </form>
     </main>
   );
 }
 
-function FrameSelection({ session, taskId, onBack, onDetail }: { session: Session; taskId: string; onBack: () => void; onDetail: () => void }) {
-  const { t } = useI18n();
-  const { data, error, reload } = useApi<Detail>(`/api/reviews/${taskId}`, session, null as any);
-  const { data: health } = useApi<any>("/api/health", session, null);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [busy, setBusy] = useState(false);
-  const [actionError, setActionError] = useState("");
-  const [retryAfter, setRetryAfter] = useState(0);
-  const frames = data?.frames ?? [];
-  const pages = [...new Set(frames.map((frame) => frame.pageName))];
-  const maxFrames = Number(health?.maxFramesPerTask ?? 12);
-
-  useEffect(() => setSelected(new Set(frames.filter((frame) => frame.selected).map((frame) => frame.id))), [frames.length]);
-  useEffect(() => {
-    if (retryAfter <= 0) return;
-    const timer = window.setTimeout(() => setRetryAfter((value) => Math.max(0, value - 1)), 1000);
-    return () => window.clearTimeout(timer);
-  }, [retryAfter]);
-
-  async function startAiReview() {
-    setBusy(true);
-    setActionError("");
-    try {
-      await api(`/api/reviews/${taskId}/select-frames`, session, { method: "POST", body: { frameIds: [...selected] } });
-      await api(`/api/reviews/${taskId}/start-ai-review`, session, { method: "POST" });
-      onDetail();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : t("AI pre-review failed"));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function readFigmaAgain() {
-    setBusy(true);
-    setActionError("");
-    try {
-      await api(`/api/reviews/${taskId}/read-figma`, session, { method: "POST" });
-      reload();
-    } catch (err) {
-      const message = err instanceof Error ? err.message : t("Figma read failed");
-      if (message.includes("Figma API 限流") || message.includes("Rate limit")) setRetryAfter(60);
-      setActionError(message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function toggle(id: string) {
-    const next = new Set(selected);
-    next.has(id) ? next.delete(id) : next.add(id);
-    setSelected(next);
-  }
-
-  function togglePage(page: string) {
-    const pageIds = frames.filter((frame) => frame.pageName === page).map((frame) => frame.id);
-    const allSelected = pageIds.every((id) => selected.has(id));
-    const next = new Set(selected);
-    pageIds.forEach((id) => allSelected ? next.delete(id) : next.add(id));
-    setSelected(next);
-  }
-
-  return (
-    <main className="workspace">
-      <div className="page-head frame-selection-head">
-        <div><h2>{t("Choose Frames to review")}</h2><p>{t("Only manually selected top-level Frames are exported. Up to {max} per review. Selected {selected}/{max}.", { max: maxFrames, selected: selected.size })}</p></div>
-        <div className="frame-head-actions">
-          <button className="ghost" type="button" onClick={onBack}><ArrowLeft size={15} /> {t("Back")}</button>
-          <button className="primary" type="button" disabled={busy || selected.size === 0 || selected.size > maxFrames} onClick={startAiReview}>{busy ? t("Processing...") : t("Start AI review ({count})", { count: selected.size })} <Sparkles size={16} /></button>
-        </div>
-      </div>
-      {selected.size > maxFrames && <div className="error">{t("The current selection exceeds the limit. Reduce it to {max} Frames or fewer.", { max: maxFrames })}</div>}
-      {(error || actionError) && <div className="error">{error || actionError}</div>}
-      {pages.map((page) => (
-        <section key={page} className="frame-section">
-          <div className="section-bar"><h3>{page}</h3><button className="ghost" type="button" onClick={() => togglePage(page)}>{frames.filter((frame) => frame.pageName === page).every((frame) => selected.has(frame.id)) ? t("Deselect current Page") : t("Select current Page")}</button></div>
-          <div className="frame-grid">
-            {frames.filter((frame) => frame.pageName === page).map((frame) => (
-              <button className={`frame-card ${selected.has(frame.id) ? "selected" : ""}`} type="button" key={frame.id} onClick={() => toggle(frame.id)}>
-                <div className="thumb">{frame.thumbnailUrl ? <img src={frame.thumbnailUrl} alt={frame.frameName} /> : <><ImageIcon /><span>{t("No thumbnail")}</span></>}</div>
-                <div className="frame-name">{frame.frameName}</div>
-                <div className="meta">{frame.width} x {frame.height} · {frame.figmaNodeId}</div>
-              </button>
-            ))}
-          </div>
-        </section>
-      ))}
-      {frames.length === 0 && <div className="empty frame-empty">{data?.task?.status === "figma_read_failed" ? <button className="primary" type="button" onClick={readFigmaAgain} disabled={busy || retryAfter > 0}>{retryAfter > 0 ? t("Retry in {seconds}s", { seconds: retryAfter }) : t("Reload Figma")}</button> : <button className="primary" type="button" onClick={reload}>{t("Reload task")}</button>}</div>}
-    </main>
-  );
-}
-
-function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Session; taskId: string; onFrames: () => void; onDashboard: () => void }) {
+function ReviewDetail({ session, taskId, onDashboard }: { session: Session; taskId: string; onDashboard: () => void }) {
   const { t, label, dynamic, language } = useI18n();
   const [selectedRound, setSelectedRound] = useState<number | "latest">("latest");
   const detailUrl = selectedRound === "latest" ? `/api/reviews/${taskId}` : `/api/reviews/${taskId}?round=${selectedRound}`;
@@ -1437,7 +1265,7 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
     issues: detailData?.issues ?? []
   });
   const { rounds, currentRound, result, issues } = roundData;
-  const frames = filterReviewFramesByRound(detailData?.frames ?? [], currentRound).filter((frame) => frame.selected || frame.exportedImageUrl);
+  const frames = filterReviewFramesByRound(detailData?.frames ?? [], currentRound).filter((frame) => frame.selected || frame.exportedImageUrl || frame.exportedMedia || frame.thumbnailMedia);
   const activeFrame = frames.find((frame) => frame.id === activeFrameId) ?? frames[0];
   const roundOperationReviews = (detailData?.operationReviews ?? []).filter((review) => review.submissionRound === currentRound);
   const roundSubmission = (detailData?.submissions ?? []).find((submission) => submission.submissionRound === currentRound);
@@ -1485,16 +1313,6 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
     return () => window.clearInterval(timer);
   }, [aiReviewing, reload]);
 
-  async function resubmit() {
-    setError("");
-    try {
-      await api(`/api/reviews/${taskId}/resubmit`, session, { method: "POST", body: {} });
-      onFrames();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("Resubmit failed"));
-    }
-  }
-
   async function resubmitUploadedImages(fileList?: FileList | null) {
     if (!fileList?.length) return;
     setError("");
@@ -1528,16 +1346,6 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
     } finally {
       setResubmitBusy(false);
       if (uploadResubmitInputRef.current) uploadResubmitInputRef.current.value = "";
-    }
-  }
-
-  async function retryReadFigma() {
-    setError("");
-    try {
-      await api(`/api/reviews/${taskId}/read-figma`, session, { method: "POST" });
-      onFrames();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("Figma read failed"));
     }
   }
 
@@ -1595,16 +1403,18 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   });
   const canWithdraw = canManageTask && ["frame_selection", "needs_revision", "resubmitted", "figma_read_failed", "ai_review_failed"].includes(detailData.task.status);
   const canDelete = canManageTask && ["draft", "figma_reading", "frame_selection", "ai_reviewing", "needs_revision", "resubmitted", "approved", "archived", "withdrawn", "figma_read_failed", "ai_review_failed"].includes(detailData.task.status);
+  const currentFramesHaveInternalMedia = frames.length > 0 && frames.every((frame) => Boolean(frame.exportedMedia || frame.thumbnailMedia));
+  const uploadRecoveryStatuses = ["draft", "figma_reading", "figma_read_failed", "frame_selection", "needs_revision"];
+  const needsUploadRecovery = uploadRecoveryStatuses.includes(detailData.task.status)
+    || (detailData.task.status === "ai_review_failed" && !currentFramesHaveInternalMedia);
   const renderRecoveryAction = (className: "primary" | "workflow-overflow-action") => {
     if (!canManageTask) return null;
-    if (detailData.task.status === "needs_revision" && detailData.task.source === "upload") return (
+    if (needsUploadRecovery) return (
       <>
-        <button className={className} type="button" onClick={() => uploadResubmitInputRef.current?.click()} disabled={resubmitBusy}><UploadCloud size={15} /> {resubmitBusy ? t("Submitting...") : t("Upload images and resubmit")}</button>
-        <input ref={uploadResubmitInputRef} aria-label={t("Upload images and resubmit")} className="hidden-file-input" type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={(event) => resubmitUploadedImages(event.target.files)} />
+        <button className={className} type="button" onClick={() => uploadResubmitInputRef.current?.click()} disabled={resubmitBusy}><UploadCloud size={15} /> {resubmitBusy ? t("Submitting...") : t(detailData.task.status === "needs_revision" ? "Upload images and resubmit" : "Upload images and continue")}</button>
+        <input ref={uploadResubmitInputRef} aria-label={t(detailData.task.status === "needs_revision" ? "Upload images and resubmit" : "Upload images and continue")} className="hidden-file-input" type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={(event) => resubmitUploadedImages(event.target.files)} />
       </>
     );
-    if (detailData.task.status === "needs_revision") return <button className={className} type="button" onClick={resubmit}><RefreshCw size={15} /> {t("Resubmit")}</button>;
-    if (detailData.task.status === "figma_read_failed") return <button className={className} type="button" onClick={retryReadFigma}><RefreshCw size={15} /> {t("Reload Figma")}</button>;
     if (detailData.task.status === "ai_review_failed") return <button className={className} type="button" onClick={retryAiReview}><Sparkles size={15} /> {t("Retry AI review")}</button>;
     return null;
   };
@@ -2213,10 +2023,8 @@ function SettingsPage({ session, onSessionInvalidated }: { session: Session; onS
       <section className="panel form-panel settings-panel">
         <div className="eyebrow">{t("SERVER CONFIG")}</div>
         {(error || actionError) && <div className="error">{error || actionError}</div>}
-        <Setting label="Figma Token" value={data?.figmaTokenConfigured ? t("Configured") : t("FIGMA_TOKEN not configured")} />
         <Setting label="AI API Key" value={data?.aiProvider?.configured ? `${t("Configured")} ${data?.aiProvider?.keyPreview ?? ""}` : t("Key not configured, local placeholder review is used")} />
         <Setting label={t("Current source")} value={data?.aiProvider?.source === "env" ? t("Environment variables") : data?.aiProvider?.source === "runtime" ? t("Runtime config") : t("System preset")} />
-        <Setting label={t("Max Frame count")} value={data?.maxFramesPerTask} />
         <Setting label={t("Max upload image count")} value={data?.maxUploadImagesPerTask} />
         <Setting label={t("VIS standard source path")} value={data?.brandStandardPath} />
       </section>

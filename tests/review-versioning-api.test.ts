@@ -177,7 +177,6 @@ afterEach(async () => {
   await drainAiReviewJobsForTest();
   delete process.env.AI_REVIEW_DISABLE_BACKGROUND;
   delete process.env.BRAND_STANDARD_UPLOAD_PATH;
-  delete process.env.FIGMA_TOKEN;
   vi.unstubAllGlobals();
 });
 
@@ -205,7 +204,7 @@ describe("review submission versioning", () => {
     expect((await readDb()).submissions.filter((submission) => submission.taskId === taskId)).toHaveLength(1);
   });
 
-  it("records initial Figma AI start and its retry exactly once", async () => {
+  it("requires an uploaded internal image before retrying a historical imported frame", async () => {
     await mutateDb((db) => {
       db.tasks.push({
         id: "figma-initial",
@@ -240,44 +239,20 @@ describe("review submission versioning", () => {
     });
     expect((await readDb()).submissions).toHaveLength(0);
 
-    const started = await testRequest().post("/api/reviews/figma-initial/start-ai-review").set(designerHeaders).send({});
-    expect(started.status).toBe(202);
+    await mutateDb((db) => { db.tasks[0].status = "ai_review_failed"; });
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const retried = await testRequest().post("/api/reviews/figma-initial/start-ai-review").set(designerHeaders).send({});
+
+    expect(retried.status).toBe(400);
+    expect(retried.body.error).toContain("上传图片");
     expect((await readDb()).submissions).toEqual([
       expect.objectContaining({ taskId: "figma-initial", submissionRound: 1 })
     ]);
-
-    await mutateDb((db) => {
-      db.tasks[0].status = "ai_review_failed";
-      db.jobs.forEach((job) => {
-        job.status = "failed";
-        job.stage = "failed";
-      });
-    });
-    const retried = await testRequest().post("/api/reviews/figma-initial/start-ai-review").set(designerHeaders).send({});
-    expect(retried.status).toBe(202);
-    expect((await readDb()).submissions).toHaveLength(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("records Figma resubmission immediately and does not duplicate it when AI starts", async () => {
-    process.env.FIGMA_TOKEN = "test-token";
-    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
-      const url = String(input);
-      if (url.includes("/files/")) {
-        return new Response(JSON.stringify({
-          name: "Versioned file",
-          document: {
-            children: [{
-              name: "Page",
-              children: [{ id: "2:1", name: "Round 2 Hero", type: "FRAME", absoluteBoundingBox: { width: 1440, height: 900 } }]
-            }]
-          }
-        }), { status: 200, headers: { "content-type": "application/json" } });
-      }
-      return new Response(JSON.stringify({ images: { "2:1": "https://example.com/round-2.png" } }), {
-        status: 200,
-        headers: { "content-type": "application/json" }
-      });
-    }));
+  it("converts a historical Figma review to uploaded images on resubmission", async () => {
     await mutateDb((db) => {
       db.tasks.push({
         id: "figma-resubmit",
@@ -314,22 +289,14 @@ describe("review submission versioning", () => {
     const resubmitted = await testRequest()
       .post("/api/reviews/figma-resubmit/resubmit")
       .set(designerHeaders)
-      .send({});
-    expect(resubmitted.status).toBe(200);
+      .send({ images: [{ fileName: "round-2.png", mimeType: "image/png", dataUrl: "data:image/png;base64,AA==" }] });
+    expect(resubmitted.status).toBe(202);
+    expect(resubmitted.body.task).toMatchObject({ source: "figma", status: "ai_reviewing", submissionRound: 2 });
     expect((await readDb()).submissions.map((submission) => submission.submissionRound)).toEqual([1, 2]);
     expect((await readDb()).frames.map((frame) => [frame.frameName, frame.submissionRound])).toEqual([
       ["Round 1 Hero", 1],
-      ["Round 2 Hero", 2]
+      ["round-2.png", 2]
     ]);
-
-    const selected = await testRequest()
-      .post("/api/reviews/figma-resubmit/select-frames")
-      .set(designerHeaders)
-      .send({ frameIds: [resubmitted.body.frames[0].id] });
-    expect(selected.status).toBe(200);
-    const started = await testRequest().post("/api/reviews/figma-resubmit/start-ai-review").set(designerHeaders).send({});
-    expect(started.status).toBe(202);
-    expect((await readDb()).submissions.map((submission) => submission.submissionRound)).toEqual([1, 2]);
   });
 
   it.each([

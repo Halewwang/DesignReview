@@ -39,6 +39,7 @@ export type ReviewTask = {
   createdAt: string;
   updatedAt: string;
   submissionRound: number;
+  writeGeneration?: number;
 };
 
 export type ReviewSubmission = {
@@ -339,5 +340,6 @@ export type ReviewJob = {
   requestKind?: "upload_create" | "upload_resubmit";
   leaseExpiresAt?: string;
   leaseToken?: string;
+  taskWriteGeneration?: number;
   error?: string;
 };

@@ -90,6 +90,15 @@ afterEach(async () => {
 });
 
 describe("review material uploads", () => {
+  it("offers uploaded images as the only submission method", async () => {
+    await renderNewTask();
+
+    expect(document.querySelector('.image-dropzone input[type="file"]')).not.toBeNull();
+    expect(document.body.textContent).not.toContain("Figma 链接");
+    expect(document.body.textContent).not.toContain("Figma 项目链接");
+    expect(document.querySelector('.figma-source-field')).toBeNull();
+  });
+
   it("keeps the native file input keyboard-focusable and gives the dropzone a visible focus state", async () => {
     await renderNewTask();
     const input = document.querySelector<HTMLInputElement>('.image-dropzone input[type="file"]')!;

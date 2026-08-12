@@ -98,14 +98,14 @@ describe("six-stage workflow presentation", () => {
 });
 
 describe("role navigation and dashboard queues", () => {
-  it.each(["部门负责人", "运营", "管理员"] as const)("keeps %s out of task creation and Frame selection", (role) => {
+  it.each(["部门负责人", "运营", "管理员"] as const)("keeps %s out of task creation and redirects retired Frame-selection bookmarks to detail", (role) => {
     expect(normalizeStoredReviewNavigation({ view: "new", activeTaskId: null }, role)).toEqual({ view: "dashboard", activeTaskId: null });
-    expect(normalizeStoredReviewNavigation({ view: "frames", activeTaskId: "task-1" }, role)).toEqual({ view: "dashboard", activeTaskId: null });
+    expect(normalizeStoredReviewNavigation({ view: "frames", activeTaskId: "task-1" }, role)).toEqual({ view: "detail", activeTaskId: "task-1" });
   });
 
-  it("keeps task creation and Frame selection available to designers", () => {
+  it("keeps upload task creation available to designers and redirects retired Frame-selection bookmarks to detail", () => {
     expect(normalizeStoredReviewNavigation({ view: "new", activeTaskId: null }, "设计师")).toEqual({ view: "new", activeTaskId: null });
-    expect(normalizeStoredReviewNavigation({ view: "frames", activeTaskId: "task-1" }, "设计师")).toEqual({ view: "frames", activeTaskId: "task-1" });
+    expect(normalizeStoredReviewNavigation({ view: "frames", activeTaskId: "task-1" }, "设计师")).toEqual({ view: "detail", activeTaskId: "task-1" });
   });
 
   it("gives each internal role only its default business-action queue", () => {

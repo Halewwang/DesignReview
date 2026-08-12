@@ -4,7 +4,6 @@ type TaskLike = {
   status?: string;
   submitterName?: string;
   submitterId?: string;
-  figmaFileName?: string;
 };
 
 type IssueLike = {
@@ -51,9 +50,9 @@ export function filterTasks<T extends TaskLike>(tasks: T[], filters: TaskFilters
       const taskUserId = normalize(task.submitterId);
       const taskUserName = normalize(task.submitterName);
       const isMine = taskUserId === currentUserId || taskUserName === currentUserName;
-      if (!["draft", "frame_selection", "figma_read_failed", "ai_review_failed"].includes(task.status ?? "") && !(task.status === "needs_revision" && isMine)) return false;
+      if (!["draft", "figma_reading", "frame_selection", "figma_read_failed", "ai_review_failed"].includes(task.status ?? "") && !(task.status === "needs_revision" && isMine)) return false;
     } else if (filters.status === "reviewing") {
-      if (!["figma_reading", "ai_reviewing", "resubmitted"].includes(task.status ?? "")) return false;
+      if (!["ai_reviewing", "resubmitted"].includes(task.status ?? "")) return false;
     } else if (filters.status === "closed") {
       if (!["archived", "withdrawn", "voided", "figma_read_failed", "ai_review_failed"].includes(task.status ?? "")) return false;
     } else if (filters.status && task.status !== filters.status) return false;
@@ -64,7 +63,7 @@ export function filterTasks<T extends TaskLike>(tasks: T[], filters: TaskFilters
       if (taskUserId !== currentUserId && taskUserName !== currentUserName) return false;
     }
     if (keyword) {
-      const haystack = [task.title, task.figmaFileName, task.submitterName, task.submitterId, task.contentType].map(normalize).join(" ");
+      const haystack = [task.title, task.submitterName, task.submitterId, task.contentType].map(normalize).join(" ");
       if (!haystack.includes(keyword)) return false;
     }
     return true;

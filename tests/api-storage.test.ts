@@ -100,6 +100,7 @@ beforeEach(async () => {
   delete process.env.AI_REVIEW_BACKGROUND_DELAY_MS;
   delete process.env.REVIEW_ADMIN_ACCESS_CODE;
   delete process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH;
+  delete process.env.REVIEW_MEDIA_MIGRATION_ENABLED;
   await mutateDb((db) => Object.assign(db, createEmptyDb()));
 });
 
@@ -109,6 +110,7 @@ afterEach(async () => {
   delete process.env.AI_REVIEW_DISABLE_BACKGROUND;
   delete process.env.AI_REVIEW_BACKGROUND_DELAY_MS;
   delete process.env.BRAND_STANDARD_UPLOAD_PATH;
+  delete process.env.REVIEW_MEDIA_MIGRATION_ENABLED;
 });
 
 describe("API validation and health", () => {
@@ -354,57 +356,186 @@ describe("API validation and health", () => {
       ok: true,
       storageMode: getStorageMode(),
       durableStorage: true,
-      figmaTokenConfigured: expect.any(Boolean),
       aiKeyConfigured: expect.any(Boolean)
+    });
+    expect(response.body).not.toHaveProperty("figmaTokenConfigured");
+  });
+
+  it("hides the media migration maintenance route while it is disabled", async () => {
+    delete process.env.REVIEW_MEDIA_MIGRATION_ENABLED;
+    const designerToken = await issueSession("设计师", "Hale", "disabled-migration-designer");
+    const adminToken = await issueSession("管理员", "Admin", "disabled-migration-admin");
+
+    const responses = await Promise.all([
+      testRequest().post("/api/admin/review-media-migration").send({ apply: false, batchSize: 1 }),
+      testRequest().post("/api/admin/review-media-migration").set("Authorization", `Bearer ${designerToken}`).send({ apply: false, batchSize: 1 }),
+      testRequest().post("/api/admin/review-media-migration").set("Authorization", `Bearer ${adminToken}`).send({ apply: false, batchSize: 1 })
+    ]);
+
+    expect(responses.map((response) => response.status)).toEqual([404, 404, 404]);
+    expect(responses.map((response) => response.body)).toEqual(Array(3).fill({ error: "媒体迁移维护未启用" }));
+  });
+
+  it("allows the enabled media migration maintenance route only for a trusted administrator", async () => {
+    process.env.REVIEW_MEDIA_MIGRATION_ENABLED = "1";
+    const designerToken = await issueSession("设计师", "Hale", "migration-designer");
+    const adminToken = await issueSession("管理员", "Admin", "migration-admin");
+
+    const anonymous = await testRequest()
+      .post("/api/admin/review-media-migration")
+      .send({ apply: false, batchSize: 1 });
+    const denied = await testRequest()
+      .post("/api/admin/review-media-migration")
+      .set("Authorization", `Bearer ${designerToken}`)
+      .send({ apply: false, batchSize: 1 });
+    const accepted = await testRequest()
+      .post("/api/admin/review-media-migration")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ apply: false, batchSize: 1 });
+
+    expect(anonymous.status).toBe(401);
+    expect(denied.status).toBe(403);
+    expect(accepted.status).toBe(200);
+    expect(accepted.body).toEqual({
+      scannedFrames: 0,
+      migratedFrames: 0,
+      deduplicatedVariants: 0,
+      skippedFrames: 0,
+      remainingInlineCharacters: 0,
+      complete: true
     });
   });
 
-  it("rejects invalid review creation input before mutating storage", async () => {
-    const response = await testRequest()
-      .post("/api/reviews")
-      .set(designerHeaders)
-      .send({ title: " ", contentType: "官网 Banner", figmaUrl: "not-a-url" });
+  it("returns content-free conflict responses for incomplete or busy media migration batches", async () => {
+    process.env.REVIEW_MEDIA_MIGRATION_ENABLED = "1";
+    const adminToken = await issueSession("管理员", "Admin", "migration-conflict-admin");
+    const authorization = { Authorization: `Bearer ${adminToken}` };
+    await mutateDb((db) => {
+      db.tasks.push({ id: "migration-invalid", title: "Private migration title", contentType: "官网 Banner", description: "", source: "upload", status: "draft", priority: "普通", submitterName: "Hale", submitterRole: "设计师", createdAt: "2026-08-12T00:00:00.000Z", updatedAt: "2026-08-12T00:00:00.000Z", submissionRound: 1 });
+      db.frames.push({ id: "migration-invalid-frame", taskId: "migration-invalid", submissionRound: 1, figmaNodeId: "upload_1", pageName: "Uploaded", frameName: "private-frame.png", width: 1, height: 1, exportedImageUrl: "data:image/png;base64,not-valid", selected: true, sortOrder: 0 });
+    });
 
-    expect(response.status).toBe(400);
-    expect(response.body).toMatchObject({ error: expect.stringMatching(/任务名称|Figma/) });
+    const incomplete = await testRequest()
+      .post("/api/admin/review-media-migration")
+      .set(authorization)
+      .send({ apply: true, batchSize: 1 });
+    await writeStoreValue("media-migration:lease", { token: "private-lease-token", expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    const busy = await testRequest()
+      .post("/api/admin/review-media-migration")
+      .set(authorization)
+      .send({ apply: true, batchSize: 1 });
+
+    expect([incomplete.status, busy.status]).toEqual([409, 409]);
+    expect(incomplete.body).toEqual({ error: "媒体迁移尚未完成，请修正无效历史媒体后重试" });
+    expect(busy.body).toEqual({ error: "媒体迁移正在运行，请稍后重试" });
+    expect(JSON.stringify([incomplete.body, busy.body])).not.toMatch(/Private migration|private-frame|private-lease|data:image/i);
   });
 
-  it("rejects selecting more than the configured maximum frame count", async () => {
-    const previous = process.env.MAX_FRAMES_PER_TASK;
-    process.env.MAX_FRAMES_PER_TASK = "1";
-    const taskId = "task_validation";
+  it("does not expose Figma link parsing, creation, or remote reading routes", async () => {
+    const responses = await Promise.all([
+      testRequest().post("/api/figma/parse-url").set(designerHeaders).send({ figmaUrl: "https://www.figma.com/design/file-key/name" }),
+      testRequest().post("/api/reviews").set(designerHeaders).send({ title: "Figma import", contentType: "官网 Banner", figmaUrl: "https://www.figma.com/design/file-key/name" }),
+      testRequest().post("/api/reviews/legacy-figma/read-figma").set(designerHeaders).send({}),
+      testRequest().post("/api/reviews/legacy-figma/select-frames").set(designerHeaders).send({ frameIds: [] })
+    ]);
+
+    expect(responses.map((response) => response.status)).toEqual([404, 404, 404, 404]);
+  });
+
+  it("keeps legacy Figma records readable and converts their next submission to uploaded images", async () => {
+    process.env.AI_REVIEW_DISABLE_BACKGROUND = "1";
+    await mutateDb((db) => {
+      db.tasks.push({
+        id: "legacy-figma",
+        title: "Historical Figma review",
+        contentType: "官网 Banner",
+        description: "Preserved history",
+        source: "figma",
+        figmaUrl: "https://www.figma.com/design/legacy-key/name",
+        figmaFileKey: "legacy-key",
+        figmaFileName: "Legacy file",
+        status: "needs_revision",
+        priority: "普通",
+        submitterName: "Hale",
+        submitterRole: "设计师",
+        createdAt: "2026-08-01T00:00:00.000Z",
+        updatedAt: "2026-08-01T01:00:00.000Z",
+        submissionRound: 1
+      });
+      db.frames.push({
+        id: "legacy-frame",
+        taskId: "legacy-figma",
+        submissionRound: 1,
+        figmaNodeId: "1:1",
+        pageName: "Legacy",
+        frameName: "Hero",
+        width: 1200,
+        height: 800,
+        exportedImageUrl: "https://images.example/legacy.png",
+        selected: true,
+        sortOrder: 0
+      });
+    });
+
+    const list = await testRequest().get("/api/reviews").set(designerHeaders);
+    const detail = await testRequest().get("/api/reviews/legacy-figma").set(designerHeaders);
+    const resubmitted = await testRequest()
+      .post("/api/reviews/legacy-figma/resubmit")
+      .set(designerHeaders)
+      .send({ images: [{ fileName: "replacement.png", mimeType: "image/png", dataUrl: "data:image/png;base64,AA==" }] });
+
+    expect(detail.status).toBe(200);
+    expect(JSON.stringify(list.body)).not.toContain("legacy-key");
+    expect(JSON.stringify(list.body)).not.toContain("Legacy file");
+    expect(JSON.stringify(list.body)).not.toContain("images.example");
+    expect(detail.body.task).toMatchObject({ id: "legacy-figma", source: "figma", figmaFileName: "Legacy file" });
+    expect(JSON.stringify(detail.body)).not.toContain("legacy-key");
+    expect(JSON.stringify(detail.body)).not.toContain("images.example");
+    expect(JSON.stringify(detail.body)).not.toContain("figmaNodeId");
+    expect(resubmitted.status).toBe(202);
+    expect(resubmitted.body.task).toMatchObject({ id: "legacy-figma", source: "figma", status: "ai_reviewing", submissionRound: 2 });
+    expect(resubmitted.body.frames).toEqual([
+      expect.objectContaining({ taskId: "legacy-figma", submissionRound: 2, exportedMedia: expect.any(Object) })
+    ]);
+    expect(JSON.stringify(await readDb())).not.toContain("data:image/");
+  });
+
+  it.each(["draft", "figma_reading", "figma_read_failed", "frame_selection", "ai_review_failed"] as const)("recovers a legacy %s project with uploaded images in its current round", async (status) => {
+    process.env.AI_REVIEW_DISABLE_BACKGROUND = "1";
+    const taskId = `legacy-${status}`;
     await mutateDb((db) => {
       Object.assign(db, createEmptyDb());
       db.tasks.push({
         id: taskId,
-        title: "Validation",
+        title: "Legacy import recovery",
         contentType: "官网 Banner",
         description: "",
-        figmaUrl: "https://www.figma.com/design/abc/Test",
-        figmaFileKey: "abc",
-        status: "frame_selection",
+        source: "figma",
+        figmaUrl: "https://www.figma.com/design/private-key/name",
+        figmaFileKey: "private-key",
+        status,
         priority: "普通",
         submitterName: "Hale",
         submitterRole: "设计师",
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        createdAt: "2026-08-01T00:00:00.000Z",
+        updatedAt: "2026-08-01T01:00:00.000Z",
         submissionRound: 1
       });
-      db.frames.push(
-        { id: "f1", taskId, submissionRound: 1, figmaNodeId: "1:1", pageName: "Page", frameName: "A", width: 100, height: 100, selected: false, sortOrder: 0 },
-        { id: "f2", taskId, submissionRound: 1, figmaNodeId: "1:2", pageName: "Page", frameName: "B", width: 100, height: 100, selected: false, sortOrder: 1 }
-      );
+      db.frames.push({ id: `old-${status}`, taskId, submissionRound: 1, figmaNodeId: "1:1", pageName: "Old", frameName: "Old", width: 10, height: 10, selected: true, sortOrder: 0 });
     });
 
     const response = await testRequest()
-      .post(`/api/reviews/${taskId}/select-frames`)
+      .post(`/api/reviews/${taskId}/resubmit`)
       .set(designerHeaders)
-      .send({ frameIds: ["f1", "f2"] });
+      .send({ images: [{ fileName: "replacement.png", mimeType: "image/png", dataUrl: "data:image/png;base64,AA==" }] });
+    const db = await readDb();
 
-    expect(response.status).toBe(400);
-    expect(response.body.error).toContain("单次最多审核 1 个 Frame");
-    if (previous) process.env.MAX_FRAMES_PER_TASK = previous;
-    else delete process.env.MAX_FRAMES_PER_TASK;
+    expect(response.status).toBe(202);
+    expect(response.body.task).toMatchObject({ id: taskId, source: "figma", status: "ai_reviewing", submissionRound: 1 });
+    expect(db.frames.filter((frame) => frame.taskId === taskId)).toEqual([
+      expect.objectContaining({ frameName: "replacement.png", submissionRound: 1, exportedMedia: expect.any(Object) })
+    ]);
+    expect(db.jobs.filter((job) => job.taskId === taskId)).toHaveLength(1);
   });
 
   it("creates an upload-based review as a durable in-progress task with selected image frames", async () => {
@@ -449,11 +580,12 @@ describe("API validation and health", () => {
           figmaNodeId: "upload_1",
           pageName: "上传图片",
           selected: true,
-          exportedImageUrl: "data:image/png;base64,iVBORw0KGgo="
+          exportedMedia: expect.objectContaining({ id: expect.stringMatching(/^media_/), mimeType: "image/png", sha256: expect.stringMatching(/^[a-f0-9]{64}$/) })
         })
       ])
     );
     expect(response.body.frames[0]).not.toHaveProperty("thumbnailUrl");
+    expect(response.body.frames[0]).not.toHaveProperty("exportedImageUrl");
     expect(response.body).not.toHaveProperty("result");
 
     const db = await readDb();
@@ -467,6 +599,7 @@ describe("API validation and health", () => {
     expect(detail.body.task.status).toBe("ai_reviewing");
     expect(detail.body.frames).toHaveLength(2);
     expect(detail.body.frames[0]).not.toHaveProperty("thumbnailUrl");
+    expect(detail.body.frames[0]).not.toHaveProperty("exportedImageUrl");
     expect(detail.body.results).toHaveLength(0);
     expect(detail.body.job).toMatchObject({ status: "queued", stage: "queued" });
   });
@@ -500,56 +633,27 @@ describe("API validation and health", () => {
     }
   });
 
-  it("starts selected Frame AI review as a durable in-progress task before the model finishes", async () => {
+  it("starts an uploaded AI review as a durable in-progress task before the model finishes", async () => {
     process.env.AI_REVIEW_DISABLE_BACKGROUND = "1";
-
-    await mutateDb((db) => {
-      db.tasks.push({
-        id: "task_async_frame",
+    const response = await testRequest()
+      .post("/api/reviews/upload-images")
+      .set(designerHeaders)
+      .send({
         title: "Async frame review",
         contentType: "官网 Banner",
-        description: "",
-        source: "upload",
-        status: "frame_selection",
-        priority: "普通",
-        submitterName: "Hale",
-        submitterId: "Hale",
-        submitterRole: "设计师",
-        createdAt: "2026-06-18T00:00:00.000Z",
-        updatedAt: "2026-06-18T00:00:00.000Z",
-        submissionRound: 1
+        images: [{ fileName: "hero.png", mimeType: "image/png", dataUrl: "data:image/png;base64,iVBORw0KGgo=" }]
       });
-      db.frames.push({
-        id: "frame_async_review",
-        taskId: "task_async_frame",
-        submissionRound: 1,
-        figmaNodeId: "upload_1",
-        pageName: "上传图片",
-        frameName: "hero.png",
-        width: 0,
-        height: 0,
-        thumbnailUrl: "data:image/png;base64,iVBORw0KGgo=",
-        exportedImageUrl: "data:image/png;base64,iVBORw0KGgo=",
-        selected: true,
-        sortOrder: 0
-      });
-    });
-
-    const response = await testRequest()
-      .post("/api/reviews/task_async_frame/start-ai-review")
-      .set(designerHeaders)
-      .send({});
 
     expect(response.status).toBe(202);
     expect(response.body.accepted).toBe(true);
-    expect(response.body.task).toMatchObject({ id: "task_async_frame", status: "ai_reviewing" });
+    expect(response.body.task).toMatchObject({ id: expect.any(String), status: "ai_reviewing" });
     expect(response.body).not.toHaveProperty("result");
 
-    const detail = await testRequest().get("/api/reviews/task_async_frame").set(designerHeaders);
+    const detail = await testRequest().get(`/api/reviews/${response.body.task.id}`).set(designerHeaders);
     expect(detail.status).toBe(200);
     expect(detail.body.task.status).toBe("ai_reviewing");
     expect(detail.body.results).toHaveLength(0);
-    expect(detail.body.job).toMatchObject({ taskId: "task_async_frame", status: "queued" });
+    expect(detail.body.job).toMatchObject({ taskId: response.body.task.id, status: "queued" });
   });
 
   it("runs a persisted AI job once and keeps its final stage readable", async () => {
@@ -710,40 +814,25 @@ describe("API validation and health", () => {
   });
 
   it("retries failed upload-based AI reviews without requiring Figma data", async () => {
-    await mutateDb((db) => {
-      db.tasks.push({
-        id: "task_upload_retry",
+    process.env.AI_REVIEW_DISABLE_BACKGROUND = "1";
+    const created = await testRequest()
+      .post("/api/reviews/upload-images")
+      .set(designerHeaders)
+      .send({
         title: "Upload retry",
         contentType: "Amazon A+ 页面",
-        description: "",
-        source: "upload",
-        status: "ai_review_failed",
-        priority: "普通",
-        submitterName: "Hale",
-        submitterId: "Hale",
-        submitterRole: "设计师",
-        createdAt: "2026-05-13T00:00:00.000Z",
-        updatedAt: "2026-05-13T00:00:00.000Z",
-        submissionRound: 1
+        images: [{ fileName: "upload.png", mimeType: "image/png", dataUrl: "data:image/png;base64,iVBORw0KGgo=" }]
       });
-      db.frames.push({
-        id: "frame_upload_retry",
-        taskId: "task_upload_retry",
-        submissionRound: 1,
-        figmaNodeId: "upload_1",
-        pageName: "上传图片",
-        frameName: "upload.png",
-        width: 0,
-        height: 0,
-        thumbnailUrl: "data:image/png;base64,iVBORw0KGgo=",
-        exportedImageUrl: "data:image/png;base64,iVBORw0KGgo=",
-        selected: true,
-        sortOrder: 0
-      });
+    expect(created.status).toBe(202);
+    const taskId = created.body.task.id as string;
+    await mutateDb((db) => {
+      const task = db.tasks.find((item) => item.id === taskId)!;
+      task.status = "ai_review_failed";
+      db.jobs = db.jobs.filter((job) => job.taskId !== taskId);
     });
 
     const response = await testRequest()
-      .post("/api/reviews/task_upload_retry/start-ai-review")
+      .post(`/api/reviews/${taskId}/start-ai-review`)
       .set(designerHeaders)
       .send({});
 
@@ -752,7 +841,7 @@ describe("API validation and health", () => {
     expect(response.body.accepted).toBe(true);
 
     await drainAiReviewJobsForTest();
-    const detail = await testRequest().get("/api/reviews/task_upload_retry").set(designerHeaders);
+    const detail = await testRequest().get(`/api/reviews/${taskId}`).set(designerHeaders);
     expect(detail.body.task.status).toBe("department_review");
     expect(detail.body.results.at(-1).totalScore).toEqual(expect.any(Number));
   });
@@ -830,8 +919,9 @@ describe("API validation and health", () => {
       frameName: "round-2.jpg",
       figmaNodeId: "upload_1",
       selected: true,
-      exportedImageUrl: "data:image/jpeg;base64,/9j/4AAQSkZJRg=="
+      exportedMedia: expect.objectContaining({ id: expect.stringMatching(/^media_/), mimeType: "image/jpeg" })
     });
+    expect(response.body.frames[0]).not.toHaveProperty("exportedImageUrl");
     expect(response.body).not.toHaveProperty("result");
 
     await drainAiReviewJobsForTest();
@@ -861,7 +951,7 @@ describe("API validation and health", () => {
     });
     const requestKey = "upload-resubmit-request-0001";
     const payload = {
-      images: [{ fileName: "round-2.png", mimeType: "image/png", dataUrl: "data:image/png;base64,CC==" }]
+      images: [{ fileName: "round-2.png", mimeType: "image/png", dataUrl: "data:image/png;base64,CA==" }]
     };
 
     const first = await testRequest()
@@ -1078,11 +1168,8 @@ describe("API validation and health", () => {
     const visUploadPath = process.env.BRAND_STANDARD_UPLOAD_PATH!;
     const authorization = { Authorization: `Bearer ${operationsToken}` };
     const deniedRequests = [
-      { name: "create task", method: "post", path: "/api/reviews", body: { title: "Denied", contentType: "官网 Banner", figmaUrl: "https://www.figma.com/design/file-key/name" } },
       { name: "create upload task", method: "post", path: "/api/reviews/upload-images", body: { title: "Denied", contentType: "官网 Banner", images: [{ fileName: "hero.png", mimeType: "image/png", dataUrl: "data:image/png;base64,AA==" }] } },
       { name: "edit task", method: "patch", path: "/api/reviews/task_ops_review", body: { title: "Denied edit" } },
-      { name: "read Figma", method: "post", path: "/api/reviews/task_ops_review/read-figma", body: {} },
-      { name: "select Frames", method: "post", path: "/api/reviews/task_ops_review/select-frames", body: { frameIds: ["frame_ops_guard"] } },
       { name: "start AI review", method: "post", path: "/api/reviews/task_ops_review/start-ai-review", body: {} },
       { name: "retry AI review", method: "post", path: "/api/reviews/task_ops_review/run-ai-review", body: {} },
       { name: "resubmit", method: "post", path: "/api/reviews/task_ops_review/resubmit", body: { images: [{ fileName: "hero.png", mimeType: "image/png", dataUrl: "data:image/png;base64,AA==" }] } },

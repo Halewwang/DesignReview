@@ -6,7 +6,6 @@ import { isDeepStrictEqual } from "node:util";
 import dotenv from "dotenv";
 import express from "express";
 import { deleteStoreValue, ensureReviewSubmission, getStorageMode, isDurableStorage, mutateDb, now, readDb, readStoreValue, uid, writeStoreValue, type Database } from "./db.js";
-import { getFrameImages, parseFigmaUrl, readFileStructure } from "./services/figma.js";
 import { loadBrandStandardAsync, parseMarkdownSections, saveUploadedBrandStandardAsync } from "./services/vis.js";
 import { aiReviewExecutionTimeoutMs, getAiProviderConfig, getAiProviderConfigAsync, getDefaultAiModel, getDefaultAiModelAsync, resolveAiIssueFrame, runAiReview, runWithDeadline, saveAiProviderConfigAsync, toReviewIssue } from "./services/aiReview.js";
 import { ContentType, IssueModeration, ReviewFrame, ReviewIssue, ReviewJob, ReviewSession, ReviewTask, Role } from "./types.js";
@@ -20,6 +19,7 @@ import { consumeSession, createSession, purgeLegacySessionsIfInitialized, readSe
 import { LoginRateLimitError, reserveLoginAttempt, resetLoginAttempts } from "./services/loginRateLimit.js";
 import { createRequestMetrics } from "./services/requestMetrics.js";
 import { createReviewSnapshot, projectDashboard, projectDetail, reviewSnapshotRounds, type ReviewSnapshot } from "./services/reviewSnapshot.js";
+import { cleanupPreparedReceipts, hydrateFrameMediaForAi, migrateReviewMediaStorage, prepareInlineFrameMedia } from "./services/reviewMediaMigration.js";
 import { applyOwnershipMigration, OwnershipMigrationStaleError, planOwnershipMigration, type OwnershipMigrationPlan } from "./services/accountOwnershipMigration.js";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
 import { issueSubmissionRound, parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
@@ -183,7 +183,8 @@ async function requireAccess(req: express.Request, res: express.Response, next: 
     metrics.mark("auth", performance.now() - authStartedAt);
   };
   try {
-    if (req.path === "/api/access" || req.path === "/api/health" || (req.path === "/api/session" && req.method === "DELETE")) {
+    const disabledMediaMigrationRoute = req.path === "/api/admin/review-media-migration" && process.env.REVIEW_MEDIA_MIGRATION_ENABLED !== "1";
+    if (req.path === "/api/access" || req.path === "/api/health" || disabledMediaMigrationRoute || (req.path === "/api/session" && req.method === "DELETE")) {
       finishAuth();
       return next();
     }
@@ -683,6 +684,21 @@ app.delete("/api/session", async (req, res) => {
   res.json({ ok: true });
 });
 
+app.post("/api/admin/review-media-migration", async (req, res) => {
+  if (process.env.REVIEW_MEDIA_MIGRATION_ENABLED !== "1") return res.status(404).json({ error: "媒体迁移维护未启用" });
+  const requestActor = actor(req);
+  if (!requestActor.trusted || requestActor.bootstrap || requestActor.actorRole !== "管理员") return res.status(403).json({ error: "仅可信管理员可执行媒体维护" });
+  if (!req.body || typeof req.body.apply !== "boolean" || !Number.isSafeInteger(req.body.batchSize) || req.body.batchSize < 1 || req.body.batchSize > 100) {
+    return res.status(400).json({ error: "必须提供 apply 布尔值和 1-100 的 batchSize" });
+  }
+  try {
+    const report = await migrateReviewMediaStorage({ dryRun: !req.body.apply, batchSize: req.body.batchSize });
+    return res.json(report);
+  } catch (error) {
+    return res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
+  }
+});
+
 app.get("/api/health", async (_req, res) => {
   const aiProvider = await getAiProviderConfigAsync();
   res.json({
@@ -690,10 +706,8 @@ app.get("/api/health", async (_req, res) => {
     storageMode: getStorageMode(),
     durableStorage: isDurableStorage(),
     sessionReady: isDurableStorage() && (process.env.VERCEL !== "1" || Boolean(process.env.REVIEW_ADMIN_ACCESS_CODE?.trim())),
-    figmaTokenConfigured: Boolean(process.env.FIGMA_TOKEN),
     aiKeyConfigured: aiProvider.configured,
     aiModel: aiProvider.model,
-    maxFramesPerTask: Number(process.env.MAX_FRAMES_PER_TASK ?? 12),
     maxUploadImagesPerTask: maxUploadImagesPerTask(),
     maxUploadDataUrlCharacters: maxUploadDataUrlCharacters()
   });
@@ -708,10 +722,8 @@ app.get("/api/settings", async (req, res) => {
   const aiProvider = await getAiProviderConfigAsync();
   res.json({
     aiProvider: withoutSecret(aiProvider),
-    figmaTokenConfigured: Boolean(process.env.FIGMA_TOKEN),
     aiKeyConfigured: aiProvider.configured,
     aiModel: await getDefaultAiModelAsync(),
-    maxFramesPerTask: Number(process.env.MAX_FRAMES_PER_TASK ?? 12),
     maxUploadImagesPerTask: maxUploadImagesPerTask(),
     brandStandardPath: (await loadBrandStandardAsync()).path,
     storageMode: getStorageMode()
@@ -730,14 +742,6 @@ app.post("/api/settings/ai-config", async (req, res) => {
     res.json({ aiProvider: withoutSecret(saved) });
   } catch (error) {
     res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
-  }
-});
-
-app.post("/api/figma/parse-url", (req, res) => {
-  try {
-    res.json(parseFigmaUrl(req.body.figmaUrl));
-  } catch (error) {
-    res.status(400).json({ error: errorMessage(error) });
   }
 });
 
@@ -1078,40 +1082,6 @@ app.post("/api/reviews/:id/issues/:issueId/moderations", async (req, res) => {
   }
 });
 
-app.post("/api/reviews", async (req, res) => {
-  const requestActor = actor(req);
-  const { actorName } = requestActor;
-  try {
-    assertRole(actor(req).actorRole, ["设计师"], "创建审核任务");
-    validateCreateTaskInput(req.body);
-  } catch (error) {
-    return res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
-  }
-  const task = await mutateDb((db) => {
-    const created: ReviewTask = {
-      id: uid("task"),
-      title: req.body.title,
-      contentType: req.body.contentType as ContentType,
-      description: req.body.description ?? "",
-      figmaUrl: req.body.figmaUrl,
-      source: "figma",
-      status: "draft",
-      priority: req.body.priority ?? "普通",
-      submitterName: actorName,
-      submitterId: requestActor.actorId ?? actorName,
-      ownerMigrationState: requestActor.trusted ? "mapped" : undefined,
-      submitterRole: "设计师",
-      createdAt: now(),
-      updatedAt: now(),
-      submissionRound: 1
-    };
-    db.tasks.unshift(created);
-    db.logs.unshift({ id: uid("log"), taskId: created.id, ...requestActor, action: "创建审核任务", createdAt: now() });
-    return created;
-  });
-  res.json(task);
-});
-
 app.post("/api/reviews/upload-images", async (req, res) => {
   const requestActor = actor(req);
   try {
@@ -1122,49 +1092,65 @@ app.post("/api/reviews/upload-images", async (req, res) => {
     const requestFingerprint = requestKey
       ? uploadRequestFingerprint("upload_create", requestActor, req.body, images)
       : undefined;
-    const created = await mutateDb((db) => {
-      const replay = requestKey && requestFingerprint
-        ? replayUploadRequest(db, requestKey, requestFingerprint, "upload_create")
-        : undefined;
-      if (replay) return { ...replay, replayed: true };
-      const task: ReviewTask = {
-        id: uid("task"),
-        title: req.body.title.trim(),
-        contentType: req.body.contentType as ContentType,
-        description: req.body.description ?? "",
-        source: "upload",
-        status: "ai_reviewing",
-        priority: req.body.priority ?? "普通",
-        submitterName: requestActor.actorName,
-        submitterId: requestActor.actorId ?? requestActor.actorName,
-        ownerMigrationState: requestActor.trusted ? "mapped" : undefined,
-        submitterRole: "设计师",
-        createdAt: now(),
-        updatedAt: now(),
-        submissionRound: 1
-      };
-      const frames: ReviewFrame[] = images.map((image, index) => ({
-        id: `${task.id}_upload_${index + 1}`,
-        taskId: task.id,
-        submissionRound: 1,
-        figmaNodeId: `upload_${index + 1}`,
-        pageName: "上传图片",
-        frameName: image.fileName,
-        width: 0,
-        height: 0,
-        exportedImageUrl: image.dataUrl,
-        selected: true,
-        sortOrder: index
-      }));
-      db.tasks.unshift(task);
-      db.frames.push(...frames);
-      db.logs.unshift({ id: uid("log"), taskId: task.id, ...requestActor, action: `上传 ${frames.length} 张图片并创建审核任务`, createdAt: now() });
-      db.logs.unshift({ id: uid("log"), taskId: task.id, ...requestActor, action: "开始 AI 初审", createdAt: now() });
-      const job = enqueueAiReviewJob(db, task, requestActor, requestKey && requestFingerprint
-        ? { requestKey, requestFingerprint, requestKind: "upload_create" }
-        : undefined);
-      return { task, frames, job, replayed: false, shouldDispatch: true };
-    });
+    if (requestKey && requestFingerprint) {
+      const replay = await mutateDb((db) => replayUploadRequest(db, requestKey, requestFingerprint, "upload_create"));
+      if (replay) {
+        if (replay.shouldDispatch && replay.job.publicationStatus !== "published") await dispatchAiReviewJob(replay.job);
+        return res.status(202).json({ accepted: true, task: replay.task, frames: replay.frames });
+      }
+    }
+    const task: ReviewTask = {
+      id: uid("task"),
+      title: req.body.title.trim(),
+      contentType: req.body.contentType as ContentType,
+      description: req.body.description ?? "",
+      source: "upload",
+      status: "ai_reviewing",
+      priority: req.body.priority ?? "普通",
+      submitterName: requestActor.actorName,
+      submitterId: requestActor.actorId ?? requestActor.actorName,
+      ownerMigrationState: requestActor.trusted ? "mapped" : undefined,
+      submitterRole: "设计师",
+      createdAt: now(),
+      updatedAt: now(),
+      submissionRound: 1,
+      writeGeneration: 1
+    };
+    const inlineFrames: ReviewFrame[] = images.map((image, index) => ({
+      id: uid("frame"),
+      taskId: task.id,
+      submissionRound: 1,
+      figmaNodeId: `upload_${index + 1}`,
+      pageName: "上传图片",
+      frameName: image.fileName,
+      width: 0,
+      height: 0,
+      exportedImageUrl: image.dataUrl,
+      selected: true,
+      sortOrder: index
+    }));
+    const prepared = await prepareUploadFrames(inlineFrames);
+    let created: { task: ReviewTask; frames: ReviewFrame[]; job: ReviewJob; replayed: boolean; shouldDispatch: boolean };
+    try {
+      created = await mutateDb((db) => {
+        const replay = requestKey && requestFingerprint
+          ? replayUploadRequest(db, requestKey, requestFingerprint, "upload_create")
+          : undefined;
+        if (replay) return { ...replay, replayed: true };
+        db.tasks.unshift(task);
+        db.frames.push(...prepared.frames);
+        db.logs.unshift({ id: uid("log"), taskId: task.id, ...requestActor, action: `上传 ${prepared.frames.length} 张图片并创建审核任务`, createdAt: now() });
+        db.logs.unshift({ id: uid("log"), taskId: task.id, ...requestActor, action: "开始 AI 初审", createdAt: now() });
+        const job = enqueueAiReviewJob(db, task, requestActor, requestKey && requestFingerprint
+          ? { requestKey, requestFingerprint, requestKind: "upload_create" }
+          : undefined);
+        return { task, frames: prepared.frames, job, replayed: false, shouldDispatch: true };
+      });
+    } catch (error) {
+      await cleanupPreparedReceipts(prepared.receipts);
+      throw error;
+    }
+    if (created.replayed) await cleanupPreparedReceipts(prepared.receipts);
     if (created.shouldDispatch && created.job.publicationStatus !== "published") await dispatchAiReviewJob(created.job);
     res.status(202).json({ accepted: true, task: created.task, frames: created.frames });
   } catch (error) {
@@ -1234,85 +1220,25 @@ app.delete("/api/reviews/:id", async (req, res) => {
   }
 });
 
-app.post("/api/reviews/:id/read-figma", async (req, res) => {
-  let startedReading = false;
-  try {
-    assertRole(actor(req).actorRole, ["设计师"], "读取 Figma");
-    const existing = await getTask(req.params.id);
-    assertTaskActorPermission(req, existing, "读取");
-    assertTransition(existing.status, ["draft", "figma_read_failed"], "读取 Figma");
-    const task = await setTaskStatus(req.params.id, "figma_reading");
-    startedReading = true;
-    if (!task.figmaUrl) throw new Error("任务没有 Figma 项目链接");
-    const parsed = parseFigmaUrl(task.figmaUrl);
-    const structure = await readFileStructure(parsed.fileKey, task.id, task.submissionRound);
-    const updated = await mutateDb((db) => {
-      const current = db.tasks.find((item) => item.id === task.id)!;
-      current.status = "frame_selection";
-      current.figmaFileKey = parsed.fileKey;
-      current.figmaFileName = structure.fileName;
-      current.updatedAt = now();
-      db.frames = db.frames.filter((frame) => !(frame.taskId === task.id && frame.submissionRound === task.submissionRound));
-      db.frames.push(...structure.frames);
-      return current;
-    });
-    await log(task.id, req, "读取 Figma 文件结构");
-    res.json({ task: updated, frames: structure.frames });
-  } catch (error) {
-    if (startedReading) await setTaskStatus(req.params.id, "figma_read_failed");
-    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
-  }
-});
-
-app.post("/api/reviews/:id/select-frames", async (req, res) => {
-  try {
-    assertRole(actor(req).actorRole, ["设计师"], "选择 Frame");
-    const task = await getTask(req.params.id);
-    assertTaskActorPermission(req, task, "选择");
-    assertTransition(task.status, ["frame_selection"], "选择 Frame");
-    const selectedIds: string[] = req.body.frameIds ?? [];
-    const maxFrames = Number(process.env.MAX_FRAMES_PER_TASK ?? 12);
-    if (selectedIds.length > maxFrames) throw new Error(`单次最多审核 ${maxFrames} 个 Frame`);
-    const frames = await mutateDb((db) => {
-      db.frames.forEach((frame) => {
-        if (frame.taskId === req.params.id && frame.submissionRound === task.submissionRound) frame.selected = selectedIds.includes(frame.id);
-      });
-      const current = db.tasks.find((item) => item.id === req.params.id);
-      if (current) current.updatedAt = now();
-      return db.frames.filter((frame) => frame.taskId === req.params.id && frame.submissionRound === task.submissionRound);
-    });
-    await log(req.params.id, req, `选择 ${selectedIds.length} 个 Frame`);
-    res.json(frames);
-  } catch (error) {
-    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
-  }
-});
-
 app.post("/api/reviews/:id/start-ai-review", async (req, res) => {
   const requestActor = actor(req);
   try {
     assertRole(requestActor.actorRole, ["设计师"], "开始 AI 初审");
-    const maxFrames = Number(process.env.MAX_FRAMES_PER_TASK ?? 12);
     const db = await readDb();
     const task = db.tasks.find((item) => item.id === req.params.id);
     if (!task) return res.status(404).json({ error: "任务不存在" });
     assertTaskActorPermission(req, task, "审核");
-    assertTransition(task.status, ["frame_selection", "ai_review_failed"], "开始 AI 初审");
+    assertTransition(task.status, ["ai_review_failed"], "重新 AI 初审");
     const selectedFrames = db.frames.filter((frame) => frame.taskId === task.id && frame.submissionRound === task.submissionRound && frame.selected);
     if (selectedFrames.length === 0) return res.status(400).json({ error: "请先选择需要审核的 Frame" });
-    if (selectedFrames.length > maxFrames) return res.status(400).json({ error: `单次最多审核 ${maxFrames} 个 Frame` });
-    if (task.source === "upload") {
-      if (selectedFrames.some((frame) => !frame.exportedImageUrl && !frame.thumbnailUrl)) {
-        throw new Error("上传图片数据缺失，请重新上传图片");
-      }
-    } else {
-      if (!task.figmaFileKey) return res.status(400).json({ error: "任务尚未读取 Figma 文件" });
+    if (selectedFrames.some((frame) => !frame.exportedMedia && !frame.thumbnailMedia)) {
+      throw new Error("审核图片缺失，请上传图片后重新提交");
     }
 
     const current = await mutateDb((currentDb) => {
       const currentTask = currentDb.tasks.find((item) => item.id === task.id);
       if (!currentTask) throw new Error("任务不存在");
-      assertTransition(currentTask.status, ["frame_selection", "ai_review_failed"], "开始 AI 初审");
+      assertTransition(currentTask.status, ["ai_review_failed"], "重新 AI 初审");
       currentTask.status = "ai_reviewing";
       currentTask.updatedAt = now();
       currentDb.logs.unshift({ id: uid("log"), taskId: currentTask.id, ...requestActor, action: "开始 AI 初审", createdAt: now() });
@@ -1386,74 +1312,60 @@ app.post("/api/reviews/:id/resubmit", async (req, res) => {
     assertRole(requestActor.actorRole, ["设计师"], "重新提交");
     const existing = await getTask(req.params.id);
     assertTaskActorPermission(req, existing, "重新提交");
-    if (existing.source === "upload") {
-      const images = normalizeUploadedImages(req.body.images);
-      const requestKey = optionalIdempotencyKey(req);
-      const requestFingerprint = requestKey
-        ? uploadRequestFingerprint("upload_resubmit", requestActor, { taskId: existing.id }, images)
-        : undefined;
-      const created = await mutateDb((db) => {
+    const images = normalizeUploadedImages(req.body.images);
+    const requestKey = optionalIdempotencyKey(req);
+    const requestFingerprint = requestKey
+      ? uploadRequestFingerprint("upload_resubmit", requestActor, { taskId: existing.id }, images)
+      : undefined;
+    if (requestKey && requestFingerprint) {
+      const replay = await mutateDb((db) => replayUploadRequest(db, requestKey, requestFingerprint, "upload_resubmit", existing.id));
+      if (replay) {
+        if (replay.shouldDispatch && replay.job.publicationStatus !== "published") await dispatchAiReviewJob(replay.job);
+        return res.status(202).json({ accepted: true, task: replay.task, frames: replay.frames });
+      }
+    }
+    const nextSubmissionRound = existing.submissionRound + 1;
+    const prepared = await prepareUploadFrames(images.map((image, index) => ({
+      id: uid("frame"), taskId: existing.id, submissionRound: nextSubmissionRound, figmaNodeId: `upload_${index + 1}`,
+      pageName: "上传图片", frameName: image.fileName, width: 0, height: 0, exportedImageUrl: image.dataUrl, selected: true, sortOrder: index
+    })));
+    let created: { task: ReviewTask; frames: ReviewFrame[]; job: ReviewJob; replayed: boolean; shouldDispatch: boolean };
+    try {
+      created = await mutateDb((db) => {
         const replay = requestKey && requestFingerprint
           ? replayUploadRequest(db, requestKey, requestFingerprint, "upload_resubmit", existing.id)
           : undefined;
         if (replay) return { ...replay, replayed: true };
         const current = db.tasks.find((item) => item.id === existing.id);
         if (!current) throw new Error("任务不存在");
-        assertTransition(normalizeAiOnlyStatus(current.status), ["needs_revision"], "重新提交");
-        resolveOpenDesignReturn(db, current.id, current.submissionRound);
-        current.submissionRound += 1;
+        const currentStatus = normalizeAiOnlyStatus(current.status);
+        const advancesRound = currentStatus === "needs_revision";
+        assertTransition(currentStatus, ["needs_revision", "draft", "figma_reading", "figma_read_failed", "frame_selection", "ai_review_failed"], "上传图片继续审核");
+        if (advancesRound) resolveOpenDesignReturn(db, current.id, current.submissionRound);
+        const targetRound = advancesRound ? nextSubmissionRound : current.submissionRound;
+        current.submissionRound = targetRound;
+        current.writeGeneration = (current.writeGeneration ?? 1) + 1;
         current.status = "ai_reviewing";
         current.updatedAt = now();
-        db.frames = db.frames.filter((frame) => !(frame.taskId === current.id && frame.submissionRound === current.submissionRound));
-        const frames: ReviewFrame[] = images.map((image, index) => ({
-          id: `${current.id}_upload_${current.submissionRound}_${index + 1}`,
-          taskId: current.id,
-          submissionRound: current.submissionRound,
-          figmaNodeId: `upload_${index + 1}`,
-          pageName: "上传图片",
-          frameName: image.fileName,
-          width: 0,
-          height: 0,
-          exportedImageUrl: image.dataUrl,
-          selected: true,
-          sortOrder: index
-        }));
-        db.frames.push(...frames);
+        cancelActiveReviewJobs(db, current.id);
+        if (!advancesRound) db.frames = db.frames.filter((frame) => !(frame.taskId === current.id && frame.submissionRound === targetRound));
+        prepared.frames.forEach((frame) => { frame.submissionRound = targetRound; });
+        db.frames.push(...prepared.frames);
         db.logs.unshift({ id: uid("log"), taskId: current.id, ...requestActor, action: "重新提交", createdAt: now() });
-        db.logs.unshift({ id: uid("log"), taskId: current.id, ...requestActor, action: `上传 ${frames.length} 张图片并重新提交`, createdAt: now() });
+        db.logs.unshift({ id: uid("log"), taskId: current.id, ...requestActor, action: `上传 ${prepared.frames.length} 张图片并重新提交`, createdAt: now() });
         db.logs.unshift({ id: uid("log"), taskId: current.id, ...requestActor, action: "开始 AI 初审", createdAt: now() });
         const job = enqueueAiReviewJob(db, current, requestActor, requestKey && requestFingerprint
           ? { requestKey, requestFingerprint, requestKind: "upload_resubmit" }
           : undefined);
-        return { task: current, frames, job, replayed: false, shouldDispatch: true };
+        return { task: current, frames: prepared.frames, job, replayed: false, shouldDispatch: true };
       });
-      if (created.shouldDispatch && created.job.publicationStatus !== "published") await dispatchAiReviewJob(created.job);
-      return res.status(202).json({ accepted: true, task: created.task, frames: created.frames });
+    } catch (error) {
+      await cleanupPreparedReceipts(prepared.receipts);
+      throw error;
     }
-    assertTransition(normalizeAiOnlyStatus(existing.status), ["needs_revision"], "重新提交");
-    const figmaUrl = typeof req.body.figmaUrl === "string" && req.body.figmaUrl.trim() ? req.body.figmaUrl.trim() : existing.figmaUrl;
-    if (!figmaUrl) throw new Error("任务没有 Figma 项目链接");
-    const parsed = parseFigmaUrl(figmaUrl);
-    const nextSubmissionRound = existing.submissionRound + 1;
-    const structure = await readFileStructure(parsed.fileKey, existing.id, nextSubmissionRound);
-    const updated = await mutateDb((db) => {
-      const current = db.tasks.find((item) => item.id === existing.id);
-      if (!current) throw new Error("任务不存在");
-      assertTransition(normalizeAiOnlyStatus(current.status), ["needs_revision"], "重新提交");
-      resolveOpenDesignReturn(db, current.id, current.submissionRound);
-      current.submissionRound += 1;
-      current.status = "frame_selection";
-      current.figmaUrl = figmaUrl;
-      current.figmaFileKey = parsed.fileKey;
-      current.figmaFileName = structure.fileName;
-      current.updatedAt = now();
-      db.frames = db.frames.filter((frame) => !(frame.taskId === current.id && frame.submissionRound === current.submissionRound));
-      db.frames.push(...structure.frames);
-      ensureReviewSubmission(db, current);
-      db.logs.unshift({ id: uid("log"), taskId: current.id, ...requestActor, action: "重新提交", createdAt: now() });
-      return current;
-    });
-    res.json({ task: updated, frames: structure.frames });
+    if (created.replayed) await cleanupPreparedReceipts(prepared.receipts);
+    if (created.shouldDispatch && created.job.publicationStatus !== "published") await dispatchAiReviewJob(created.job);
+    return res.status(202).json({ accepted: true, task: created.task, frames: created.frames });
   } catch (error) {
     res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
@@ -1501,7 +1413,8 @@ function enqueueAiReviewJob(db: Database, task: ReviewTask, requestActor: Reques
     actorId: requestActor.actorId,
     ...request,
     createdAt,
-    updatedAt: createdAt
+    updatedAt: createdAt,
+    taskWriteGeneration: task.writeGeneration ?? 1
   };
   if (usesVercelAiReviewQueue() && process.env.AI_REVIEW_DISABLE_BACKGROUND !== "1") {
     job.publicationStatus = "publishing";
@@ -1739,28 +1652,14 @@ async function completeAiReview(taskId: string, submissionRound: number, request
   let selectedFrames = db.frames.filter((frame) => frame.taskId === currentTask.id && frame.submissionRound === submissionRound && frame.selected);
   if (selectedFrames.length === 0) throw new Error("请先选择需要审核的 Frame");
 
-  if (currentTask.source === "upload") {
-    if (selectedFrames.some((frame) => !frame.exportedImageUrl && !frame.thumbnailUrl)) {
-      throw new Error("上传图片数据缺失，请重新上传图片");
-    }
-    selectedFrames = selectedFrames.map((frame) => ({
-      ...frame,
-      exportedImageUrl: frame.exportedImageUrl || frame.thumbnailUrl
-    }));
-    await updateReviewJobStage(jobId, "analyzing", leaseToken);
-  } else {
-    if (!currentTask.figmaFileKey) throw new Error("任务尚未读取 Figma 文件");
-    await updateReviewJobStage(jobId, "exporting", leaseToken);
-    await logWithActor(currentTask.id, requestActor, "导出 Figma Frame 图片");
-    const exports = await getFrameImages(currentTask.figmaFileKey, selectedFrames.map((frame) => frame.figmaNodeId), "png", 2);
-    selectedFrames = await mutateDb((currentDb) => {
-      currentDb.frames.forEach((frame) => {
-        if (frame.taskId === taskId && frame.submissionRound === submissionRound && exports[frame.figmaNodeId]) frame.exportedImageUrl = exports[frame.figmaNodeId];
-      });
-      return currentDb.frames.filter((frame) => frame.taskId === taskId && frame.submissionRound === submissionRound && frame.selected);
-    });
-    await updateReviewJobStage(jobId, "analyzing", leaseToken);
+  if (selectedFrames.some((frame) => !frame.exportedMedia && !frame.thumbnailMedia)) {
+    throw new Error("审核图片缺失，请上传图片后重新提交");
   }
+  selectedFrames = await Promise.all(selectedFrames.map(async (frame) => {
+    const hydrated = await hydrateFrameMediaForAi(frame);
+    return { ...hydrated, exportedImageUrl: hydrated.exportedImageUrl || hydrated.thumbnailUrl };
+  }));
+  await updateReviewJobStage(jobId, "analyzing", leaseToken);
 
   db = await readDb();
   if (!isCurrentAiReviewExecution(db, jobId, leaseToken)) return;
@@ -1871,7 +1770,8 @@ function safeReviewJob(job: ReviewJob | undefined) {
 function isCurrentAiReviewExecution(db: Database, jobId: string, leaseToken: string) {
   const job = db.jobs.find((item) => item.id === jobId);
   if (!job || job.status !== "running" || job.leaseToken !== leaseToken) return false;
-  return latestReviewJob(db.jobs.filter((item) => item.taskId === job.taskId && item.submissionRound === job.submissionRound))?.id === job.id;
+  const task = db.tasks.find((item) => item.id === job.taskId);
+  return Boolean(task && task.submissionRound === job.submissionRound && (task.writeGeneration ?? 1) === (job.taskWriteGeneration ?? 1) && latestReviewJob(db.jobs.filter((item) => item.taskId === job.taskId && item.submissionRound === job.submissionRound))?.id === job.id);
 }
 
 function retireAiReviewJob(job: ReviewJob) {
@@ -2063,12 +1963,6 @@ function assertOnlyKeys(value: unknown, allowedKeys: readonly string[], message:
   if (unknown.length > 0) throw new FinalReviewRequestError(`不允许字段：${unknown.join(", ")}`, 400);
 }
 
-function validateCreateTaskInput(body: any) {
-  if (typeof body?.title !== "string" || !body.title.trim()) throw new Error("任务名称不能为空");
-  if (!["电商页面", "Amazon A+ 页面", "官网 Banner"].includes(body.contentType)) throw new Error("内容类型不合法");
-  parseFigmaUrl(body.figmaUrl);
-}
-
 function validateCreateUploadTaskInput(body: any) {
   if (typeof body?.title !== "string" || !body.title.trim()) throw new Error("任务名称不能为空");
   if (!["电商页面", "Amazon A+ 页面", "官网 Banner"].includes(body.contentType)) throw new Error("内容类型不合法");
@@ -2096,6 +1990,20 @@ function normalizeUploadedImages(images: any[]) {
     throw new Error("图片总量超过在线提交限制，请减少图片数量后重试");
   }
   return normalized;
+}
+
+async function prepareUploadFrames(frames: ReviewFrame[]) {
+  const prepared = [] as Awaited<ReturnType<typeof prepareInlineFrameMedia>>[];
+  try {
+    for (const frame of frames) prepared.push(await prepareInlineFrameMedia(frame));
+    return {
+      frames: prepared.map((item) => item.frame),
+      receipts: prepared.flatMap((item) => item.receipts)
+    };
+  } catch (error) {
+    await cleanupPreparedReceipts(prepared.flatMap((item) => item.receipts));
+    throw error;
+  }
 }
 
 class UploadRequestConflictError extends Error {}
@@ -2389,6 +2297,7 @@ function accountErrorStatus(error: unknown) {
 }
 
 function errorStatus(error: unknown) {
+  if (error && typeof error === "object" && ["MEDIA_MIGRATION_BUSY", "MEDIA_MIGRATION_INCOMPLETE", "MEDIA_CLEANUP_FAILED"].includes(String((error as { code?: unknown }).code))) return 409;
   if (error instanceof UploadRequestConflictError) return 409;
   if (error instanceof OwnershipMigrationStaleError) return 409;
   if (error instanceof ReviewIssueRequestError) return error.status;
@@ -2398,7 +2307,6 @@ function errorStatus(error: unknown) {
   const message = errorMessage(error);
   if (message.includes("持久数据库")) return 503;
   if (message.includes("AI 后台任务发布失败")) return 503;
-  if (message.includes("Figma API 限流") || message.includes("Rate limit")) return 429;
   if (message.includes("无权")) return 403;
   if (
     message.includes("不允许") ||

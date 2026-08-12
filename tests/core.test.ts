@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { parseFigmaUrl } from "../server/services/figma";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,18 +7,6 @@ import { compareIssues, getAiProviderConfig, getDefaultAiModel, normalizeAiRevie
 import { decodeHeaderValue, encodeHeaderValue } from "../src/shared/headerEncoding";
 import { formatDeductionItem } from "../src/shared/aiDisplay";
 import { scoreTone } from "../src/shared/scoreDisplay";
-
-describe("parseFigmaUrl", () => {
-  it("extracts file key and node id from design URLs", () => {
-    expect(
-      parseFigmaUrl("https://www.figma.com/design/AbC1234567890/EMKE?node-id=12-34&t=x")
-    ).toEqual({ fileKey: "AbC1234567890", nodeId: "12:34" });
-  });
-
-  it("rejects non-Figma URLs", () => {
-    expect(() => parseFigmaUrl("https://example.com/file/abc")).toThrow(/Figma/);
-  });
-});
 
 describe("VIS markdown parsing", () => {
   const markdown = [

@@ -1,5 +1,5 @@
 import type { Database } from "../db.js";
-import type { ReviewIssue, ReviewJob, ReviewSession, ReviewTask } from "../types.js";
+import type { ReviewFrame, ReviewIssue, ReviewJob, ReviewSession, ReviewTask } from "../types.js";
 import { issueSubmissionRound, resolveEffectiveIssues } from "./reviewIssues.js";
 import { assertTaskViewPermission, canViewTask, normalizeAiOnlyStatus } from "./workflow.js";
 import { isSubmittedFinalReviewAnnotation, issueAnnotationForResponse, safeFinalReviewAnnotation } from "./finalReviewShare.js";
@@ -34,7 +34,7 @@ export function projectDashboard(snapshot: ReviewSnapshot, session: ReviewSessio
       const activeIssues = effectiveIssuesForTask(db, task)
         .filter((issue) => issue.submissionRound === task.submissionRound && !issue.excluded);
       return {
-        ...normalizeAiOnlyTask(task),
+        ...safeTaskForResponse(task),
         frameCount: db.frames.filter((frame) => frame.taskId === task.id && frame.submissionRound === task.submissionRound).length,
         issueCount: activeIssues.length,
         mustFixCount: activeIssues.filter((issue) => issue.mustFix).length
@@ -53,9 +53,12 @@ export function projectDetail(snapshot: ReviewSnapshot, session: ReviewSession, 
   const detailRound = round ?? task.submissionRound;
   const activeRoundIssues = effectiveIssues.filter((issue) => issue.submissionRound === detailRound && !issue.excluded);
   return {
-    task: normalizeAiOnlyTask(task),
+    task: safeTaskForResponse(task, true),
     submissions: db.submissions.filter((submission) => submission.taskId === task.id).sort((left, right) => left.submissionRound - right.submissionRound),
-    frames: db.frames.filter((frame) => frame.taskId === task.id && frame.submissionRound === detailRound).sort((left, right) => left.sortOrder - right.sortOrder),
+    frames: db.frames
+      .filter((frame) => frame.taskId === task.id && frame.submissionRound === detailRound)
+      .sort((left, right) => left.sortOrder - right.sortOrder)
+      .map((frame) => safeFrameForResponse(frame, task)),
     results: db.results.filter((result) => result.taskId === task.id),
     baseIssues,
     effectiveIssues,
@@ -91,8 +94,27 @@ function latestDatabaseUpdate(database: Database) {
   return values.at(-1);
 }
 
-function normalizeAiOnlyTask(task: ReviewTask): ReviewTask {
-  return { ...task, status: normalizeAiOnlyStatus(task.status, task.aiTotalScore) };
+function safeTaskForResponse(task: ReviewTask, includeHistoricalFileName = false): ReviewTask {
+  const { figmaUrl: _figmaUrl, figmaFileKey: _figmaFileKey, figmaFileName, ...safe } = task;
+  return {
+    ...safe,
+    ...(includeHistoricalFileName && typeof figmaFileName === "string" ? { figmaFileName } : {}),
+    status: normalizeAiOnlyStatus(task.status, task.aiTotalScore)
+  };
+}
+
+function safeFrameForResponse(frame: ReviewFrame, task: ReviewTask): Omit<ReviewFrame, "figmaNodeId"> {
+  const { figmaNodeId: _figmaNodeId, thumbnailUrl, exportedImageUrl, ...safe } = structuredClone(frame);
+  const historicalFigma = task.source === "figma";
+  return {
+    ...safe,
+    ...(!historicalFigma && safeExternalUrl(thumbnailUrl) ? { thumbnailUrl } : {}),
+    ...(!historicalFigma && safeExternalUrl(exportedImageUrl) ? { exportedImageUrl } : {})
+  };
+}
+
+function safeExternalUrl(value: unknown): value is string {
+  return typeof value === "string" && /^https:\/\//i.test(value);
 }
 
 function reviewRounds(db: Database, task: ReviewTask) {
