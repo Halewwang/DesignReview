@@ -28,6 +28,7 @@ import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
 import { accessCodeForRoleSelection, normalizeStoredSession, type StoredSession } from "./shared/session";
 import { applyTheme, persistTheme, readStoredTheme, type Theme } from "./shared/theme";
 import { DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET, partitionImageFiles, prepareUploadImageDrafts, uploadRequestErrorMessage, uploadRequestKey, uploadRequestSignature, validateImageFiles, type UploadRequestKeyCache } from "./shared/uploads";
+import { createLatestRequestController, createRequestIdentityKey } from "./shared/requestControl";
 import { buildVisOutline, countVisOutlineNodes, filterVisOutline, findVisOutlineNode, hasVisOutlineNodes, resolveVisExpandedChapterKeys, type VisDisplaySection } from "./shared/visDisplay";
 import { clearUploadDraftState, validateFigmaReviewUrl } from "./shared/newTaskForm";
 import type { ClientRole as Role, ReviewStatus } from "./shared/reviewContracts";
@@ -2292,25 +2293,23 @@ function useApi<T>(url: string, session: Session, fallback: T) {
   const [data, setData] = useState<T>(fallback);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const requestIdRef = useRef(0);
+  const [executeRequest] = useState(createLatestRequestController);
   const fallbackRef = useRef(fallback);
   fallbackRef.current = fallback;
-  const reload = React.useCallback(async () => {
-    const requestId = requestIdRef.current + 1;
-    requestIdRef.current = requestId;
-    setLoading(true);
-    setError("");
-    try {
-      const nextData = await api<T>(url, session);
-      if (requestId === requestIdRef.current) setData(nextData);
-    } catch (err) {
-      if (requestId === requestIdRef.current) {
+  const reload = React.useCallback(() => {
+    const requestKey = createRequestIdentityKey(url, session);
+    return executeRequest(requestKey, () => api<T>(url, session), {
+      onStart: () => {
+        setLoading(true);
+        setError("");
+      },
+      onSuccess: (nextData) => setData(nextData),
+      onError: (err) => {
         setError(err instanceof Error ? err.message : "请求失败");
-      }
-    } finally {
-      if (requestId === requestIdRef.current) setLoading(false);
-    }
-  }, [url, session]);
+      },
+      onFinish: () => setLoading(false)
+    });
+  }, [url, session, executeRequest]);
   useEffect(() => {
     reload();
   }, [reload]);
