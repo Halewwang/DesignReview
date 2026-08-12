@@ -74,7 +74,7 @@ export function visibleAnnotatedIssuesForFrame<Issue extends {
       ? issue.frameId === frame.id
       : typeof issue.frameName === "string" && typeof frame.frameName === "string" && issue.frameName === frame.frameName;
     if (!boundToFrame) return false;
-    const aiGenerated = (issue.origin ?? "ai") === "ai" && annotation.source !== "manual";
+    const aiGenerated = (issue.origin ?? "ai") === "ai";
     return !aiGenerated || (typeof annotation.confidence === "number" && annotation.confidence >= 0.8);
   });
 }

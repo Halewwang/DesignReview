@@ -440,19 +440,63 @@ describe("no-login final-review page", () => {
         frameName: "Hero",
         annotationSuggestion: { type: "point", xPercent: 30, yPercent: 40, source: "manual" },
         origin: "department"
+      },
+      {
+        ...multiFrame.effectiveIssues[0],
+        id: "ai-manual-source-no-confidence",
+        frameId: "frame-current",
+        frameName: "Hero",
+        annotationSuggestion: { type: "point", xPercent: 35, yPercent: 45, source: "manual" },
+        origin: "ai"
+      },
+      {
+        ...multiFrame.effectiveIssues[0],
+        id: "ai-manual-source-low-confidence",
+        frameId: "frame-current",
+        frameName: "Hero",
+        annotationSuggestion: { type: "point", xPercent: 40, yPercent: 50, confidence: 0.79, source: "manual" },
+        origin: "ai"
+      },
+      {
+        ...multiFrame.effectiveIssues[0],
+        id: "ai-manual-source-trusted",
+        frameId: "frame-current",
+        frameName: "Hero",
+        annotationSuggestion: { type: "point", xPercent: 45, yPercent: 55, confidence: 0.8, source: "manual" },
+        origin: "ai"
       }
     ];
+    multiFrame.finalAnnotations = [{
+      id: "final-manual",
+      frameId: "frame-current",
+      submissionRound: 2,
+      kind: "supplemental",
+      annotation: { type: "point", xPercent: 50, yPercent: 60, source: "manual" },
+      comment: "Final annotation remains visible",
+      reviewerName: "Fiona",
+      status: "active",
+      draft: true,
+      createdAt: "2026-08-11T10:00:00.000Z"
+    }];
     const host = await renderPage(api({ load: vi.fn(async () => multiFrame) }));
 
     expect(host.querySelector('[data-issue-id="ai-unbound"]')).toBeNull();
     expect(host.querySelector('[data-issue-id="ai-detail"]')).toBeNull();
+    expect(host.querySelector('[data-issue-id="ai-manual-source-no-confidence"]')).toBeNull();
+    expect(host.querySelector('[data-issue-id="ai-manual-source-low-confidence"]')).toBeNull();
+    expect(host.querySelector('[data-issue-id="ai-manual-source-trusted"]')).not.toBeNull();
     expect(host.querySelector('[data-issue-id="department-hero"]')).not.toBeNull();
+    expect(host.querySelector('[data-issue-id="final-manual"]')).not.toBeNull();
 
     await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((item) => item.textContent === "Details")!.click());
 
     expect(host.querySelector('[data-issue-id="ai-unbound"]')).toBeNull();
     expect(host.querySelector('[data-issue-id="ai-detail"]')).not.toBeNull();
+    expect(host.querySelector('[data-issue-id="ai-manual-source-no-confidence"]')).toBeNull();
+    expect(host.querySelector('[data-issue-id="ai-manual-source-low-confidence"]')).toBeNull();
+    expect(host.querySelector('[data-issue-id="ai-manual-source-trusted"]')).toBeNull();
     expect(host.querySelector('[data-issue-id="department-hero"]')).toBeNull();
+    expect(host.querySelector('[data-issue-id="final-manual"]')).toBeNull();
   });
 
   it("shows a safe local invalid state without making a request when no signature can be recovered", async () => {

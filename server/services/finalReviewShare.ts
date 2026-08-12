@@ -966,7 +966,6 @@ export function issueAnnotationForResponse(issue: Pick<ReviewIssue, "frameId" | 
   if (!annotation) return undefined;
   if ((issue.origin ?? "ai") !== "ai") return annotation;
   const hasConcreteFrame = typeof issue.frameId === "string" && Boolean(issue.frameId.trim());
-  if (annotation.source === "manual") return hasConcreteFrame ? annotation : undefined;
   return hasConcreteFrame &&
     typeof annotation.confidence === "number" && annotation.confidence >= 0.8
     ? annotation

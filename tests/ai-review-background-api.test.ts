@@ -286,7 +286,10 @@ describe("automatic AI review worker", () => {
         { ...common, id: "ai-unbound-manual-source", origin: "ai", annotationSuggestion: { type: "point", xPercent: 15, yPercent: 25, source: "manual" } },
         { ...common, id: "ai-no-confidence", origin: "ai", frameId: frame.id, annotationSuggestion: { type: "point", xPercent: 20, yPercent: 30, source: "ai" } },
         { ...common, id: "ai-trusted", origin: "ai", frameId: frame.id, annotationSuggestion: { type: "point", xPercent: 30, yPercent: 40, confidence: 0.8, source: "ai" } },
-        { ...common, id: "department-manual", origin: "ai", frameId: frame.id, annotationSuggestion: { type: "point", xPercent: 40, yPercent: 50, source: "manual" } }
+        { ...common, id: "ai-manual-source-no-confidence", origin: "ai", frameId: frame.id, annotationSuggestion: { type: "point", xPercent: 40, yPercent: 50, source: "manual" } },
+        { ...common, id: "ai-manual-source-low-confidence", origin: "ai", frameId: frame.id, annotationSuggestion: { type: "point", xPercent: 45, yPercent: 55, confidence: 0.79, source: "manual" } },
+        { ...common, id: "ai-manual-source-trusted", origin: "ai", frameId: frame.id, annotationSuggestion: { type: "point", xPercent: 50, yPercent: 60, confidence: 0.8, source: "manual" } },
+        { ...common, id: "department-manual", origin: "department", frameId: frame.id, annotationSuggestion: { type: "point", xPercent: 55, yPercent: 65, source: "manual" } }
       );
     });
 
@@ -300,10 +303,13 @@ describe("automatic AI review worker", () => {
       expect(issues.find((issue: any) => issue.id === "ai-unbound-manual-source")).not.toHaveProperty("annotationSuggestion");
       expect(issues.find((issue: any) => issue.id === "ai-no-confidence")).not.toHaveProperty("annotationSuggestion");
       expect(issues.find((issue: any) => issue.id === "ai-trusted").annotationSuggestion).toMatchObject({ confidence: 0.8 });
+      expect(issues.find((issue: any) => issue.id === "ai-manual-source-no-confidence")).not.toHaveProperty("annotationSuggestion");
+      expect(issues.find((issue: any) => issue.id === "ai-manual-source-low-confidence")).not.toHaveProperty("annotationSuggestion");
+      expect(issues.find((issue: any) => issue.id === "ai-manual-source-trusted").annotationSuggestion).toMatchObject({ confidence: 0.8, source: "manual" });
       expect(issues.find((issue: any) => issue.id === "department-manual").annotationSuggestion).toEqual({
         type: "point",
-        xPercent: 40,
-        yPercent: 50,
+        xPercent: 55,
+        yPercent: 65,
         source: "manual"
       });
     }

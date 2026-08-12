@@ -15,12 +15,21 @@ describe("review issue presentation", () => {
     const unboundAiIssue = { id: "unbound", origin: "ai", annotationSuggestion: { type: "point" as const, xPercent: 10, yPercent: 20, confidence: 0.95 } };
     const detailIssue = { id: "detail", origin: "ai", frameId: "frame-detail", frameName: "Detail", annotationSuggestion: { type: "point" as const, xPercent: 20, yPercent: 30, confidence: 0.8 } };
     const lowConfidenceAiIssue = { id: "low-confidence", origin: "ai", frameId: "frame-hero", annotationSuggestion: { type: "point" as const, xPercent: 30, yPercent: 40, confidence: 0.79 } };
+    const manualSourceAiIssue = { id: "manual-source-ai", origin: "ai", frameId: "frame-hero", annotationSuggestion: { type: "point" as const, xPercent: 35, yPercent: 45, source: "manual" } };
+    const lowConfidenceManualSourceAiIssue = { id: "manual-source-ai-low", origin: "ai", frameId: "frame-hero", annotationSuggestion: { type: "point" as const, xPercent: 38, yPercent: 48, confidence: 0.79, source: "manual" } };
+    const trustedManualSourceAiIssue = { id: "manual-source-ai-trusted", origin: "ai", frameId: "frame-hero", annotationSuggestion: { type: "point" as const, xPercent: 39, yPercent: 49, confidence: 0.8, source: "manual" } };
     const manualIssue = { id: "manual", origin: "department", frameId: "frame-hero", annotationSuggestion: { type: "point" as const, xPercent: 40, yPercent: 50 } };
 
     expect(visibleAnnotatedIssuesForFrame([unboundAiIssue], heroFrame)).toEqual([]);
     expect(visibleAnnotatedIssuesForFrame([detailIssue], heroFrame)).toEqual([]);
     expect(visibleAnnotatedIssuesForFrame([detailIssue], detailFrame)).toEqual([detailIssue]);
-    expect(visibleAnnotatedIssuesForFrame([lowConfidenceAiIssue, manualIssue], heroFrame)).toEqual([manualIssue]);
+    expect(visibleAnnotatedIssuesForFrame([
+      lowConfidenceAiIssue,
+      manualSourceAiIssue,
+      lowConfidenceManualSourceAiIssue,
+      trustedManualSourceAiIssue,
+      manualIssue
+    ], heroFrame)).toEqual([trustedManualSourceAiIssue, manualIssue]);
     expect(visibleAnnotatedIssuesForFrame([manualIssue], undefined)).toEqual([]);
   });
 

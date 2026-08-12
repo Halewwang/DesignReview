@@ -2113,8 +2113,25 @@ describe("public share state and payload", () => {
         currentIssue({ id: "ai-unbound", frameId: undefined, description: "Keep unbound AI text", annotationSuggestion: { type: "point", xPercent: 10, yPercent: 20, confidence: 0.95, source: "ai" } }),
         currentIssue({ id: "ai-no-confidence", description: "Keep no-confidence AI text", annotationSuggestion: { type: "point", xPercent: 20, yPercent: 30, source: "ai" } }),
         currentIssue({ id: "ai-trusted", description: "Keep trusted AI text", annotationSuggestion: { type: "point", xPercent: 30, yPercent: 40, confidence: 0.8, source: "ai" } }),
-        currentIssue({ id: "department-manual", origin: "ai", description: "Keep manual department text", annotationSuggestion: { type: "point", xPercent: 40, yPercent: 50, source: "manual" } })
+        currentIssue({ id: "ai-manual-source-no-confidence", origin: "ai", description: "Keep AI text without confidence", annotationSuggestion: { type: "point", xPercent: 40, yPercent: 50, source: "manual" } }),
+        currentIssue({ id: "ai-manual-source-low-confidence", origin: "ai", description: "Keep low-confidence AI text", annotationSuggestion: { type: "point", xPercent: 45, yPercent: 55, confidence: 0.79, source: "manual" } }),
+        currentIssue({ id: "ai-manual-source-trusted", origin: "ai", description: "Keep trusted manual-source AI text", annotationSuggestion: { type: "point", xPercent: 50, yPercent: 60, confidence: 0.8, source: "manual" } }),
+        currentIssue({ id: "department-manual", origin: "department", description: "Keep manual department text", annotationSuggestion: { type: "point", xPercent: 55, yPercent: 65, source: "manual" } })
       ];
+      db.finalReviewAnnotations.push({
+        id: "final-manual",
+        shareId: "share-current",
+        taskId: "final-task",
+        frameId: "frame-current",
+        submissionRound: 2,
+        kind: "supplemental",
+        annotation: { type: "point", xPercent: 60, yPercent: 70, source: "manual" },
+        comment: "Final annotation remains unchanged",
+        reviewerName: "Fiona",
+        status: "active",
+        draft: true,
+        createdAt: NOW
+      });
     });
 
     const response = await publicGet(expectedCredential(), ``);
@@ -2125,12 +2142,22 @@ describe("public share state and payload", () => {
     expect(issues.find((issue: any) => issue.id === "ai-unbound")).not.toHaveProperty("annotationSuggestion");
     expect(issues.find((issue: any) => issue.id === "ai-no-confidence")).not.toHaveProperty("annotationSuggestion");
     expect(issues.find((issue: any) => issue.id === "ai-trusted").annotationSuggestion).toMatchObject({ confidence: 0.8 });
+    expect(issues.find((issue: any) => issue.id === "ai-manual-source-no-confidence")).not.toHaveProperty("annotationSuggestion");
+    expect(issues.find((issue: any) => issue.id === "ai-manual-source-low-confidence")).not.toHaveProperty("annotationSuggestion");
+    expect(issues.find((issue: any) => issue.id === "ai-manual-source-trusted").annotationSuggestion).toMatchObject({ confidence: 0.8, source: "manual" });
     expect(issues.find((issue: any) => issue.id === "department-manual").annotationSuggestion).toEqual({
       type: "point",
-      xPercent: 40,
-      yPercent: 50,
+      xPercent: 55,
+      yPercent: 65,
       source: "manual"
     });
+    expect(response.body.finalAnnotations).toEqual([
+      expect.objectContaining({
+        id: "final-manual",
+        annotation: { type: "point", xPercent: 60, yPercent: 70, source: "manual" },
+        comment: "Final annotation remains unchanged"
+      })
+    ]);
   });
 
   it("deeply whitelists nested scores, issue annotations, moderation snapshots, and final annotations", async () => {
