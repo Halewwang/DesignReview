@@ -5,8 +5,8 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { hashAccessCode, verifyAccessCode } from "../server/services/accessCodeHash.js";
 import { app } from "../server/index.js";
-import { createEmptyDb, mutateSessions, readStoreValue } from "../server/db.js";
-import { createTrustedAccount, readTrustedAccount } from "../server/services/trustedAccounts.js";
+import { createEmptyDb, mutateSessions, readStoreValue, writeStoreValue } from "../server/db.js";
+import { createTrustedAccount, readTrustedAccount, trustedAccountKey } from "../server/services/trustedAccounts.js";
 import { startTestApiServer } from "./helpers/testApiServer.js";
 
 let testApi: Awaited<ReturnType<typeof startTestApiServer>>;
@@ -287,8 +287,7 @@ describe("trusted account access API", () => {
     })).status).toBe(201);
     const created = await readTrustedAccount("first.admin");
     expect(created).toBeDefined();
-    const { updateTrustedAccount } = await import("../server/services/trustedAccounts.js");
-    await updateTrustedAccount("first.admin", { active: false }, created!.updatedAt);
+    await writeStoreValue(trustedAccountKey("first.admin"), { ...created, active: false });
 
     const response = await request().post("/api/access").send({ accountId: "admin", accessCode: "test-only-bootstrap-code" });
     expect(response.status).toBe(401);

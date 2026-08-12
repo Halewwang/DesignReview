@@ -15,8 +15,9 @@ import { isClientRole } from "../src/shared/reviewContracts.js";
 import { DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET } from "../src/shared/uploads.js";
 import { clientDatabaseErrorMessage, isTransientDatabaseError } from "./services/databaseErrors.js";
 import { hashAccessCode, verifyAccessCodeWithFallback } from "./services/accessCodeHash.js";
-import { createFirstTrustedAdministrator, hasActiveTrustedAdministrator, readTrustedAccount, trustedAccountsInitialized } from "./services/trustedAccounts.js";
+import { createFirstTrustedAdministrator, createManagedTrustedAccount, hasActiveTrustedAdministrator, listTrustedAccounts, publicTrustedAccount, readTrustedAccount, resetTrustedAccountAccessCode, trustedAccountsInitialized, updateManagedTrustedAccount } from "./services/trustedAccounts.js";
 import { consumeSession, createSession, purgeLegacySessionsIfInitialized, readSession } from "./services/sessionStore.js";
+import { LoginRateLimitError, reserveLoginAttempt, resetLoginAttempts } from "./services/loginRateLimit.js";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
 import { issueSubmissionRound, parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
 import { assertCanAppendOperationReview, executeWorkflowAction, parseOperationReviewInput, parseWorkflowActionInput, resolveOpenDesignReturn, revokeFinalReviewShares, ReviewLifecycleRequestError } from "./services/reviewLifecycle.js";
@@ -418,7 +419,17 @@ app.use(requireAccess);
 app.post("/api/access", async (req, res) => {
   const accountId = typeof req.body?.accountId === "string" ? req.body.accountId.trim().toLowerCase() : "";
   const submittedAccessCode = typeof req.body?.accessCode === "string" ? req.body.accessCode : "";
+  const networkAddress = req.ip || req.socket.remoteAddress || "unknown";
   const genericFailure = () => res.status(401).json({ error: "账号或访问码错误" });
+  try {
+    await reserveLoginAttempt(accountId, networkAddress);
+  } catch (error) {
+    if (error instanceof LoginRateLimitError) {
+      res.setHeader("Retry-After", String(error.retryAfterSeconds));
+      return res.status(429).json({ error: error.message });
+    }
+    return res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
+  }
   let identity: { accountId: string; name: string; role: Role; bootstrap: boolean } | undefined;
   try {
     if (accountId === "admin") {
@@ -437,6 +448,11 @@ app.post("/api/access", async (req, res) => {
     return genericFailure();
   }
   if (!identity) return genericFailure();
+  try {
+    await resetLoginAttempts(accountId, networkAddress);
+  } catch (error) {
+    return res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
+  }
   const token = crypto.randomBytes(32).toString("base64url");
   const createdAt = now();
   const expiresAt = new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString();
@@ -456,26 +472,68 @@ app.post("/api/access", async (req, res) => {
   }
 });
 
+app.get("/api/accounts", async (req, res) => {
+  const requestActor = actor(req);
+  if (requestActor.bootstrap || requestActor.actorRole !== "管理员") return res.status(403).json({ error: "仅可信管理员可管理帐户" });
+  const accounts = await listTrustedAccounts();
+  return res.json({ accounts: accounts.map(publicTrustedAccount) });
+});
+
 app.post("/api/accounts", async (req, res) => {
   const requestActor = actor(req);
-  if (!requestActor.bootstrap) return res.status(403).json({ error: "仅 Bootstrap 管理员可创建首个可信管理员帐户" });
-  if (req.body?.role !== "管理员") return res.status(403).json({ error: "Bootstrap 管理员只能创建首个可信管理员帐户" });
+  if (!requestActor.bootstrap && requestActor.actorRole !== "管理员") return res.status(403).json({ error: "仅可信管理员可管理帐户" });
+  if (requestActor.bootstrap && req.body?.role !== "管理员") return res.status(403).json({ error: "Bootstrap 管理员只能创建首个可信管理员帐户" });
   try {
     const accessCode = typeof req.body?.accessCode === "string" ? req.body.accessCode : "";
-    const account = await createFirstTrustedAdministrator({
+    const input = {
       id: typeof req.body?.id === "string" ? req.body.id : "",
       displayName: typeof req.body?.displayName === "string" ? req.body.displayName : "",
-      role: "管理员",
+      role: requestActor.bootstrap ? "管理员" as const : req.body?.role as Role,
       active: true,
       accessCodeHash: await hashAccessCode(accessCode),
       legacyAliases: Array.isArray(req.body?.legacyAliases) ? req.body.legacyAliases : [],
       createdById: requestActor.actorId ?? "admin"
-    });
-    await purgeLegacySessionsIfInitialized().catch(() => false);
-    const { publicTrustedAccount } = await import("./services/trustedAccounts.js");
+    };
+    const account = requestActor.bootstrap
+      ? await createFirstTrustedAdministrator(input)
+      : await createManagedTrustedAccount(input);
+    if (requestActor.bootstrap) await purgeLegacySessionsIfInitialized().catch(() => false);
+    accountAudit(requestActor.actorId, account.id, "create");
     return res.status(201).json({ account: publicTrustedAccount(account) });
   } catch (error) {
-    return res.status(400).json({ error: clientErrorMessage(error) });
+    return res.status(accountErrorStatus(error)).json({ error: clientErrorMessage(error) });
+  }
+});
+
+app.patch("/api/accounts/:id", async (req, res) => {
+  const requestActor = actor(req);
+  if (requestActor.bootstrap || requestActor.actorRole !== "管理员") return res.status(403).json({ error: "仅可信管理员可管理帐户" });
+  try {
+    const expectedUpdatedAt = typeof req.body?.expectedUpdatedAt === "string" ? req.body.expectedUpdatedAt : "";
+    if (!expectedUpdatedAt) return res.status(400).json({ error: "expectedUpdatedAt 不能为空" });
+    const updates = Object.fromEntries(["displayName", "role", "active", "legacyAliases"]
+      .filter((key) => Object.prototype.hasOwnProperty.call(req.body ?? {}, key))
+      .map((key) => [key, req.body[key]]));
+    const account = await updateManagedTrustedAccount(req.params.id, updates, expectedUpdatedAt);
+    accountAudit(requestActor.actorId, account.id, "update");
+    return res.json({ account: publicTrustedAccount(account) });
+  } catch (error) {
+    return res.status(accountErrorStatus(error)).json({ error: clientErrorMessage(error) });
+  }
+});
+
+app.post("/api/accounts/:id/reset-access-code", async (req, res) => {
+  const requestActor = actor(req);
+  if (requestActor.bootstrap || requestActor.actorRole !== "管理员") return res.status(403).json({ error: "仅可信管理员可管理帐户" });
+  try {
+    const expectedUpdatedAt = typeof req.body?.expectedUpdatedAt === "string" ? req.body.expectedUpdatedAt : "";
+    const accessCode = typeof req.body?.accessCode === "string" ? req.body.accessCode : "";
+    if (!expectedUpdatedAt) return res.status(400).json({ error: "expectedUpdatedAt 不能为空" });
+    const account = await resetTrustedAccountAccessCode(req.params.id, await hashAccessCode(accessCode), expectedUpdatedAt);
+    accountAudit(requestActor.actorId, account.id, "reset-access-code");
+    return res.json({ account: publicTrustedAccount(account) });
+  } catch (error) {
+    return res.status(accountErrorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -2141,6 +2199,17 @@ function isGenericPlaceholderAnnotation(annotation: NonNullable<ReviewIssue["ann
 
 function approximately(value: number, expected: number) {
   return Math.abs(value - expected) < 0.001;
+}
+
+function accountAudit(actorId: string | undefined, accountId: string, action: "create" | "update" | "reset-access-code") {
+  console.info(JSON.stringify({ event: "trusted_account_change", actorId: actorId ?? "unknown", accountId, action, timestamp: now() }));
+}
+
+function accountErrorStatus(error: unknown) {
+  const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  if (code === "ACCOUNT_NOT_FOUND") return 404;
+  if (["STORE_CONFLICT", "ACCOUNT_EXISTS", "ACCOUNT_ALIAS_CONFLICT", "LAST_ACTIVE_ADMINISTRATOR"].includes(String(code))) return 409;
+  return errorStatus(error) === 500 ? 400 : errorStatus(error);
 }
 
 function errorStatus(error: unknown) {
