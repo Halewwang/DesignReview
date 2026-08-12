@@ -43,18 +43,22 @@ describe("review workflow utility actions", () => {
   });
 
   it("shows direct actions only when the action column has room and keeps the narrow disclosure touchable", () => {
+    const actionRow = resolveCssDeclarations(stylesSource, ".decision-strip-actions", 1440);
     const wideUtilities = resolveCssDeclarations(stylesSource, ".workflow-utilities", 1440);
     const wideActions = resolveCssDeclarations(stylesSource, ".workflow-utility-actions--wide", 1440);
+    const utilityButton = resolveCssDeclarations(stylesSource, ".workflow-utility-actions--wide button", 1440);
     const wideOverflow = resolveCssDeclarations(stylesSource, ".workflow-overflow", 1440);
     const mediumActions = resolveCssDeclarations(stylesSource, ".workflow-utility-actions--wide", 900);
     const mediumOverflow = resolveCssDeclarations(stylesSource, ".workflow-overflow", 900);
     const mobileSummary = resolveCssDeclarations(stylesSource, ".workflow-overflow summary", 390);
 
+    expect(actionRow["align-items"]).toBe("center");
+    expect(resolveCssValue(stylesSource, actionRow.gap, 1440)).toBe("8px");
+    expect(wideUtilities.flex).toBe("0 0 auto");
+    expect(wideUtilities.display).toBe("block");
     expect(wideActions.display).toBe("flex");
-    expect(wideActions["justify-content"]).toBe("center");
-    expect(wideUtilities.flex).toBe("1 1 0");
-    expect(wideUtilities.display).toBe("flex");
-    expect(wideUtilities["justify-content"]).toBe("center");
+    expect(wideActions["justify-content"]).toBe("flex-start");
+    expect(utilityButton.margin).toBe("0");
     expect(wideOverflow.display).toBe("none");
     expect(mediumActions.display).toBe("none");
     expect(mediumOverflow.display).toBe("block");

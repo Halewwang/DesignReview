@@ -4643,20 +4643,20 @@ nav button,
 }
 
 .workflow-utilities {
-  flex: 1 1 0;
+  flex: 0 0 auto;
   min-width: 0;
-  display: flex;
-  justify-content: center;
+  display: block;
 }
 
 .workflow-utility-actions--wide {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: var(--space-2);
 }
 
 .workflow-utility-actions--wide button {
+  margin: 0;
   min-height: var(--control-height);
   display: inline-flex;
   align-items: center;
