@@ -442,6 +442,7 @@ describe("API validation and health", () => {
         })
       ])
     );
+    expect(response.body.frames[0]).not.toHaveProperty("thumbnailUrl");
     expect(response.body).not.toHaveProperty("result");
 
     const db = await readDb();
@@ -454,8 +455,38 @@ describe("API validation and health", () => {
     expect(detail.status).toBe(200);
     expect(detail.body.task.status).toBe("ai_reviewing");
     expect(detail.body.frames).toHaveLength(2);
+    expect(detail.body.frames[0]).not.toHaveProperty("thumbnailUrl");
     expect(detail.body.results).toHaveLength(0);
     expect(detail.body.job).toMatchObject({ status: "queued", stage: "queued" });
+  });
+
+  it("rejects an aggregate upload payload that would exceed the production request budget without creating a task", async () => {
+    const previousLimit = process.env.MAX_UPLOAD_DATA_URL_CHARACTERS;
+    process.env.MAX_UPLOAD_DATA_URL_CHARACTERS = "80";
+    const before = await readDb();
+    try {
+      const response = await testRequest()
+        .post("/api/reviews/upload-images")
+        .set(designerHeaders)
+        .send({
+          title: "Oversized aggregate upload",
+          contentType: "官网 Banner",
+          images: [
+            { fileName: "one.png", mimeType: "image/png", dataUrl: `data:image/png;base64,${"A".repeat(30)}` },
+            { fileName: "two.png", mimeType: "image/png", dataUrl: `data:image/png;base64,${"B".repeat(30)}` }
+          ]
+        });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ error: "图片总量超过在线提交限制，请减少图片数量后重试" });
+      const after = await readDb();
+      expect(after.tasks).toHaveLength(before.tasks.length);
+      expect(after.frames).toHaveLength(before.frames.length);
+      expect(after.jobs).toHaveLength(before.jobs.length);
+    } finally {
+      if (previousLimit === undefined) delete process.env.MAX_UPLOAD_DATA_URL_CHARACTERS;
+      else process.env.MAX_UPLOAD_DATA_URL_CHARACTERS = previousLimit;
+    }
   });
 
   it("starts selected Frame AI review as a durable in-progress task before the model finishes", async () => {
@@ -760,6 +791,65 @@ describe("API validation and health", () => {
 
     expect(response.status).toBe(400);
     expect(task).toMatchObject({ status: "needs_revision", submissionRound: 1 });
+  });
+
+  it("rejects an aggregate resubmit payload before changing the current round or stored frames", async () => {
+    const previousLimit = process.env.MAX_UPLOAD_DATA_URL_CHARACTERS;
+    process.env.MAX_UPLOAD_DATA_URL_CHARACTERS = "80";
+    await mutateDb((db) => {
+      db.tasks.push({
+        id: "task_aggregate_resubmit",
+        title: "Aggregate resubmit",
+        contentType: "官网 Banner",
+        description: "",
+        source: "upload",
+        status: "needs_revision",
+        priority: "普通",
+        submitterName: "Hale",
+        submitterId: "Hale",
+        submitterRole: "设计师",
+        createdAt: "2026-06-18T00:00:00.000Z",
+        updatedAt: "2026-06-18T00:00:00.000Z",
+        submissionRound: 1
+      });
+      db.frames.push({
+        id: "frame_aggregate_resubmit_v1",
+        taskId: "task_aggregate_resubmit",
+        submissionRound: 1,
+        figmaNodeId: "upload_1",
+        pageName: "上传图片",
+        frameName: "round-1.png",
+        width: 0,
+        height: 0,
+        exportedImageUrl: "data:image/png;base64,AA==",
+        selected: true,
+        sortOrder: 0
+      });
+    });
+
+    try {
+      const response = await testRequest()
+        .post("/api/reviews/task_aggregate_resubmit/resubmit")
+        .set(designerHeaders)
+        .send({
+          images: [
+            { fileName: "one.png", mimeType: "image/png", dataUrl: `data:image/png;base64,${"A".repeat(30)}` },
+            { fileName: "two.png", mimeType: "image/png", dataUrl: `data:image/png;base64,${"B".repeat(30)}` }
+          ]
+        });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ error: "图片总量超过在线提交限制，请减少图片数量后重试" });
+      const db = await readDb();
+      expect(db.tasks.find((task) => task.id === "task_aggregate_resubmit")).toMatchObject({ status: "needs_revision", submissionRound: 1 });
+      expect(db.frames.filter((frame) => frame.taskId === "task_aggregate_resubmit")).toEqual([
+        expect.objectContaining({ id: "frame_aggregate_resubmit_v1", submissionRound: 1 })
+      ]);
+      expect(db.jobs.filter((job) => job.taskId === "task_aggregate_resubmit")).toHaveLength(0);
+    } finally {
+      if (previousLimit === undefined) delete process.env.MAX_UPLOAD_DATA_URL_CHARACTERS;
+      else process.env.MAX_UPLOAD_DATA_URL_CHARACTERS = previousLimit;
+    }
   });
 
   it("appends operations reviews without changing task workflow state", async () => {

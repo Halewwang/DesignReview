@@ -12,6 +12,7 @@ import { getAiProviderConfig, getAiProviderConfigAsync, getDefaultAiModel, getDe
 import { ContentType, IssueModeration, ReviewFrame, ReviewIssue, ReviewJob, ReviewTask, Role } from "./types.js";
 import { decodeHeaderValue } from "../src/shared/headerEncoding.js";
 import { isClientRole } from "../src/shared/reviewContracts.js";
+import { DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET } from "../src/shared/uploads.js";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
 import { issueSubmissionRound, parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
 import { assertCanAppendOperationReview, executeWorkflowAction, parseOperationReviewInput, parseWorkflowActionInput, resolveOpenDesignReturn, revokeFinalReviewShares, ReviewLifecycleRequestError } from "./services/reviewLifecycle.js";
@@ -459,7 +460,8 @@ app.get("/api/health", async (_req, res) => {
     aiKeyConfigured: aiProvider.configured,
     aiModel: aiProvider.model,
     maxFramesPerTask: Number(process.env.MAX_FRAMES_PER_TASK ?? 12),
-    maxUploadImagesPerTask: maxUploadImagesPerTask()
+    maxUploadImagesPerTask: maxUploadImagesPerTask(),
+    maxUploadDataUrlCharacters: maxUploadDataUrlCharacters()
   });
 });
 
@@ -912,7 +914,6 @@ app.post("/api/reviews/upload-images", async (req, res) => {
         frameName: image.fileName,
         width: 0,
         height: 0,
-        thumbnailUrl: image.dataUrl,
         exportedImageUrl: image.dataUrl,
         selected: true,
         sortOrder: index
@@ -1166,7 +1167,6 @@ app.post("/api/reviews/:id/resubmit", async (req, res) => {
           frameName: image.fileName,
           width: 0,
           height: 0,
-          thumbnailUrl: image.dataUrl,
           exportedImageUrl: image.dataUrl,
           selected: true,
           sortOrder: index
@@ -1793,7 +1793,7 @@ function normalizeUploadedImages(images: any[]) {
   if (!Array.isArray(images) || images.length === 0) throw new Error("请至少上传 1 张图片");
   const maxImages = maxUploadImagesPerTask();
   if (images.length > maxImages) throw new Error(`单个项目最多上传 ${maxImages} 张图片`);
-  return images.map((image, index) => {
+  const normalized = images.map((image, index) => {
     const fileName = typeof image?.fileName === "string" && image.fileName.trim() ? image.fileName.trim() : `图片 ${index + 1}`;
     const mimeType = typeof image?.mimeType === "string" ? image.mimeType : "";
     const dataUrl = typeof image?.dataUrl === "string" ? image.dataUrl : "";
@@ -1802,6 +1802,15 @@ function normalizeUploadedImages(images: any[]) {
     if (dataUrl.length > 28_000_000) throw new Error("单张图片不能超过约 20MB");
     return { fileName, mimeType, dataUrl };
   });
+  if (normalized.reduce((total, image) => total + image.dataUrl.length, 0) > maxUploadDataUrlCharacters()) {
+    throw new Error("图片总量超过在线提交限制，请减少图片数量后重试");
+  }
+  return normalized;
+}
+
+function maxUploadDataUrlCharacters() {
+  const configured = Number(process.env.MAX_UPLOAD_DATA_URL_CHARACTERS ?? DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET);
+  return Number.isSafeInteger(configured) && configured > 0 ? configured : DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET;
 }
 
 function normalizeAiOnlyTask(task: ReviewTask): ReviewTask {

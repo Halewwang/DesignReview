@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getAiDecisionStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "../server/services/workflow";
 import { aiImageDetail, normalizeAiReview, reviewRubric, runAiReview, toReviewIssue } from "../server/services/aiReview";
 import { defaultTaskFilters, filterIssues, filterTasks } from "../src/shared/filters";
 import { canManageReviewTask, dashboardCommandCenter, locateReviewIssue, mobileBackTarget, normalizeStoredReviewNavigation, resolveIssueFrameId, reviewTimeline, selectReviewRoundData, sortIssuesByPriority } from "../src/shared/reviewFlow";
 import { clearUploadDraftState, validateFigmaReviewUrl } from "../src/shared/newTaskForm";
+import * as uploadHelpers from "../src/shared/uploads";
 import { partitionImageFiles, validateImageFiles } from "../src/shared/uploads";
 
 const mainSource = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
@@ -591,6 +592,105 @@ describe("front-end filters", () => {
     expect(() => validateImageFiles([{ name: "hero.png", type: "image/png", size: 1024 }], { currentCount: 1, maxCount: 1 })).toThrow("单个项目最多上传 1 张图片");
     expect(() => validateImageFiles([{ name: "hero.gif", type: "image/gif", size: 1024 }], { currentCount: 0, maxCount: 9 })).toThrow("仅支持 PNG、JPG、WebP 图片");
     expect(() => validateImageFiles([{ name: "hero.png", type: "image/png", size: 21 * 1024 * 1024 }], { currentCount: 0, maxCount: 9 })).toThrow("单张图片不能超过 20MB");
+  });
+
+  it("optimizes an 11.7MB image into a request-safe batch before upload", async () => {
+    const prepareUploadImageDrafts = (uploadHelpers as Record<string, unknown>).prepareUploadImageDrafts;
+    if (typeof prepareUploadImageDrafts !== "function") {
+      expect(typeof prepareUploadImageDrafts).toBe("function");
+      return;
+    }
+    const oversizedDataUrl = `data:image/jpeg;base64,${"A".repeat(Math.ceil(11.7 * 1024 * 1024 * 4 / 3))}`;
+    const drafts = [{
+      id: "large",
+      fileName: "large.jpg",
+      mimeType: "image/jpeg",
+      dataUrl: oversizedDataUrl,
+      size: 11.7 * 1024 * 1024
+    }];
+    const optimize = vi.fn(async (_dataUrl: string, maxCharacters: number) => ({
+      dataUrl: `data:image/webp;base64,${"B".repeat(maxCharacters - 23)}`,
+      mimeType: "image/webp"
+    }));
+
+    const result = await (prepareUploadImageDrafts as any)(drafts, {
+      maxDataUrlCharacters: 3_600_000,
+      optimize
+    });
+
+    expect(optimize).toHaveBeenCalledWith(oversizedDataUrl, 3_600_000);
+    expect(result[0]).toMatchObject({ fileName: "large.webp", mimeType: "image/webp" });
+    expect(result[0].dataUrl.length).toBeLessThanOrEqual(3_600_000);
+  });
+
+  it("budgets nine upload images below one production request instead of only checking each file", async () => {
+    const prepareUploadImageDrafts = (uploadHelpers as Record<string, unknown>).prepareUploadImageDrafts;
+    if (typeof prepareUploadImageDrafts !== "function") {
+      expect(typeof prepareUploadImageDrafts).toBe("function");
+      return;
+    }
+    const drafts = Array.from({ length: 9 }, (_, index) => ({
+      id: `image-${index}`,
+      fileName: `image-${index}.png`,
+      mimeType: "image/png",
+      dataUrl: `data:image/png;base64,${"A".repeat(140)}`,
+      size: 1024
+    }));
+    const optimize = vi.fn(async (_dataUrl: string, maxCharacters: number) => ({
+      dataUrl: `data:image/webp;base64,${"B".repeat(maxCharacters - 23)}`,
+      mimeType: "image/webp"
+    }));
+
+    const result = await (prepareUploadImageDrafts as any)(drafts, {
+      maxDataUrlCharacters: 900,
+      optimize
+    });
+
+    expect(result.reduce((total: number, image: { dataUrl: string }) => total + image.dataUrl.length, 0)).toBeLessThanOrEqual(900);
+    expect(optimize).toHaveBeenCalledTimes(9);
+    expect(optimize.mock.calls.every((call) => call[1] === 100)).toBe(true);
+  });
+
+  it("optimizes oversized upload images sequentially to avoid concurrent canvas memory spikes", async () => {
+    const prepareUploadImageDrafts = (uploadHelpers as Record<string, unknown>).prepareUploadImageDrafts;
+    if (typeof prepareUploadImageDrafts !== "function") {
+      expect(typeof prepareUploadImageDrafts).toBe("function");
+      return;
+    }
+    const drafts = Array.from({ length: 3 }, (_, index) => ({
+      id: `large-${index}`,
+      fileName: `large-${index}.jpg`,
+      mimeType: "image/jpeg",
+      dataUrl: `data:image/jpeg;base64,${"A".repeat(140)}`,
+      size: 1024
+    }));
+    let active = 0;
+    let maxActive = 0;
+    const optimize = vi.fn(async (_dataUrl: string, maxCharacters: number) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 5));
+      active -= 1;
+      return { dataUrl: `data:image/webp;base64,${"B".repeat(maxCharacters - 23)}`, mimeType: "image/webp" };
+    });
+
+    await (prepareUploadImageDrafts as any)(drafts, { maxDataUrlCharacters: 300, optimize });
+
+    expect(optimize).toHaveBeenCalledTimes(3);
+    expect(maxActive).toBe(1);
+  });
+
+  it("turns a platform 413 without JSON into a safe actionable upload message", () => {
+    const uploadRequestErrorMessage = (uploadHelpers as Record<string, unknown>).uploadRequestErrorMessage;
+    if (typeof uploadRequestErrorMessage !== "function") {
+      expect(typeof uploadRequestErrorMessage).toBe("function");
+      return;
+    }
+
+    expect((uploadRequestErrorMessage as any)(413, undefined, "Request failed", "The images exceed the online submission limit. Reduce the image count and try again.")).toBe("The images exceed the online submission limit. Reduce the image count and try again.");
+    expect((uploadRequestErrorMessage as any)(413, "Request Entity Too Large", "Request failed", "The images exceed the online submission limit. Reduce the image count and try again.")).toBe("The images exceed the online submission limit. Reduce the image count and try again.");
+    expect((uploadRequestErrorMessage as any)(413, undefined, "请求失败", "图片总量超过在线提交限制，请减少图片数量后重试")).toBe("图片总量超过在线提交限制，请减少图片数量后重试");
+    expect((uploadRequestErrorMessage as any)(400, "任务名称不能为空", "请求失败")).toBe("任务名称不能为空");
   });
 
   it("keeps valid upload files when another file is rejected", () => {

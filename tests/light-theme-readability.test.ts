@@ -13,6 +13,8 @@ function renderLightThemeSurfaces() {
     :root {
       --foreground: rgb(31, 32, 33);
       --muted: rgb(101, 102, 103);
+      --field-background: rgb(255, 255, 255);
+      --field-foreground: rgb(31, 32, 33);
       --surface-secondary: rgb(241, 242, 243);
       --border: rgb(211, 212, 213);
     }
@@ -66,11 +68,12 @@ describe("default light theme readability", () => {
     expect(getComputedStyle(document.querySelector(".score-issue-list article span")!).color).toBe("rgb(31, 32, 33)");
   });
 
-  it("keeps white text on the intentionally dark image dropzone", () => {
+  it("keeps the image dropzone on the same semantic field surface as the form", () => {
     renderLightThemeSurfaces();
 
     const dropzone = getComputedStyle(document.querySelector(".image-dropzone")!);
-    expect(dropzone.backgroundColor).toBe("#202020");
-    expect(dropzone.color).toBe("#fff");
+    expect(dropzone.backgroundColor).toBe("rgb(255, 255, 255)");
+    expect(dropzone.color).toBe("rgb(31, 32, 33)");
+    expect(dropzone.borderColor).toBe("rgb(211, 212, 213)");
   });
 });

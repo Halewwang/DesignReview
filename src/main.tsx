@@ -27,7 +27,7 @@ import { detectPreferredLanguage, languageLabel, localizeDynamicText, type Langu
 import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
 import { accessCodeForRoleSelection, normalizeStoredSession, type StoredSession } from "./shared/session";
 import { applyTheme, persistTheme, readStoredTheme, type Theme } from "./shared/theme";
-import { partitionImageFiles, validateImageFiles } from "./shared/uploads";
+import { DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET, partitionImageFiles, prepareUploadImageDrafts, uploadRequestErrorMessage, validateImageFiles } from "./shared/uploads";
 import { buildVisOutline, countVisOutlineNodes, filterVisOutline, findVisOutlineNode, hasVisOutlineNodes, resolveVisExpandedChapterKeys, type VisDisplaySection } from "./shared/visDisplay";
 import { clearUploadDraftState, validateFigmaReviewUrl } from "./shared/newTaskForm";
 import type { ClientRole as Role, ReviewStatus } from "./shared/reviewContracts";
@@ -292,6 +292,11 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Only PNG, JPG, and WebP images are supported": "仅支持 PNG、JPG、WebP 图片",
     "A single image cannot exceed 20MB": "单张图片不能超过 20MB",
     "Image read failed": "图片读取失败",
+    "{name}: The optimized image is still too large. Split the images into multiple tasks.": "{name}：图片优化后仍超过在线提交限制，请拆分为多个任务。",
+    "The images are still too large after optimization. Split them into multiple tasks.": "图片优化后仍超过在线提交限制，请拆分为多个任务。",
+    "This browser cannot optimize upload images. Try the latest Chrome or Edge.": "当前浏览器无法处理上传图片，请使用最新版 Chrome 或 Edge。",
+    "The upload limit is temporarily unavailable. Refresh and try again.": "图片上传限制暂时不可用，请刷新后重试。",
+    "The images exceed the online submission limit. Reduce the image count and try again.": "图片总量超过在线提交限制，请减少图片数量后重试。",
     "Create failed": "创建失败",
     "Enter a task name to continue": "请输入任务名称后继续",
     "Upload at least one valid image to continue": "请至少上传一张有效图片后继续",
@@ -1051,6 +1056,7 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
   const [error, setError] = useState("");
   const [figmaFieldError, setFigmaFieldError] = useState("");
   const maxUploadImages = Number(health?.maxUploadImagesPerTask ?? 9);
+  const maxUploadDataUrlCharacters = Number(health?.maxUploadDataUrlCharacters ?? DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET);
   const submitReason = !form.title.trim()
     ? t("Enter a task name to continue")
     : sourceMode === "upload" && images.length === 0
@@ -1078,12 +1084,15 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
       if (sourceMode === "upload") {
         if (images.length === 0) throw new Error(t("Please upload at least 1 image"));
         if (images.length > maxUploadImages) throw new Error(t("A task can include at most {count} images", { count: maxUploadImages }));
+        const preparedImages = await prepareUploadImageDrafts(images, uploadPreparationOptions(maxUploadDataUrlCharacters, t));
+        setImages(preparedImages);
         const response = await api<{ task: Task }>("/api/reviews/upload-images", session, {
           method: "POST",
           body: {
             ...form,
-            images: images.map(({ fileName, mimeType, dataUrl }) => ({ fileName, mimeType, dataUrl }))
-          }
+            images: preparedImages.map(({ fileName, mimeType, dataUrl }) => ({ fileName, mimeType, dataUrl }))
+          },
+          payloadTooLargeMessage: t("The images exceed the online submission limit. Reduce the image count and try again.")
         });
         onDetail(response.task.id);
         return;
@@ -1135,7 +1144,7 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
       if ("draft" in result && result.draft) current.push(result.draft);
       return current;
     }, []);
-    setImages((current) => [...current, ...drafts]);
+    if (drafts.length > 0) setImages((current) => [...current, ...drafts]);
   }
 
   function removeImage(id: string) {
@@ -1196,7 +1205,7 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
                 <UploadCloud size={18} />
                 <span>{t("Choose PNG / JPG / WebP images")}</span>
                 <small>{t("Up to {count} images per task, each no larger than 20MB", { count: maxUploadImages })}</small>
-                <input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={(event) => { pickImages(event.target.files); event.currentTarget.value = ""; }} />
+                <input aria-label={t("Choose PNG / JPG / WebP images")} type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={(event) => { pickImages(event.target.files); event.currentTarget.value = ""; }} />
               </label>
               {Object.entries(uploadErrors).map(([fileName, reason]) => <div className="upload-feedback error-inline" role="alert" key={fileName}>{fileName}: {reason}</div>)}
               {images.length > 0 && (
@@ -1204,11 +1213,11 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
                   {images.map((image) => (
                     <article className="upload-preview-card" key={image.id}>
                       <div className="thumb"><img src={image.dataUrl} alt={image.fileName} /></div>
-                      <div>
-                        <strong>{image.fileName}</strong>
+                      <div className="upload-preview-meta">
+                        <strong title={image.fileName}>{image.fileName}</strong>
                         <span>{formatFileSize(image.size)}</span>
                       </div>
-                      <button type="button" className="danger compact icon-only" onClick={() => removeImage(image.id)} aria-label={t("Remove image")} title={t("Remove image")}><Trash2 size={14} /></button>
+                      <button type="button" className="danger compact icon-only" onClick={() => removeImage(image.id)} aria-label={`${t("Remove image")}: ${image.fileName}`} title={`${t("Remove image")}: ${image.fileName}`}><Trash2 size={14} /></button>
                     </article>
                   ))}
                 </div>
@@ -1398,6 +1407,7 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   const aiReviewing = detailData?.task.status === "ai_reviewing" && viewingCurrentRound;
   const reviewJob = detailData?.job;
   const maxUploadImages = Number(health?.maxUploadImagesPerTask ?? 9);
+  const maxUploadDataUrlCharacters = Number(health?.maxUploadDataUrlCharacters ?? DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET);
   const reviewUpdatedAt = detailData?.task.updatedAt ? Date.parse(detailData.task.updatedAt) : NaN;
   const reviewAgeMinutes = Number.isFinite(reviewUpdatedAt) ? Math.max(0, Math.floor((Date.now() - reviewUpdatedAt) / 60000)) : 0;
 
@@ -1454,9 +1464,11 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
         }
       });
       const images = await Promise.all(accepted.map((file) => readImageDraft(file, t("Image read failed"))));
+      const preparedImages = await prepareUploadImageDrafts(images, uploadPreparationOptions(maxUploadDataUrlCharacters, t));
       await api(`/api/reviews/${taskId}/resubmit`, session, {
         method: "POST",
-        body: { images: images.map(({ fileName, mimeType, dataUrl }) => ({ fileName, mimeType, dataUrl })) }
+        body: { images: preparedImages.map(({ fileName, mimeType, dataUrl }) => ({ fileName, mimeType, dataUrl })) },
+        payloadTooLargeMessage: t("The images exceed the online submission limit. Reduce the image count and try again.")
       });
       reload();
     } catch (err) {
@@ -2222,7 +2234,20 @@ function formatFileSize(size: number) {
   return `${(size / 1024 / 1024).toFixed(1)} MB`;
 }
 
-async function api<T>(url: string, session: Session, options: { method?: string; body?: unknown } = {}): Promise<T> {
+function uploadPreparationOptions(maxDataUrlCharacters: number, t: (key: string, values?: Record<string, string | number>) => string) {
+  return {
+    maxDataUrlCharacters,
+    messages: {
+      optimizedStillTooLarge: (fileName: string) => t("{name}: The optimized image is still too large. Split the images into multiple tasks.", { name: fileName }),
+      optimizationFailed: t("The images are still too large after optimization. Split them into multiple tasks."),
+      readFailed: t("Image read failed"),
+      unsupportedBrowser: t("This browser cannot optimize upload images. Try the latest Chrome or Edge."),
+      invalidLimit: t("The upload limit is temporarily unavailable. Refresh and try again.")
+    }
+  };
+}
+
+async function api<T>(url: string, session: Session, options: { method?: string; body?: unknown; payloadTooLargeMessage?: string } = {}): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (session.token) headers.Authorization = `Bearer ${session.token}`;
   if (session.accessCode) {
@@ -2242,7 +2267,7 @@ async function api<T>(url: string, session: Session, options: { method?: string;
     window.dispatchEvent(new Event("emke-session-expired"));
   }
   if (!response.ok) {
-    const requestError = new Error(json.error ?? "请求失败") as Error & { status: number; state?: string };
+    const requestError = new Error(uploadRequestErrorMessage(response.status, json.error, "请求失败", options.payloadTooLargeMessage)) as Error & { status: number; state?: string };
     requestError.status = response.status;
     if (typeof json.state === "string") requestError.state = json.state;
     throw requestError;
