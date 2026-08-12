@@ -4,6 +4,7 @@ import FileText from "lucide-react/dist/esm/icons/file-text.mjs";
 import Gauge from "lucide-react/dist/esm/icons/gauge.mjs";
 import Settings from "lucide-react/dist/esm/icons/settings.mjs";
 import { AccountSettingsPanel } from "./AccountSettingsPanel";
+import { BrandLogo } from "./BrandLogo";
 import type { Language } from "./shared/i18n";
 import { mobileBackTarget, type ReviewAppView } from "./shared/reviewFlow";
 import type { StoredSession } from "./shared/session";
@@ -65,8 +66,8 @@ export function AppShell({
               <ArrowLeft size={18} /><span>{t("Back")}</span>
             </button>
           ) : null}
-          <button className="mobile-brand" type="button" onClick={() => onView("dashboard")}>
-            <span className="brand-mark"><Gauge size={17} /></span>
+          <button className="mobile-brand" aria-label="EMKE Review" type="button" onClick={() => onView("dashboard")}>
+            <span className="brand-mark"><BrandLogo variant="emblem" decorative /></span>
             <strong>EMKE Review</strong>
           </button>
         </div>
@@ -86,7 +87,7 @@ export function AppShell({
       </header>
       <aside className="sidebar">
         <button className="sidebar-brand" type="button" onClick={() => onView("dashboard")}>
-          <span className="brand-mark"><Gauge size={17} /></span>
+          <span className="brand-mark"><BrandLogo variant="emblem" decorative /></span>
           <span><strong>EMKE Review</strong><small>AI Design Audit</small></span>
         </button>
         <nav className="sidebar-nav">

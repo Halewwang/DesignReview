@@ -62,6 +62,38 @@ afterEach(async () => {
 });
 
 describe("AppShell account settings integration", () => {
+  it("uses the approved decorative emblem on both responsive brand controls", async () => {
+    const shell = await renderHarness();
+    const mobileBrand = shell.querySelector<HTMLButtonElement>(".mobile-brand")!;
+    const emblems = shell.querySelectorAll<HTMLImageElement>("img.brand-logo--emblem");
+
+    expect(emblems).toHaveLength(2);
+    expect([...emblems].every((image) => image.src.includes("/brand/emke-emblem.jpg"))).toBe(true);
+    expect([...emblems].every((image) => image.alt === "")).toBe(true);
+    expect(mobileBrand.getAttribute("aria-label")).toBe("EMKE Review");
+  });
+
+  it("crops the desktop emblem in its 48 pixel circular brand mark", async () => {
+    const style = document.createElement("style");
+    style.textContent = stylesSource;
+    document.head.append(style);
+    const shell = await renderHarness();
+    const mark = shell.querySelector<HTMLElement>(".sidebar-brand .brand-mark")!;
+    const emblem = mark.querySelector<HTMLImageElement>(".brand-logo--emblem")!;
+    const markStyle = getComputedStyle(mark);
+    const emblemStyle = getComputedStyle(emblem);
+
+    expect({
+      width: markStyle.width,
+      height: markStyle.height,
+      overflow: markStyle.overflow,
+      borderRadius: markStyle.borderRadius
+    }).toEqual({ width: "48px", height: "48px", overflow: "hidden", borderRadius: "999px" });
+    expect({ width: emblemStyle.width, height: emblemStyle.height, maxWidth: emblemStyle.maxWidth }).toEqual({
+      width: "150%", height: "150%", maxWidth: "none"
+    });
+  });
+
   it("shares one panel across responsive triggers and keeps preference and session behavior distinct", async () => {
     const host = await renderHarness();
     const desktopTrigger = host.querySelector<HTMLButtonElement>(".sidebar-account-trigger")!;

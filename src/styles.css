@@ -1568,11 +1568,17 @@ textarea:focus {
 .brand-mark {
   width: 48px;
   height: 48px;
+  overflow: hidden;
   color: var(--accent-foreground);
-  background:
-    radial-gradient(circle at 30% 24%, #d7ffff, transparent 36%),
-    linear-gradient(135deg, var(--accent), #9f6bff 92%);
+  background: #ebebeb;
   border-radius: 999px;
+}
+.brand-mark .brand-logo--emblem {
+  width: 150%;
+  height: 150%;
+  max-width: none;
+  object-fit: contain;
+  object-position: 48% 50%;
 }
 
 .sidebar-brand strong,
@@ -2168,6 +2174,24 @@ nav button,
 .access-card h1 {
   color: var(--foreground);
   letter-spacing: .03em;
+}
+.access-brand-heading {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.access-brand-logo {
+  display: block;
+  width: clamp(176px, 24vw, 250px);
+  height: auto;
+  margin: 0 auto;
+  object-fit: contain;
 }
 
 .access-card p {
@@ -6909,11 +6933,20 @@ textarea {
   color: var(--muted);
 }
 
-.final-review-brand {
-  color: color-mix(in oklch, var(--accent) 70%, var(--foreground));
-  font-size: var(--type-meta);
-  font-weight: 850;
-  letter-spacing: .14em;
+.final-review-brand-logo-wrap {
+  width: 48px;
+  height: 48px;
+  display: block;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #ebebeb;
+}
+.final-review-brand-logo-wrap .brand-logo--emblem {
+  width: 150%;
+  height: 150%;
+  max-width: none;
+  object-fit: contain;
+  object-position: 48% 50%;
 }
 
 .final-review-preferences {

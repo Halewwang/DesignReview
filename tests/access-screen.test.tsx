@@ -18,6 +18,19 @@ afterEach(async () => {
 });
 
 describe("login screen preferences integration", () => {
+  it("presents the approved EMKE wordmark while retaining an accessible page heading", async () => {
+    localStorage.setItem("emke-language", "zh");
+    document.body.innerHTML = '<div id="root"></div>';
+
+    await act(async () => { await import("../src/main"); });
+
+    const login = document.querySelector<HTMLElement>(".access-card")!;
+    const wordmark = login.querySelector<HTMLImageElement>("img.access-brand-logo");
+    expect(wordmark?.src).toContain("/brand/emke-wordmark.png");
+    expect(wordmark?.alt).toBe("EMKE");
+    expect(login.querySelector("h1")?.textContent).toContain("EMKE DESIGN REVIEW");
+  });
+
   it("keeps preferences outside the card and exposes only language and appearance", async () => {
     localStorage.clear();
     localStorage.setItem("emke-language", "zh");

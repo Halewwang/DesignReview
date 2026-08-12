@@ -15,6 +15,7 @@ import Trash2 from "lucide-react/dist/esm/icons/trash-2.mjs";
 import UploadCloud from "lucide-react/dist/esm/icons/upload-cloud.mjs";
 import { AccessPreferences } from "./AccessPreferences";
 import { AppShell } from "./AppShell";
+import { BrandLogo } from "./BrandLogo";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { VisOutlineNavigation } from "./VisOutlineNavigation";
 import "./styles.css";
@@ -755,7 +756,8 @@ function AccessScreen({ theme, onThemeChange, onEnter }: { theme: Theme; onTheme
         onThemeChange={onThemeChange}
       />
       <form className="access-card" onSubmit={submit}>
-        <h1>EMKE DESIGN REVIEW</h1>
+        <h1 className="access-brand-heading">EMKE DESIGN REVIEW</h1>
+        <BrandLogo variant="wordmark" className="access-brand-logo" />
         <p>{t("Internal design review command center. Use the access code to create tasks, select Frames, and view AI pre-review results.")}</p>
         <label>
           {t(role === "管理员" ? "Administrator access code" : "Access code")}

@@ -326,6 +326,14 @@ describe("final-review public API client", () => {
 });
 
 describe("no-login final-review page", () => {
+  it("shows the approved decorative emblem in the public final-review header", async () => {
+    const finalReview = await renderPage(api());
+    const emblem = finalReview.querySelector<HTMLImageElement>("img.final-review-brand-logo");
+
+    expect(emblem?.src).toContain("/brand/emke-emblem.jpg");
+    expect(emblem?.alt).toBe("");
+  });
+
   it("mounts the final route before reading or rendering an existing internal session", async () => {
     localStorage.setItem("emke-session", JSON.stringify({ role: "管理员", name: "Admin", accessCode: "private", userId: "admin" }));
     history.replaceState(null, "", "/final-review/stable-public-id#safe_signature_1234567890123456789012345678");

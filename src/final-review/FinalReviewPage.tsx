@@ -1,4 +1,5 @@
 import React, { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { BrandLogo } from "../BrandLogo";
 import { LanguageSwitcherControl } from "../LanguageSwitcherControl";
 import { ThemeSwitcher } from "../ThemeSwitcher";
 import { applyTheme, persistTheme, readStoredTheme, type Theme } from "../shared/theme";
@@ -573,7 +574,7 @@ export function FinalReviewPage({
     <main className="final-review-page">
       <header className="final-review-header">
         <div>
-          <span className="final-review-brand">EMKE REVIEW</span>
+          <span className="final-review-brand-logo-wrap"><BrandLogo variant="emblem" decorative className="final-review-brand-logo" /></span>
           <h1>{tr("externalReview")}</h1>
           <p>{tr("secureReview")}</p>
         </div>
