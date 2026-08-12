@@ -1,9 +1,10 @@
 import OpenAI from "openai";
 import fs from "node:fs";
 import path from "node:path";
-import { Annotation, ContentType, DimensionKey, ReviewFrame, ReviewIssue, ReviewTask } from "../types.js";
+import { ContentType, DimensionKey, ReviewFrame, ReviewIssue, ReviewTask } from "../types.js";
 import { readStoreValue, uid, writeStoreValue } from "../db.js";
 import { selectRelevantSections, VisRuleSection } from "./vis.js";
+import { normalizeAiAnnotation } from "../../src/shared/annotationIntegrity.js";
 
 export const reviewRubric = {
   passScore: 85,
@@ -229,18 +230,6 @@ function validateAiReviewShape(input: any) {
       if (issue.severity && !issueSeverities.has(issue.severity)) errors.push(`issues[${index}].severity 不合法`);
       const status = issue.resolutionStatus ?? issue.resolution_status;
       if (status && !resolutionStatuses.has(status)) errors.push(`issues[${index}].resolutionStatus 不合法`);
-      const annotation = issue.annotation_suggestion ?? issue.annotationSuggestion;
-      if (annotation) {
-        for (const field of ["x_percent", "y_percent", "width_percent", "height_percent", "xPercent", "yPercent", "widthPercent", "heightPercent"]) {
-          if (typeof annotation[field] === "number" && (annotation[field] < 0 || annotation[field] > 100)) {
-            errors.push(`issues[${index}].annotation_suggestion.${field} 必须在 0-100`);
-          }
-        }
-        const confidence = annotation.confidence ?? annotation.annotation_confidence ?? issue.annotation_confidence ?? issue.annotationConfidence;
-        if (typeof confidence === "number" && (confidence < 0 || confidence > 1)) {
-          errors.push(`issues[${index}].annotation_suggestion.confidence 必须在 0-1`);
-        }
-      }
     });
   }
 
@@ -251,17 +240,14 @@ function normalizeIssueAnnotations(issues: any[]) {
   return issues.map((issue) => {
     const annotation = issue.annotation_suggestion ?? issue.annotationSuggestion;
     if (!annotation) return issue;
-    const confidence = annotation.confidence ?? annotation.annotation_confidence ?? issue.annotation_confidence ?? issue.annotationConfidence;
-    if (typeof confidence !== "number" || confidence < 0.8) {
+    const normalizedAnnotation = normalizeAiAnnotation(annotation, issue);
+    if (!normalizedAnnotation) {
       const { annotation_suggestion: _annotationSuggestion, annotationSuggestion: _annotationSuggestionAlias, ...issueWithoutAnnotation } = issue;
       return issueWithoutAnnotation;
     }
     return {
       ...issue,
-      annotation_suggestion: {
-        ...annotation,
-        confidence
-      }
+      annotation_suggestion: normalizedAnnotation
     };
   });
 }
@@ -608,7 +594,7 @@ export function toReviewIssue(raw: any, taskId: string, reviewResultId: string, 
     raw.issue,
     raw.problem
   ) || titleFromText(description, suggestion);
-  const annotationSuggestion = normalizeAnnotation(raw.annotation_suggestion ?? raw.annotationSuggestion, raw);
+  const annotationSuggestion = normalizeAiAnnotation(raw.annotation_suggestion ?? raw.annotationSuggestion, raw);
 
   return {
     id: uid("issue"),
@@ -644,31 +630,6 @@ export function resolveAiIssueFrame(rawIssue: Record<string, unknown>, frames: R
   return frames.length === 1 ? frames[0] : undefined;
 }
 
-function normalizeAnnotation(annotation: any, raw: any): Annotation | undefined {
-  if (!annotation) return undefined;
-  const confidence = numberFrom(annotation.confidence, annotation.annotation_confidence, raw.annotation_confidence, raw.annotationConfidence) ?? 0.7;
-  if (confidence < 0.7) return undefined;
-  const width = percentFrom(annotation.width_percent, annotation.widthPercent, annotation.width, annotation.w) ?? 20;
-  const height = percentFrom(annotation.height_percent, annotation.heightPercent, annotation.height, annotation.h) ?? 12;
-  const origin = String(annotation.coordinate_origin ?? annotation.coordinateOrigin ?? annotation.origin ?? annotation.anchor ?? "top_left").toLowerCase();
-  const rawX = percentFrom(annotation.x_percent, annotation.xPercent, annotation.x, annotation.left, annotation.cx, annotation.center_x, annotation.centerX) ?? 50;
-  const rawY = percentFrom(annotation.y_percent, annotation.yPercent, annotation.y, annotation.top, annotation.cy, annotation.center_y, annotation.centerY) ?? 30;
-  const isCenter = origin.includes("center") || annotation.cx !== undefined || annotation.cy !== undefined || annotation.center_x !== undefined || annotation.centerY !== undefined;
-  const x = isCenter ? rawX - width / 2 : rawX;
-  const y = isCenter ? rawY - height / 2 : rawY;
-  const safeX = clampPercent(x);
-  const safeY = clampPercent(y);
-  return {
-    type: annotation.type === "point" ? "point" : "rect",
-    xPercent: safeX,
-    yPercent: safeY,
-    widthPercent: Math.min(clampPercent(width), 100 - safeX),
-    heightPercent: Math.min(clampPercent(height), 100 - safeY),
-    confidence,
-    source: annotation.source === "manual" || annotation.source === "migrated" || annotation.source === "mock" ? annotation.source : "ai"
-  };
-}
-
 function normalizeIssueI18n(raw: any, fallback: Record<string, string | undefined>) {
   const i18n = raw.i18n ?? {};
   const result = {
@@ -692,21 +653,6 @@ function localizedFrom(...values: unknown[]) {
     }
   }
   return undefined;
-}
-
-function percentFrom(...values: unknown[]) {
-  const value = numberFrom(...values);
-  if (value === undefined) return undefined;
-  return value > 0 && value <= 1 ? value * 100 : value;
-}
-
-function numberFrom(...values: unknown[]) {
-  const value = values.find((item) => typeof item === "number" && Number.isFinite(item));
-  return typeof value === "number" ? value : undefined;
-}
-
-function clampPercent(value: number) {
-  return Math.max(0, Math.min(100, Math.round(value * 100) / 100));
 }
 
 function pickString(...values: unknown[]) {
