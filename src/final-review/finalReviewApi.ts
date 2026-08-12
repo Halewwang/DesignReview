@@ -41,6 +41,7 @@ export type FinalReviewIssue = {
   mustFix?: boolean;
   resolutionStatus?: string;
   annotationSuggestion?: FinalReviewAnnotationShape;
+  annotationProvenance?: "department_moderation";
   origin?: string;
   authorName?: string;
   authorRole?: string;

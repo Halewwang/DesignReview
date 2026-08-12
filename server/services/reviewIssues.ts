@@ -1,8 +1,10 @@
 import type { Annotation, IssueModeration, ReviewIssue } from "../types.js";
+import { DEPARTMENT_ANNOTATION_PROVENANCE, type AnnotationProvenance } from "../../src/shared/reviewContracts.js";
 
 export type EffectiveReviewIssue = ReviewIssue & {
   origin: "ai" | "department" | "final";
   excluded: boolean;
+  annotationProvenance?: AnnotationProvenance;
 };
 
 export type DepartmentIssueInput = {
@@ -47,8 +49,9 @@ export function resolveEffectiveIssues(baseIssues: ReviewIssue[], moderations: I
 
   return baseIssues.map((baseIssue) => {
     const submissionRound = issueSubmissionRound(baseIssue);
+    const { annotationProvenance: _annotationProvenance, ...clonedBaseIssue } = cloneIssue(baseIssue) as ReviewIssue & { annotationProvenance?: unknown };
     const effective: EffectiveReviewIssue = {
-      ...cloneIssue(baseIssue),
+      ...clonedBaseIssue,
       submissionRound,
       origin: baseIssue.origin ?? "ai",
       excluded: false
@@ -61,7 +64,12 @@ export function resolveEffectiveIssues(baseIssues: ReviewIssue[], moderations: I
       ) continue;
       if (moderation.action === "exclude") effective.excluded = true;
       if (moderation.action === "restore") effective.excluded = false;
-      if (moderation.action === "update") applyApprovedChanges(effective, moderation.after);
+      if (moderation.action === "update") {
+        applyApprovedChanges(effective, moderation.after);
+        if (Object.prototype.hasOwnProperty.call(moderation.after, "annotationSuggestion")) {
+          effective.annotationProvenance = DEPARTMENT_ANNOTATION_PROVENANCE;
+        }
+      }
     }
     return effective;
   });

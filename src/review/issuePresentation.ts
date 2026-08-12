@@ -1,4 +1,5 @@
 import type { Language } from "../shared/i18n";
+import { DEPARTMENT_ANNOTATION_PROVENANCE, type AnnotationProvenance } from "../shared/reviewContracts";
 
 const placeholderTitles = new Set([
   "未命名问题",
@@ -64,6 +65,7 @@ export function visibleAnnotatedIssuesForFrame<Issue extends {
   frameId?: unknown;
   frameName?: unknown;
   origin?: unknown;
+  annotationProvenance?: AnnotationProvenance;
   annotationSuggestion?: ReviewAnnotation;
 }>(issues: Issue[], frame?: { id: string; frameName?: unknown }): Issue[] {
   if (!frame) return [];
@@ -75,7 +77,8 @@ export function visibleAnnotatedIssuesForFrame<Issue extends {
       : typeof issue.frameName === "string" && typeof frame.frameName === "string" && issue.frameName === frame.frameName;
     if (!boundToFrame) return false;
     const aiGenerated = (issue.origin ?? "ai") === "ai";
-    return !aiGenerated || (typeof annotation.confidence === "number" && annotation.confidence >= 0.8);
+    return !aiGenerated || issue.annotationProvenance === DEPARTMENT_ANNOTATION_PROVENANCE ||
+      (typeof annotation.confidence === "number" && annotation.confidence >= 0.8);
   });
 }
 

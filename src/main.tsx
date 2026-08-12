@@ -102,6 +102,7 @@ type Issue = {
   mustFix: boolean;
   resolutionStatus: string;
   origin?: "ai" | "department" | "final";
+  annotationProvenance?: "department_moderation";
   excluded?: boolean;
   createdAt?: string;
   annotationSuggestion?: { type: "point" | "rect"; xPercent: number; yPercent: number; widthPercent?: number; heightPercent?: number; confidence?: number; source?: string };

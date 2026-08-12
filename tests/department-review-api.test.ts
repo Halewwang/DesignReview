@@ -2,8 +2,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { app, drainAiReviewJobsForTest } from "../server/index";
 import { createEmptyDb, mutateDb, readDb } from "../server/db";
+import { ReviewCanvas } from "../src/review/ReviewCanvas";
+import { visibleAnnotatedIssuesForFrame } from "../src/review/issuePresentation";
 import { startTestApiServer } from "./helpers/testApiServer";
 
 let testApi: Awaited<ReturnType<typeof startTestApiServer>>;
@@ -302,6 +306,51 @@ describe("department moderation history", () => {
       heightPercent: 30,
       source: "manual"
     });
+  });
+
+  it("renders an AI issue after a real department moderation replaces its annotation, but not from a forged base marker", async () => {
+    await mutateDb((db) => {
+      const baseIssue = db.issues.find((item) => item.id === "issue-ai-current")! as any;
+      baseIssue.annotationSuggestion = { type: "point", xPercent: 11, yPercent: 22, source: "manual" };
+      baseIssue.annotationProvenance = "department_moderation";
+    });
+
+    const beforeModeration = await testRequest().get("/api/reviews/department-task").set(departmentHeaders);
+    const beforeBaseIssue = beforeModeration.body.baseIssues.find((item: any) => item.id === "issue-ai-current");
+    const beforeIssue = beforeModeration.body.effectiveIssues.find((item: any) => item.id === "issue-ai-current");
+    const frame = beforeModeration.body.frames.find((item: any) => item.id === "frame-v2");
+
+    expect(beforeBaseIssue).not.toHaveProperty("annotationProvenance");
+    expect(beforeIssue).not.toHaveProperty("annotationProvenance");
+    expect(visibleAnnotatedIssuesForFrame([beforeIssue], frame)).toEqual([]);
+
+    expect((await moderate("issue-ai-current", {
+      action: "update",
+      reason: "部门负责人重新确认画面位置",
+      changes: { annotationSuggestion: { type: "point", xPercent: 44, yPercent: 55 } }
+    })).status).toBe(201);
+
+    const detail = await testRequest().get("/api/reviews/department-task").set(departmentHeaders);
+    const moderatedIssue = detail.body.effectiveIssues.find((item: any) => item.id === "issue-ai-current");
+    const visibleIssues = visibleAnnotatedIssuesForFrame([moderatedIssue], frame);
+    const canvas = renderToStaticMarkup(createElement(ReviewCanvas, {
+      frame: { id: frame.id, frameName: frame.frameName, thumbnailUrl: "data:image/png;base64,AA==" },
+      issues: visibleIssues,
+      zoom: 100,
+      getIssueTitle: () => "Department corrected annotation",
+      getIssueSuggestion: () => "",
+      getIssueAccessibleName: () => "Department corrected annotation",
+      getIssueNumber: () => 1,
+      emptyImageLabel: "No image"
+    }));
+
+    expect(moderatedIssue).toMatchObject({
+      origin: "ai",
+      annotationProvenance: "department_moderation",
+      annotationSuggestion: { type: "point", xPercent: 44, yPercent: 55, source: "manual" }
+    });
+    expect(visibleIssues).toEqual([moderatedIssue]);
+    expect(canvas).toContain('data-issue-id="issue-ai-current"');
   });
 
   it("never applies an AI legacy display repair to a department-origin base issue", async () => {

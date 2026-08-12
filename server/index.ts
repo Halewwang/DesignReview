@@ -2065,15 +2065,17 @@ const OM03_TEXT_MODULE_ANNOTATION: NonNullable<ReviewIssue["annotationSuggestion
 };
 
 function normalizeAnnotationForResponse<T extends Partial<ReviewIssue> & { annotationSuggestion?: ReviewIssue["annotationSuggestion"] }>(issue: T): T {
-  if (issue.origin && issue.origin !== "ai") return issue;
-  const annotation = issue.annotationSuggestion;
-  if (!annotation) return issue;
-  let normalizedIssue = issue;
+  const { annotationProvenance: _annotationProvenance, ...sanitizedIssue } = issue as T & { annotationProvenance?: unknown };
+  const cleanIssue = sanitizedIssue as T;
+  if (cleanIssue.origin && cleanIssue.origin !== "ai") return cleanIssue;
+  const annotation = cleanIssue.annotationSuggestion;
+  if (!annotation) return cleanIssue;
+  let normalizedIssue = cleanIssue;
   if (annotation.source !== "manual" && isGenericPlaceholderAnnotation(annotation)) {
-    const preciseAnnotation = preciseAnnotationForKnownSeedIssue(issue);
-    if (preciseAnnotation) normalizedIssue = { ...issue, annotationSuggestion: preciseAnnotation } as T;
+    const preciseAnnotation = preciseAnnotationForKnownSeedIssue(cleanIssue);
+    if (preciseAnnotation) normalizedIssue = { ...cleanIssue, annotationSuggestion: preciseAnnotation } as T;
     else {
-      const { annotationSuggestion: _annotationSuggestion, ...rest } = issue;
+      const { annotationSuggestion: _annotationSuggestion, ...rest } = cleanIssue;
       normalizedIssue = rest as T;
     }
   }

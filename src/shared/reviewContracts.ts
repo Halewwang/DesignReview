@@ -27,3 +27,6 @@ export const REVIEW_STATUSES = [
 export type ReviewStatus = typeof REVIEW_STATUSES[number];
 
 export type LegacyReviewStatus = "director_review";
+
+export const DEPARTMENT_ANNOTATION_PROVENANCE = "department_moderation" as const;
+export type AnnotationProvenance = typeof DEPARTMENT_ANNOTATION_PROVENANCE;

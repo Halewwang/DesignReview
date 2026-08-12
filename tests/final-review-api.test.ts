@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const firewallMocks = vi.hoisted(() => ({
@@ -18,6 +20,8 @@ import {
   resetFinalReviewRateLimitsForTest
 } from "../server/index";
 import { createEmptyDb, mutateDb, readDb } from "../server/db";
+import { ReviewWorkspace } from "../src/final-review/FinalReviewPresentation";
+import { emptyDraft } from "../src/final-review/finalReviewViewState";
 import { startTestApiServer } from "./helpers/testApiServer";
 
 let testApi: Awaited<ReturnType<typeof startTestApiServer>>;
@@ -2158,6 +2162,64 @@ describe("public share state and payload", () => {
         comment: "Final annotation remains unchanged"
       })
     ]);
+  });
+
+  it("returns and renders a department-moderated AI annotation without trusting the same marker on an unmoderated base issue", async () => {
+    await mutateDb((db) => {
+      db.tasks.find((item) => item.id === "final-task")!.status = "department_review";
+      db.issues = [
+        currentIssue({
+          id: "ai-department-corrected",
+          title: "Department corrected position",
+          annotationSuggestion: { type: "point", xPercent: 11, yPercent: 22, source: "manual" },
+          annotationProvenance: "department_moderation"
+        }) as any,
+        currentIssue({
+          id: "ai-unmoderated-forged",
+          title: "Unmoderated historical position",
+          annotationSuggestion: { type: "point", xPercent: 33, yPercent: 44, source: "manual" },
+          annotationProvenance: "department_moderation"
+        }) as any
+      ];
+      db.issueModerations = [];
+    });
+    const moderation = await testRequest()
+      .post("/api/reviews/final-task/issues/ai-department-corrected/moderations")
+      .set(departmentHeaders)
+      .send({
+        submissionRound: 2,
+        action: "update",
+        reason: "Department reviewer corrected the visual location",
+        changes: { annotationSuggestion: { type: "point", xPercent: 61, yPercent: 72 } }
+      });
+    expect(moderation.status).toBe(201);
+    await mutateDb((db) => {
+      db.tasks.find((item) => item.id === "final-task")!.status = "final_review";
+    });
+
+    const response = await publicGet(expectedCredential(), ``);
+    const moderatedIssue = response.body.effectiveIssues.find((item: any) => item.id === "ai-department-corrected");
+    const unmoderatedIssue = response.body.effectiveIssues.find((item: any) => item.id === "ai-unmoderated-forged");
+    const page = renderToStaticMarkup(createElement(ReviewWorkspace, {
+      payload: response.body,
+      selectedFrameId: "frame-current",
+      setSelectedFrameId: () => undefined,
+      draft: emptyDraft("frame-current"),
+      setDraft: () => undefined,
+      language: "zh",
+      tr: (key: string) => key
+    } as any));
+
+    expect(response.status).toBe(200);
+    expect(moderatedIssue).toMatchObject({
+      origin: "ai",
+      annotationProvenance: "department_moderation",
+      annotationSuggestion: { type: "point", xPercent: 61, yPercent: 72, source: "manual" }
+    });
+    expect(unmoderatedIssue).not.toHaveProperty("annotationProvenance");
+    expect(unmoderatedIssue).not.toHaveProperty("annotationSuggestion");
+    expect(page).toContain('data-issue-id="ai-department-corrected"');
+    expect(page).not.toContain('data-issue-id="ai-unmoderated-forged"');
   });
 
   it("deeply whitelists nested scores, issue annotations, moderation snapshots, and final annotations", async () => {

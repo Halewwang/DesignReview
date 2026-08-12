@@ -9,6 +9,7 @@ import type {
   ReviewTask,
   Role
 } from "../types.js";
+import { DEPARTMENT_ANNOTATION_PROVENANCE, type AnnotationProvenance } from "../../src/shared/reviewContracts.js";
 import { issueSubmissionRound, resolveEffectiveIssues } from "./reviewIssues.js";
 import { isTransientDatabaseError } from "./databaseErrors.js";
 
@@ -961,18 +962,19 @@ function safeShareState(share: FinalReviewShare) {
   };
 }
 
-export function issueAnnotationForResponse(issue: Pick<ReviewIssue, "frameId" | "origin" | "annotationSuggestion">) {
+export function issueAnnotationForResponse(issue: Pick<ReviewIssue, "frameId" | "origin" | "annotationSuggestion"> & { annotationProvenance?: AnnotationProvenance }) {
   const annotation = issue.annotationSuggestion;
   if (!annotation) return undefined;
   if ((issue.origin ?? "ai") !== "ai") return annotation;
   const hasConcreteFrame = typeof issue.frameId === "string" && Boolean(issue.frameId.trim());
+  if (issue.annotationProvenance === DEPARTMENT_ANNOTATION_PROVENANCE) return hasConcreteFrame ? annotation : undefined;
   return hasConcreteFrame &&
     typeof annotation.confidence === "number" && annotation.confidence >= 0.8
     ? annotation
     : undefined;
 }
 
-function safeIssue(issue: ReviewIssue & { excluded?: boolean }) {
+function safeIssue(issue: ReviewIssue & { excluded?: boolean; annotationProvenance?: AnnotationProvenance }) {
   return {
     id: stringValue(issue.id),
     frameId: stringValue(issue.frameId),
@@ -990,6 +992,9 @@ function safeIssue(issue: ReviewIssue & { excluded?: boolean }) {
     mustFix: booleanValue(issue.mustFix),
     resolutionStatus: stringValue(issue.resolutionStatus),
     annotationSuggestion: safeAnnotation(issueAnnotationForResponse(issue)),
+    annotationProvenance: issue.annotationProvenance === DEPARTMENT_ANNOTATION_PROVENANCE
+      ? DEPARTMENT_ANNOTATION_PROVENANCE
+      : undefined,
     origin: stringValue(issue.origin),
     authorName: stringValue(issue.authorName),
     authorRole: stringValue(issue.authorRole),
