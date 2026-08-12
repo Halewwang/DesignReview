@@ -6,6 +6,7 @@ import postgres from "postgres";
 import type { Sql, TransactionSql } from "postgres";
 import { isClientRole } from "../src/shared/reviewContracts.js";
 import { AuditLog, DirectorDecision, FinalReviewAnnotation, FinalReviewShare, IssueModeration, OperationReview, ReviewFrame, ReviewIssue, ReviewJob, ReviewResult, ReviewReturn, ReviewSession, ReviewSubmission, ReviewTask } from "./types.js";
+import { isTransientDatabaseError } from "./services/databaseErrors.js";
 
 export type Database = {
   schemaVersion: number;
@@ -108,14 +109,13 @@ function initialJsonDb(targetPath: string) {
 
 async function ensurePostgresSchema(url: string) {
   if (schemaReadyForUrl === url) return;
-  const sql = getPostgresClient(url);
-  await withPostgresTimeout(sql`
-    create table if not exists emke_design_review_store (
-      key text primary key,
-      value jsonb not null,
-      updated_at timestamptz not null default now()
-    )
-  `);
+  await withPostgresClientRecovery(url, (sql) => withPostgresTimeout(sql`
+      create table if not exists emke_design_review_store (
+        key text primary key,
+        value jsonb not null,
+        updated_at timestamptz not null default now()
+      )
+    `));
   schemaReadyForUrl = url;
 }
 
@@ -131,6 +131,42 @@ function getPostgresClient(url: string) {
   });
   cachedSql = { url, sql };
   return sql;
+}
+
+function recyclePostgresClient(url: string, sql: Sql) {
+  if (cachedSql?.url === url && cachedSql.sql === sql) cachedSql = undefined;
+  try {
+    void sql.end({ timeout: 0 }).catch(() => undefined);
+  } catch {
+    // A failed connection must not stay cached even if the driver cannot close it cleanly.
+  }
+}
+
+async function withPostgresClientRecovery<T>(url: string, operation: (sql: Sql) => Promise<T>): Promise<T> {
+  const first = getPostgresClient(url);
+  try {
+    return await operation(first);
+  } catch (error) {
+    if (!isTransientDatabaseError(error)) throw error;
+    recyclePostgresClient(url, first);
+    const second = getPostgresClient(url);
+    try {
+      return await operation(second);
+    } catch (retryError) {
+      if (isTransientDatabaseError(retryError)) recyclePostgresClient(url, second);
+      throw retryError;
+    }
+  }
+}
+
+async function withPostgresWriteClient<T>(url: string, operation: (sql: Sql) => Promise<T>): Promise<T> {
+  const sql = getPostgresClient(url);
+  try {
+    return await operation(sql);
+  } catch (error) {
+    if (isTransientDatabaseError(error)) recyclePostgresClient(url, sql);
+    throw error;
+  }
 }
 
 export async function readDb(): Promise<Database> {
@@ -154,43 +190,45 @@ export async function writeDb(db: Database) {
 
 async function readPostgresDatabase(url: string) {
   await ensurePostgresSchema(url);
-  const sql = getPostgresClient(url);
-  const currentRows = await withPostgresTimeout(sql`select value from emke_design_review_store where key = ${storeKey} limit 1`);
-  const currentMigration = migrateDatabaseForStorage(currentRows[0]?.value);
-  if (!currentMigration.changed) return currentMigration.database;
-  const result = await runPostgresStorageTransaction(sql, async (transactionSql) => {
-    await transactionSql`select pg_advisory_xact_lock(hashtext(${storeKey}))`;
-    const rows = await transactionSql`select value from emke_design_review_store where key = ${storeKey} limit 1 for update`;
-    const migration = migrateDatabaseForStorage(rows[0]?.value);
-    if (migration.changed) {
-      await transactionSql`
-        insert into emke_design_review_store (key, value, updated_at)
-        values (${storeKey}, ${transactionSql.json(migration.database as postgres.JSONValue)}, now())
-        on conflict (key) do update set value = excluded.value, updated_at = now()
-      `;
-    }
-    return migration.database;
+  return withPostgresClientRecovery(url, async (sql) => {
+    const currentRows = await withPostgresTimeout(sql`select value from emke_design_review_store where key = ${storeKey} limit 1`);
+    const currentMigration = migrateDatabaseForStorage(currentRows[0]?.value);
+    if (!currentMigration.changed) return currentMigration.database;
+    const result = await runPostgresStorageTransaction(sql, async (transactionSql) => {
+      await transactionSql`select pg_advisory_xact_lock(hashtext(${storeKey}))`;
+      const rows = await transactionSql`select value from emke_design_review_store where key = ${storeKey} limit 1 for update`;
+      const migration = migrateDatabaseForStorage(rows[0]?.value);
+      if (migration.changed) {
+        await transactionSql`
+          insert into emke_design_review_store (key, value, updated_at)
+          values (${storeKey}, ${transactionSql.json(migration.database as postgres.JSONValue)}, now())
+          on conflict (key) do update set value = excluded.value, updated_at = now()
+        `;
+      }
+      return migration.database;
+    });
+    return result as Database;
   });
-  return result as Database;
 }
 
 export async function readSessions(): Promise<ReviewSession[]> {
   const url = databaseUrl();
   if (url) {
     await ensurePostgresSchema(url);
-    const sql = getPostgresClient(url);
-    const rows = await withPostgresTimeout(sql`
-      select value from emke_design_review_store where key = ${sessionStoreKey} limit 1
-    `);
-    if (rows[0]?.value !== undefined) return normalizeSessions(rows[0].value);
+    return withPostgresClientRecovery(url, async (sql) => {
+      const rows = await withPostgresTimeout(sql`
+        select value from emke_design_review_store where key = ${sessionStoreKey} limit 1
+      `);
+      if (rows[0]?.value !== undefined) return normalizeSessions(rows[0].value);
 
-    const legacyRows = await withPostgresTimeout(sql`
-      select value -> 'sessions' as sessions
-      from emke_design_review_store
-      where key = ${storeKey}
-      limit 1
-    `);
-    return normalizeSessions(legacyRows[0]?.sessions);
+      const legacyRows = await withPostgresTimeout(sql`
+        select value -> 'sessions' as sessions
+        from emke_design_review_store
+        where key = ${storeKey}
+        limit 1
+      `);
+      return normalizeSessions(legacyRows[0]?.sessions);
+    });
   }
 
   const targetPath = sessionsPath();
@@ -204,9 +242,10 @@ export async function readStoreValue<T>(key: string): Promise<T | undefined> {
   const url = databaseUrl();
   if (url) {
     await ensurePostgresSchema(url);
-    const sql = getPostgresClient(url);
-    const rows = await withPostgresTimeout(sql`select value from emke_design_review_store where key = ${key} limit 1`);
-    return rows[0]?.value as T | undefined;
+    return withPostgresClientRecovery(url, async (sql) => {
+      const rows = await withPostgresTimeout(sql`select value from emke_design_review_store where key = ${key} limit 1`);
+      return rows[0]?.value as T | undefined;
+    });
   }
 
   const targetPath = dbPath();
@@ -224,14 +263,13 @@ export async function writeStoreValue(key: string, value: unknown) {
   const url = databaseUrl();
   if (url) {
     await ensurePostgresSchema(url);
-    const sql = getPostgresClient(url);
-    await runPostgresStorageTransaction(sql, async (transactionSql) => {
+    await withPostgresWriteClient(url, (sql) => runPostgresStorageTransaction(sql, async (transactionSql) => {
       await transactionSql`
         insert into emke_design_review_store (key, value, updated_at)
         values (${key}, ${transactionSql.json(value as postgres.JSONValue)}, now())
         on conflict (key) do update set value = excluded.value, updated_at = now()
       `;
-    });
+    }));
     return;
   }
 
@@ -306,35 +344,50 @@ export async function mutateDb<T>(mutator: (db: Database) => T | Promise<T>): Pr
   const url = databaseUrl();
   if (url) {
     await ensurePostgresSchema(url);
-    const sql = getPostgresClient(url);
     const startedAt = Date.now();
     const timings = { lockMs: 0, readMs: 0, mutateMs: 0, prepareMs: 0, writeMs: 0 };
     let payload = { tasks: 0, frames: 0, imageCharacters: 0 };
+    let mutatorStarted = false;
     try {
-      const transactionResult = await runPostgresStorageTransaction(sql, async (transactionSql) => {
-        let phaseStartedAt = Date.now();
-        await transactionSql`select pg_advisory_xact_lock(hashtext(${storeKey}))`;
-        timings.lockMs = Date.now() - phaseStartedAt;
-        phaseStartedAt = Date.now();
-        const rows = await transactionSql`select value from emke_design_review_store where key = ${storeKey} limit 1 for update`;
-        timings.readMs = Date.now() - phaseStartedAt;
-        const db = migrateDatabaseForStorage(rows[0]?.value).database;
-        phaseStartedAt = Date.now();
-        const result = await mutator(db);
-        timings.mutateMs = Date.now() - phaseStartedAt;
-        phaseStartedAt = Date.now();
-        const persisted = migrateDatabaseForStorage(db).database;
-        payload = databasePayloadSummary(persisted);
-        timings.prepareMs = Date.now() - phaseStartedAt;
-        phaseStartedAt = Date.now();
-        await transactionSql`
-          insert into emke_design_review_store (key, value, updated_at)
-          values (${storeKey}, ${transactionSql.json(persisted as postgres.JSONValue)}, now())
-          on conflict (key) do update set value = excluded.value, updated_at = now()
-        `;
-        timings.writeMs = Date.now() - phaseStartedAt;
-        return result;
-      });
+      let transactionResult: T | undefined;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const sql = getPostgresClient(url);
+        try {
+          transactionResult = await runPostgresStorageTransaction(sql, async (transactionSql) => {
+            let phaseStartedAt = Date.now();
+            await transactionSql`select pg_advisory_xact_lock(hashtext(${storeKey}))`;
+            timings.lockMs = Date.now() - phaseStartedAt;
+            phaseStartedAt = Date.now();
+            const rows = await transactionSql`select value from emke_design_review_store where key = ${storeKey} limit 1 for update`;
+            timings.readMs = Date.now() - phaseStartedAt;
+            const db = migrateDatabaseForStorage(rows[0]?.value).database;
+            phaseStartedAt = Date.now();
+            mutatorStarted = true;
+            const result = await mutator(db);
+            timings.mutateMs = Date.now() - phaseStartedAt;
+            phaseStartedAt = Date.now();
+            const persisted = migrateDatabaseForStorage(db).database;
+            payload = databasePayloadSummary(persisted);
+            timings.prepareMs = Date.now() - phaseStartedAt;
+            phaseStartedAt = Date.now();
+            await transactionSql`
+              insert into emke_design_review_store (key, value, updated_at)
+              values (${storeKey}, ${transactionSql.json(persisted as postgres.JSONValue)}, now())
+              on conflict (key) do update set value = excluded.value, updated_at = now()
+            `;
+            timings.writeMs = Date.now() - phaseStartedAt;
+            return result;
+          });
+          break;
+        } catch (error) {
+          if (isTransientDatabaseError(error)) recyclePostgresClient(url, sql);
+          if (attempt === 0 && isTransientDatabaseError(error) && !mutatorStarted) {
+            Object.assign(timings, { lockMs: 0, readMs: 0, mutateMs: 0, prepareMs: 0, writeMs: 0 });
+            continue;
+          }
+          throw error;
+        }
+      }
       const totalMs = Date.now() - startedAt;
       if (process.env.VERCEL === "1" && totalMs >= 1_000) logDatabaseWrite("review_store_write", totalMs, timings, payload);
       return transactionResult as T;
@@ -378,8 +431,7 @@ export async function mutateSessions<T>(mutator: (sessions: ReviewSession[]) => 
   const url = databaseUrl();
   if (url) {
     await ensurePostgresSchema(url);
-    const sql = getPostgresClient(url);
-    const transactionResult = await runPostgresStorageTransaction(sql, async (transactionSql) => {
+    const transactionResult = await withPostgresWriteClient(url, (sql) => runPostgresStorageTransaction(sql, async (transactionSql) => {
       await transactionSql`select pg_advisory_xact_lock(hashtext(${sessionStoreKey}))`;
       const rows = await transactionSql`
         select value from emke_design_review_store where key = ${sessionStoreKey} limit 1 for update
@@ -397,7 +449,7 @@ export async function mutateSessions<T>(mutator: (sessions: ReviewSession[]) => 
         on conflict (key) do update set value = excluded.value, updated_at = now()
       `;
       return result;
-    });
+    }));
     return transactionResult as T;
   }
 
