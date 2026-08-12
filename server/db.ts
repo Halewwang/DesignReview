@@ -41,6 +41,12 @@ export type StoreWriteOptions = {
   expectedUpdatedAt?: string | undefined;
 };
 
+export type DirectStoreTransaction = {
+  read<T>(key: string): T | undefined;
+  write<T>(key: string, value: T): void;
+  delete(key: string): void;
+};
+
 export class StoreConflictError extends Error {
   code = "STORE_CONFLICT" as const;
 
@@ -355,6 +361,86 @@ export async function listStoreKeys(prefix: string): Promise<string[]> {
     if (storeKey.startsWith(prefix) && fs.existsSync(dbPath())) keys.push(storeKey);
     return [...new Set(keys)].filter((key) => key.startsWith(prefix)).sort();
   });
+}
+
+/**
+ * Applies a bounded group of direct-key changes as one auth-store operation.
+ * Callers must provide every key they intend to read or change; the reviews
+ * document is deliberately never involved in this boundary.
+ */
+export async function mutateDirectStore<T>(keys: string[], mutator: (transaction: DirectStoreTransaction) => T | Promise<T>): Promise<T> {
+  const normalizedKeys = [...new Set(keys)].sort();
+  if (normalizedKeys.length === 0) throw new Error("直接存储事务至少需要一个键");
+  normalizedKeys.forEach((key) => assertStoreKey(key));
+  assertDurableMutationStorage();
+  const url = databaseUrl();
+  if (url) {
+    await ensurePostgresSchema(url);
+    return withPostgresWriteClient(url, (sql) => runPostgresStorageTransaction(sql, async (transactionSql) => {
+      const values = new Map<string, unknown>();
+      for (const key of normalizedKeys) {
+        await transactionSql`select pg_advisory_xact_lock(hashtext(${key}))`;
+        const rows = await transactionSql`select value from emke_design_review_store where key = ${key} limit 1 for update`;
+        values.set(key, rows[0]?.value);
+      }
+      const changed = new Set<string>();
+      const transaction = directStoreTransaction(normalizedKeys, values, changed);
+      const result = await mutator(transaction);
+      for (const key of changed) {
+        const value = values.get(key);
+        if (value === undefined) {
+          await transactionSql`delete from emke_design_review_store where key = ${key}`;
+        } else {
+          await transactionSql`
+            insert into emke_design_review_store (key, value, updated_at)
+            values (${key}, ${transactionSql.json(value as postgres.JSONValue)}, now())
+            on conflict (key) do update set value = excluded.value, updated_at = now()
+          `;
+        }
+      }
+      return result;
+    }));
+  }
+  return enqueueDirectStoreMutation(async () => {
+    const values = new Map<string, unknown>(normalizedKeys.map((key) => [key, readDirectStoreValue(key)]));
+    const changed = new Set<string>();
+    const transaction = directStoreTransaction(normalizedKeys, values, changed);
+    const result = await mutator(transaction);
+    const targetDir = directStoreDirectory();
+    if (changed.size > 0 && !fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+    for (const key of changed) {
+      const targetPath = directStorePath(key);
+      const value = values.get(key);
+      if (value === undefined) {
+        if (fs.existsSync(targetPath)) fs.rmSync(targetPath);
+      } else {
+        writeJsonFileAtomic(targetPath, value);
+      }
+    }
+    return result;
+  });
+}
+
+function directStoreTransaction(keys: string[], values: Map<string, unknown>, changed: Set<string>): DirectStoreTransaction {
+  const assertTransactionKey = (key: string) => {
+    if (!keys.includes(key)) throw new Error("直接存储事务不能访问未锁定的键");
+  };
+  return {
+    read<T>(key: string) {
+      assertTransactionKey(key);
+      return values.get(key) as T | undefined;
+    },
+    write<T>(key: string, value: T) {
+      assertTransactionKey(key);
+      values.set(key, value);
+      changed.add(key);
+    },
+    delete(key: string) {
+      assertTransactionKey(key);
+      values.delete(key);
+      changed.add(key);
+    }
+  };
 }
 
 function assertStoreKey(key: string, allowEmpty = false) {

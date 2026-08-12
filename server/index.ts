@@ -14,6 +14,8 @@ import { decodeHeaderValue } from "../src/shared/headerEncoding.js";
 import { isClientRole } from "../src/shared/reviewContracts.js";
 import { DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET } from "../src/shared/uploads.js";
 import { clientDatabaseErrorMessage, isTransientDatabaseError } from "./services/databaseErrors.js";
+import { hashAccessCode, verifyAccessCode } from "./services/accessCodeHash.js";
+import { createFirstTrustedAdministrator, hasActiveTrustedAdministrator, readTrustedAccount, trustedAccountsInitialized } from "./services/trustedAccounts.js";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
 import { issueSubmissionRound, parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
 import { assertCanAppendOperationReview, executeWorkflowAction, parseOperationReviewInput, parseWorkflowActionInput, resolveOpenDesignReturn, revokeFinalReviewShares, ReviewLifecycleRequestError } from "./services/reviewLifecycle.js";
@@ -44,8 +46,7 @@ dotenv.config();
 
 export const app = express();
 const port = Number(process.env.API_PORT ?? 8787);
-const accessCode = process.env.REVIEW_ACCESS_CODE ?? "emke.de";
-type RequestActor = { actorName: string; actorRole: Role; actorId?: string };
+type RequestActor = { actorName: string; actorRole: Role; actorId?: string; bootstrap?: boolean };
 export type AiReviewQueueMessage = { jobId: string; taskId: string; submissionRound: number };
 export const AI_REVIEW_QUEUE_TOPIC = "emke-ai-review";
 const requestActors = new WeakMap<express.Request, RequestActor>();
@@ -83,12 +84,20 @@ function hashSessionToken(token: string) {
   return crypto.createHash("sha256").update(token).digest("hex");
 }
 
-function legacyHeaderAuthAllowed() {
+function matchesPlainSecret(provided: string, expected: string) {
+  const providedBytes = Buffer.from(provided);
+  const expectedBytes = Buffer.from(expected);
+  return providedBytes.length === expectedBytes.length && crypto.timingSafeEqual(providedBytes, expectedBytes);
+}
+
+async function legacyHeaderAuthAllowed() {
+  if (await trustedAccountsInitialized()) return false;
   if (process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH === "1") return true;
   return process.env.NODE_ENV === "test" && process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH !== "0";
 }
 
 function expectedAccessCode(role: Role) {
+  const accessCode = process.env.REVIEW_ACCESS_CODE ?? "emke.de";
   if (role !== "管理员") return accessCode;
   const adminAccessCode = process.env.REVIEW_ADMIN_ACCESS_CODE?.trim();
   if (adminAccessCode) return adminAccessCode;
@@ -102,11 +111,18 @@ async function requireAccess(req: express.Request, res: express.Response, next: 
     const sessions = await readSessions();
     const session = sessions.find((item) => item.tokenHash === hashSessionToken(token) && Date.parse(item.expiresAt) > Date.now());
     if (session && isClientRole(session.role)) {
-      requestActors.set(req, { actorName: session.name, actorRole: session.role, actorId: session.userId });
+      const initialized = await trustedAccountsInitialized();
+      if ((session.bootstrap || !session.trusted) && initialized) {
+        return res.status(401).json({ error: "会话已失效，请重新登录" });
+      }
+      requestActors.set(req, { actorName: session.name, actorRole: session.role, actorId: session.userId, bootstrap: session.bootstrap === true });
+      if (session.bootstrap && !(req.path === "/api/accounts" && req.method === "POST")) {
+        return res.status(403).json({ error: "Bootstrap 管理员只能创建首个可信管理员帐户" });
+      }
       return next();
     }
   }
-  if (legacyHeaderAuthAllowed()) {
+  if (await legacyHeaderAuthAllowed()) {
     const requestActor = legacyHeaderActor(req);
     const roleAccessCode = requestActor ? expectedAccessCode(requestActor.actorRole) : undefined;
     const providedAccessCode = decodeHeaderValue(req.header("x-access-code"));
@@ -405,20 +421,29 @@ app.use(express.json({ limit: process.env.API_JSON_LIMIT ?? "240mb" }));
 app.use(requireAccess);
 
 app.post("/api/access", async (req, res) => {
-  const requestedRole = req.body?.role;
-  const role = isClientRole(requestedRole) ? requestedRole : undefined;
-  const name = String(req.body?.name ?? "").trim();
-  const expectedCode = role ? expectedAccessCode(role) : undefined;
-  if (!role || !name || !expectedCode || req.body?.accessCode !== expectedCode) {
-    const error = role === "管理员"
-      ? expectedCode ? "管理员访问口令错误" : "管理员访问口令未配置"
-      : "访问口令错误";
-    return res.status(401).json({ error });
+  const accountId = typeof req.body?.accountId === "string" ? req.body.accountId.trim().toLowerCase() : "";
+  const submittedAccessCode = typeof req.body?.accessCode === "string" ? req.body.accessCode : "";
+  const genericFailure = () => res.status(401).json({ error: "账号或访问码错误" });
+  let identity: { accountId: string; name: string; role: Role; bootstrap: boolean } | undefined;
+  try {
+    if (accountId === "admin") {
+      const bootstrapAccessCode = process.env.REVIEW_ADMIN_ACCESS_CODE?.trim();
+      if (!bootstrapAccessCode || await trustedAccountsInitialized() || await hasActiveTrustedAdministrator() || !matchesPlainSecret(submittedAccessCode, bootstrapAccessCode)) {
+        return genericFailure();
+      }
+      identity = { accountId: "admin", name: "Bootstrap administrator", role: "管理员", bootstrap: true };
+    } else {
+      const account = await readTrustedAccount(accountId);
+      if (!account || !account.active || !await verifyAccessCode(submittedAccessCode, account.accessCodeHash)) return genericFailure();
+      identity = { accountId: account.id, name: account.displayName, role: account.role, bootstrap: false };
+    }
+  } catch {
+    return genericFailure();
   }
+  if (!identity) return genericFailure();
   const token = crypto.randomBytes(32).toString("base64url");
   const createdAt = now();
   const expiresAt = new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString();
-  const userId = name;
   try {
     await mutateSessions((sessions) => {
       const activeSessions = sessions.filter((item) => Date.parse(item.expiresAt) > Date.now());
@@ -426,16 +451,40 @@ app.post("/api/access", async (req, res) => {
       sessions.push({
         id: uid("session"),
         tokenHash: hashSessionToken(token),
-        role,
-        name,
-        userId,
+        role: identity.role,
+        name: identity.name,
+        userId: identity.accountId,
         createdAt,
-        expiresAt
+        expiresAt,
+        bootstrap: identity.bootstrap,
+        trusted: !identity.bootstrap
       });
     });
-    res.json({ session: { token, role, name, userId, expiresAt } });
+    res.json({ session: { token, accountId: identity.accountId, name: identity.name, role: identity.role, expiresAt } });
   } catch (error) {
     res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
+  }
+});
+
+app.post("/api/accounts", async (req, res) => {
+  const requestActor = actor(req);
+  if (!requestActor.bootstrap) return res.status(403).json({ error: "仅 Bootstrap 管理员可创建首个可信管理员帐户" });
+  if (req.body?.role !== "管理员") return res.status(403).json({ error: "Bootstrap 管理员只能创建首个可信管理员帐户" });
+  try {
+    const accessCode = typeof req.body?.accessCode === "string" ? req.body.accessCode : "";
+    const account = await createFirstTrustedAdministrator({
+      id: typeof req.body?.id === "string" ? req.body.id : "",
+      displayName: typeof req.body?.displayName === "string" ? req.body.displayName : "",
+      role: "管理员",
+      active: true,
+      accessCodeHash: await hashAccessCode(accessCode),
+      legacyAliases: Array.isArray(req.body?.legacyAliases) ? req.body.legacyAliases : [],
+      createdById: requestActor.actorId ?? "admin"
+    });
+    const { publicTrustedAccount } = await import("./services/trustedAccounts.js");
+    return res.status(201).json({ account: publicTrustedAccount(account) });
+  } catch (error) {
+    return res.status(400).json({ error: clientErrorMessage(error) });
   }
 });
 

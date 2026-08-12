@@ -4,9 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { app, drainAiReviewJobsForTest } from "../server/index";
 import { createEmptyDb, getStorageMode, isDurableStorage, mutateDb, readDb, readSessions } from "../server/db";
+import { hashAccessCode } from "../server/services/accessCodeHash";
+import { createTrustedAccount } from "../server/services/trustedAccounts";
 import { startTestApiServer } from "./helpers/testApiServer";
 
 let testApi: Awaited<ReturnType<typeof startTestApiServer>>;
+let trustedAccountSequence = 0;
 
 function testRequest() {
   return testApi.request;
@@ -23,11 +26,21 @@ const adminHeaders = {
   "x-actor-role": encodeURIComponent("管理员")
 };
 
-async function issueSession(role: "设计师" | "部门负责人" | "运营" | "管理员", name: string) {
-  const response = await testRequest()
-    .post("/api/access")
-    .send({ accessCode: "emke.de", role, name });
+async function openTrustedSession(role: "设计师" | "部门负责人" | "运营" | "管理员", name: string, accountId = `account-${++trustedAccountSequence}`) {
+  await createTrustedAccount({
+    id: accountId,
+    displayName: name,
+    role,
+    active: true,
+    accessCodeHash: await hashAccessCode("test-only-access-code"),
+    legacyAliases: [],
+    createdById: "test-bootstrap"
+  });
+  return testRequest().post("/api/access").send({ accountId, accessCode: "test-only-access-code" });
+}
 
+async function issueSession(role: "设计师" | "部门负责人" | "运营" | "管理员", name: string, accountId?: string) {
+  const response = await openTrustedSession(role, name, accountId);
   expect(response.status).toBe(200);
   return response.body.session.token as string;
 }
@@ -71,6 +84,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  trustedAccountSequence = 0;
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "emke-api-storage-"));
   process.env.REVIEWS_DB_PATH = path.join(tempDir, "reviews.json");
   process.env.AI_CONFIG_PATH = path.join(tempDir, "ai-config.json");
@@ -98,16 +112,14 @@ afterEach(async () => {
 describe("API validation and health", () => {
   it("issues and revokes an opaque server-owned session", async () => {
     process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "0";
-    const access = await testRequest()
-      .post("/api/access")
-      .send({ accessCode: "emke.de", role: "设计师", name: "Hale" });
+    const access = await openTrustedSession("设计师", "Hale", "hale.user");
 
     expect(access.status).toBe(200);
     expect(access.body.session).toMatchObject({
       token: expect.any(String),
       role: "设计师",
       name: "Hale",
-      userId: "Hale",
+      accountId: "hale.user",
       expiresAt: expect.any(String)
     });
     expect(access.body.session).not.toHaveProperty("accessCode");
@@ -133,9 +145,7 @@ describe("API validation and health", () => {
     const reviewPath = process.env.REVIEWS_DB_PATH!;
     const beforeLogin = fileSnapshot(reviewPath);
 
-    const access = await testRequest()
-      .post("/api/access")
-      .send({ accessCode: "emke.de", role: "设计师", name: "Hale" });
+    const access = await openTrustedSession("设计师", "Hale");
 
     expect(access.status).toBe(200);
     expect(fileSnapshot(reviewPath)).toBe(beforeLogin);
@@ -152,9 +162,7 @@ describe("API validation and health", () => {
     fs.writeFileSync(reviewPath, legacyPayload);
 
     try {
-      const access = await testRequest()
-        .post("/api/access")
-        .send({ accessCode: "emke.de", role: "运营", name: "Ops" });
+      const access = await openTrustedSession("运营", "Ops");
 
       expect(access.status).toBe(200);
       expect(access.body.session).toMatchObject({ role: "运营", name: "Ops" });
@@ -164,26 +172,22 @@ describe("API validation and health", () => {
     }
   });
 
-  it("issues an operations session with the standard access code", async () => {
-    const response = await testRequest()
-      .post("/api/access")
-      .send({ accessCode: "emke.de", role: "运营", name: "Ops" });
+  it("issues an operations session with a trusted account access code", async () => {
+    const response = await openTrustedSession("运营", "Ops", "ops.user");
 
     expect(response.status).toBe(200);
-    expect(response.body.session).toMatchObject({ role: "运营", name: "Ops", userId: "Ops" });
+    expect(response.body.session).toMatchObject({ role: "运营", name: "Ops", accountId: "ops.user" });
     expect(response.body.session.token).toEqual(expect.any(String));
   });
 
-  it("issues a department session with the standard access code and rejects unknown roles", async () => {
-    const department = await testRequest()
-      .post("/api/access")
-      .send({ accessCode: "emke.de", role: "部门负责人", name: "Department Lead" });
+  it("issues a department session with a trusted account and rejects untrusted account IDs", async () => {
+    const department = await openTrustedSession("部门负责人", "Department Lead", "department.lead");
     const unknown = await testRequest()
       .post("/api/access")
-      .send({ accessCode: "emke.de", role: "设计总监", name: "Legacy Director" });
+      .send({ accountId: "unknown.user", accessCode: "test-only-access-code" });
 
     expect(department.status).toBe(200);
-    expect(department.body.session).toMatchObject({ role: "部门负责人", name: "Department Lead", userId: "Department Lead" });
+    expect(department.body.session).toMatchObject({ role: "部门负责人", name: "Department Lead", accountId: "department.lead" });
     expect(unknown.status).toBe(401);
   });
 
@@ -253,12 +257,8 @@ describe("API validation and health", () => {
 
   it("limits task reads by the authenticated session role and identity", async () => {
     process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "0";
-    const designerAccess = await testRequest()
-      .post("/api/access")
-      .send({ accessCode: "emke.de", role: "设计师", name: "EMKE-Hale" });
-    const operationsAccess = await testRequest()
-      .post("/api/access")
-      .send({ accessCode: "emke.de", role: "运营", name: "Ops" });
+    const designerAccess = await openTrustedSession("设计师", "EMKE-Hale", "emke-hale");
+    const operationsAccess = await openTrustedSession("运营", "Ops");
 
     await mutateDb((db) => {
       const sessions = db.sessions;
@@ -274,7 +274,7 @@ describe("API validation and health", () => {
           status: "needs_revision",
           priority: "普通",
           submitterName: "Hale",
-          submitterId: "EMKE-Hale",
+          submitterId: "emke-hale",
           submitterRole: "设计师",
           createdAt: "2026-07-16T00:00:00.000Z",
           updatedAt: "2026-07-16T00:00:00.000Z",
@@ -319,21 +319,17 @@ describe("API validation and health", () => {
     expect(response.status).toBe(401);
   });
 
-  it("requires the separate administrator code when it is configured", async () => {
+  it("rejects the retired administrator role-selection login when a bootstrap credential is configured", async () => {
     process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "0";
     process.env.REVIEW_ADMIN_ACCESS_CODE = "admin-secret";
 
-    const rejected = await testRequest()
-      .post("/api/access")
-      .send({ accessCode: "emke.de", role: "管理员", name: "Admin" });
-    const accepted = await testRequest()
-      .post("/api/access")
-      .send({ accessCode: "admin-secret", role: "管理员", name: "Admin" });
+    const rejected = await testRequest().post("/api/access").send({ accessCode: "emke.de", role: "管理员", name: "Admin" });
+    const accepted = await testRequest().post("/api/access").send({ accessCode: "admin-secret", role: "管理员", name: "Admin" });
 
     expect(rejected.status).toBe(401);
-    expect(rejected.body.error).toBe("管理员访问口令错误");
-    expect(accepted.status).toBe(200);
-    expect(accepted.body.session).toMatchObject({ role: "管理员", name: "Admin" });
+    expect(rejected.body.error).toBe("账号或访问码错误");
+    expect(accepted.status).toBe(401);
+    expect(accepted.body.error).toBe("账号或访问码错误");
   });
 
   it("reports API health with storage and provider readiness", async () => {

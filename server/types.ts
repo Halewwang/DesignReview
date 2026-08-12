@@ -255,6 +255,8 @@ export type ReviewSession = {
   userId: string;
   createdAt: string;
   expiresAt: string;
+  bootstrap?: boolean;
+  trusted?: boolean;
 };
 
 export type ReviewJobStage = "queued" | "preparing" | "exporting" | "analyzing" | "reporting" | "succeeded" | "failed" | "cancelled";

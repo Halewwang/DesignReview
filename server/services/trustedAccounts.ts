@@ -1,10 +1,16 @@
-import { readStoreValue, StoreConflictError, writeStoreValue } from "../db.js";
+import { mutateDirectStore, readStoreValue, StoreConflictError, writeStoreValue } from "../db.js";
 import type { PublicTrustedAccount, Role, TrustedAccount } from "../types.js";
 import { isClientRole } from "../../src/shared/reviewContracts.js";
 
 const accountKeyPrefix = "account:";
 const reservedAccountId = "admin";
 const accountIdPattern = /^[a-z0-9][a-z0-9._-]{2,63}$/;
+const trustedAccountsInitializedKey = "trusted-accounts:initialized";
+
+export type TrustedAccountsInitialization = {
+  initializedAt: string;
+  accountId: string;
+};
 
 export type CreateTrustedAccountInput = {
   id: string;
@@ -52,26 +58,36 @@ export function publicTrustedAccount(account: TrustedAccount): PublicTrustedAcco
 }
 
 export async function createTrustedAccount(input: CreateTrustedAccountInput): Promise<TrustedAccount> {
-  const id = normalizeAccountId(input.id);
-  if (id === reservedAccountId) throw new Error("admin 是保留的 bootstrap 帐户 ID");
-  const timestamp = new Date().toISOString();
-  const account = normalizeTrustedAccount({
-    id,
-    displayName: input.displayName,
-    role: input.role,
-    active: input.active ?? true,
-    accessCodeHash: input.accessCodeHash,
-    legacyAliases: input.legacyAliases ?? [],
-    createdAt: timestamp,
-    updatedAt: timestamp,
-    createdById: input.createdById
-  });
+  const account = newTrustedAccount(input);
   try {
-    await writeStoreValue(trustedAccountKey(id), account, { expectedUpdatedAt: undefined });
+    await writeStoreValue(trustedAccountKey(account.id), account, { expectedUpdatedAt: undefined });
   } catch (error) {
     if (isStoreConflict(error)) throw new TrustedAccountExistsError();
     throw error;
   }
+  return account;
+}
+
+export async function hasActiveTrustedAdministrator() {
+  return (await listTrustedAccounts()).some((account) => account.active && account.role === "管理员");
+}
+
+export async function trustedAccountsInitialized() {
+  return Boolean(await readStoreValue<TrustedAccountsInitialization>(trustedAccountsInitializedKey));
+}
+
+export async function createFirstTrustedAdministrator(input: CreateTrustedAccountInput): Promise<TrustedAccount> {
+  const account = newTrustedAccount({ ...input, role: "管理员", active: true });
+  if (await hasActiveTrustedAdministrator()) throw new Error("已存在启用的可信管理员帐户");
+  const marker: TrustedAccountsInitialization = { initializedAt: new Date().toISOString(), accountId: account.id };
+  await mutateDirectStore([trustedAccountKey(account.id), trustedAccountsInitializedKey], (transaction) => {
+    if (transaction.read<TrustedAccountsInitialization>(trustedAccountsInitializedKey)) {
+      throw new Error("可信帐户已完成初始化");
+    }
+    if (transaction.read<TrustedAccount>(trustedAccountKey(account.id))) throw new TrustedAccountExistsError();
+    transaction.write(trustedAccountKey(account.id), account);
+    transaction.write(trustedAccountsInitializedKey, marker);
+  });
   return account;
 }
 
@@ -117,6 +133,23 @@ function normalizeTrustedAccount(account: TrustedAccount): TrustedAccount {
   if (typeof account.createdById !== "string" || !account.createdById.trim()) throw new Error("创建者 ID 无效");
   const legacyAliases = normalizeAliases(account.legacyAliases);
   return { ...account, id: normalizeAccountId(account.id), displayName, legacyAliases };
+}
+
+function newTrustedAccount(input: CreateTrustedAccountInput): TrustedAccount {
+  const id = normalizeAccountId(input.id);
+  if (id === reservedAccountId) throw new Error("admin 是保留的 bootstrap 帐户 ID");
+  const timestamp = new Date().toISOString();
+  return normalizeTrustedAccount({
+    id,
+    displayName: input.displayName,
+    role: input.role,
+    active: input.active ?? true,
+    accessCodeHash: input.accessCodeHash,
+    legacyAliases: input.legacyAliases ?? [],
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    createdById: input.createdById
+  });
 }
 
 function normalizeDisplayName(value: string) {
