@@ -142,6 +142,21 @@ describe("direct store keys in local mode", () => {
     await expect(store.writeStoreValue("account:locked.user", { id: "locked.user" })).resolves.toBeUndefined();
   });
 
+  it("fails closed for a recent partial lock but recovers an abandoned partial lock after the safety window", async () => {
+    const store = await loadLocalStore();
+    const storageDirectory = path.join(path.dirname(process.env.REVIEWS_DB_PATH!), "store");
+    const lockPath = path.join(storageDirectory, "direct-store.lock");
+    fs.mkdirSync(storageDirectory, { recursive: true });
+    fs.writeFileSync(lockPath, "partial-lock");
+
+    await expect(store.writeStoreValue("account:partial-lock", { id: "partial-lock" })).rejects.toThrow(/busy|占用/i);
+
+    const abandonedAt = new Date(Date.now() - 6 * 60 * 1000);
+    fs.utimesSync(lockPath, abandonedAt, abandonedAt);
+    await expect(store.writeStoreValue("account:partial-lock", { id: "partial-lock" })).resolves.toBeUndefined();
+    expect(await store.readStoreValue("account:partial-lock")).toEqual({ id: "partial-lock" });
+  });
+
   it("durably replays committed journal changes and rolls back prepared updates", async () => {
     const store = await loadLocalStore();
     const storageDirectory = path.join(path.dirname(process.env.REVIEWS_DB_PATH!), "store");

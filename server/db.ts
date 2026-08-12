@@ -612,7 +612,14 @@ function recoverStaleDirectStoreLock(lockPath: string) {
     deleteDirectStoreFile(lockPath);
     return true;
   } catch {
-    return false;
+    try {
+      const lockAgeMs = Date.now() - fs.statSync(lockPath).mtimeMs;
+      if (lockAgeMs < directStoreLockStaleMs) return false;
+      deleteDirectStoreFile(lockPath);
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT";
+    }
   }
 }
 
