@@ -55,7 +55,7 @@ npm run dev
 
 - `FIGMA_TOKEN`: 团队统一 Figma Token，只在服务端使用。
 - `FINAL_REVIEW_LINK_SECRET`: 终审分享链接签名密钥。`.env.example` 的值只允许本地开发使用；Production 必须使用 `openssl rand -hex 32` 生成严格 64 位十六进制随机值。服务端只保存随机公开 ID，不保存或记录完整链接和签名。
-- `FINAL_REVIEW_SOURCE_RATE_LIMIT_ID` / `FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID`: Vercel 公开终审的两条共享限流规则 ID，预设分别为 `final-review-source` 和 `final-review-source-credential`。两个 ID 必须彼此不同，且与 Vercel Firewall 已发布的 `@vercel/firewall` 规则 ID 完全相同；任一 ID 缺失、两者相同、规则未发布或服务异常时，公开终审会安全暂停并返回 `503`。非 Vercel 环境不调用该 SDK，仍使用进程内限流作为第二层保护。
+- `FINAL_REVIEW_SOURCE_RATE_LIMIT_ID` / `FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID`: Vercel 公开终审的两个共享限流入口 ID，预设分别为 `final-review-source` 和 `final-review-source-credential`。两个 ID 必须彼此不同，并由 Vercel Firewall 已发布的 `@vercel/firewall` Rate Limit 规则覆盖；任一 ID 缺失、两者相同、规则未发布或服务异常时，公开终审会安全暂停并返回 `503`。Hobby 套餐可用一条规则同时匹配两个 ID；非 Vercel 环境不调用该 SDK，仍使用进程内限流作为第二层保护。
 - `FINAL_REVIEW_RATE_LIMIT_MAX` / `FINAL_REVIEW_IP_RATE_LIMIT_MAX` / `FINAL_REVIEW_RATE_LIMIT_WINDOW_MS`: 公开终审接口的同来源+同链接限制、同来源总限制及时间窗口，默认分别为每分钟 `120`、`600` 次与 `60000ms`。
 - `FINAL_REVIEW_RATE_LIMIT_BUCKET_CAP`: 公开终审接口的内存计数桶硬上限，默认 `10000`；达到上限时确定性淘汰最旧计数桶。
 - `MAX_UPLOAD_IMAGES_PER_TASK`: 单个上传或返修审核项目最多图片数，默认 `9`。
@@ -79,7 +79,7 @@ npm run dev
 1. 在 Supabase 创建项目，复制 **Transaction Pooler** 连接串。Shared Pooler 应使用 pooler 主机和 `6543` 端口；不要把默认依赖 IPv6 的 Direct 连接用于 Vercel Function。
 2. 在 Vercel 的 **Production** 环境只配置一个数据库入口，推荐使用 `DATABASE_URL`。环境变量新增或修改后必须重新部署，旧部署不会自动获得新值。
 3. 在 Vercel 环境变量中配置 `REVIEW_ACCESS_CODE`、`FINAL_REVIEW_LINK_SECRET`、`FINAL_REVIEW_SOURCE_RATE_LIMIT_ID`、`FINAL_REVIEW_CREDENTIAL_RATE_LIMIT_ID`、`FIGMA_TOKEN`、`AI_PROVIDER_API_KEY`、`AI_PROVIDER_BASE_URL`、`AI_MODEL`、`MAX_UPLOAD_IMAGES_PER_TASK`、`MAX_FRAMES_PER_TASK`。`FINAL_REVIEW_LINK_SECRET` 不能使用 `.env.example` 的本地开发值，且必须是严格 64 位十六进制随机值；缺失、格式错误、明显重复占位或使用示例值时，Production 会拒绝生成和验证终审链接。Vercel Queues 使用平台 OIDC，不新增业务密钥；部署后要在 Queues 中确认 `emke-ai-review` Topic 与 Consumer Group 已注册。
-4. 在 Vercel Firewall 建立两条 `@vercel/firewall` Rate Limit 规则：`final-review-source` 按来源每 `60` 秒 `600` 次，`final-review-source-credential` 按来源与链接组合每 `60` 秒 `120` 次。Rate Limit ID 必须与上述两个环境变量完全一致。完成 **Review Changes** 后必须点选 **Publish**，仅设置环境变量或安装 SDK 不会启用规则。Preview 环境也要配置两个 ID；发布前必须实测正常放行、两层超限和规则缺失时的安全暂停。
+4. 在 Vercel Firewall 建立已发布的 `@vercel/firewall` Rate Limit 保护。Pro 套餐可分别建立两条规则：`final-review-source` 按来源每 `60` 秒 `600` 次，`final-review-source-credential` 按来源与链接组合每 `60` 秒 `120` 次；Hobby 套餐只允许一条 Rate Limit 规则时，让同一条规则以 OR 条件同时匹配两个 ID，并统一使用更保守的每来源 `60` 秒 `120` 次。Rate Limit ID 必须与上述两个环境变量完全一致。完成 **Review Changes** 后必须点选 **Publish**，仅设置环境变量或安装 SDK 不会启用规则。Preview 环境也要配置两个 ID；发布前必须实测正常放行、超限和规则缺失时的安全暂停。
 5. 推送到 GitHub 后通过项目现有 GitHub Actions 部署；如果改用 Vercel Git 集成，应关闭其中一条 Production 自动部署路径，避免同一提交重复部署。
 6. 部署后访问 `/api/health`，确认 HTTP 状态为 `200`、`storageMode` 为 `postgres`、`durableStorage` 为 `true`，再实际登录一次确认会话写入正常。内部用户首次读取工作台时会补发部署前尚未发布的排队任务；补发只处理当前版本的最新任务，使用原 Job ID 去重，已发布任务不会重复发送。新增一个测试任务后，不打开详情页，确认 Queue 的消息已被消费且任务进入部门负责人审核；同时检查重复投递不会生成重复结果。发布前必须在 Preview 环境实测 Firewall 正常放行、超限 `429`、规则缺失时安全暂停，以及 Postgres 多实例并发。Task 10 只执行本地验收，不代为部署、Publish 或配置 Vercel Dashboard。
 
