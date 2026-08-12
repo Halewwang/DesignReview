@@ -21,9 +21,6 @@ export type ReviewCanvasProps<IssueType extends ReviewCanvasIssue = ReviewCanvas
   issues: IssueType[];
   activeIssueId?: string;
   zoom: number;
-  getIssueTitle: (issue: IssueType) => string | undefined;
-  getIssueSuggestion: (issue: IssueType) => string;
-  getIssueAccessibleName: (issue: IssueType, index: number) => string;
   getIssueNumber: (issue: IssueType, fallbackIndex: number) => number;
   onIssueFocus?: (issue: IssueType) => void;
   emptyImageLabel: string;
@@ -35,9 +32,6 @@ export function ReviewCanvas<IssueType extends ReviewCanvasIssue>({
   issues,
   activeIssueId,
   zoom,
-  getIssueTitle,
-  getIssueSuggestion,
-  getIssueAccessibleName,
   getIssueNumber,
   onIssueFocus,
   emptyImageLabel,
@@ -57,9 +51,7 @@ export function ReviewCanvas<IssueType extends ReviewCanvasIssue>({
                 const marker = resolveIssueMarker(annotation);
                 const number = getIssueNumber(issue, index + 1);
                 const active = issue.id === activeIssueId;
-                const title = getIssueTitle(issue);
-                const suggestion = getIssueSuggestion(issue);
-                const accessibleName = title || getIssueAccessibleName(issue, number);
+                const accessibleName = `Issue annotation ${number}`;
                 return (
                   <span className="annotation-item" key={issue.id}>
                     {marker.type === "rect" ? (
@@ -68,22 +60,6 @@ export function ReviewCanvas<IssueType extends ReviewCanvasIssue>({
                         className={`annotation-region ${issue.severity} ${active ? "active" : ""} ${marker.broad ? "broad" : ""}`}
                         style={{ left: `${marker.left}%`, top: `${marker.top}%`, width: `${marker.width}%`, height: `${marker.height}%` }}
                       />
-                    ) : null}
-                    {(title || suggestion) ? (
-                      <button
-                        data-issue-id={issue.id}
-                        aria-label={accessibleName}
-                        title={accessibleName}
-                        className={`annotation-note ${issue.severity} ${active ? "active" : ""}`}
-                        type="button"
-                        onClick={() => onIssueFocus?.(issue)}
-                        onMouseEnter={() => onIssueFocus?.(issue)}
-                        onFocus={() => onIssueFocus?.(issue)}
-                        style={{ left: `${marker.noteX}%`, top: `${marker.noteY}%` }}
-                      >
-                        {title ? <strong>{title}</strong> : null}
-                        {suggestion ? <em>{suggestion}</em> : null}
-                      </button>
                     ) : null}
                     <button
                       data-issue-id={issue.id}

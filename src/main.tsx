@@ -1524,9 +1524,6 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
             issues={visibleAnnotatedIssues}
             activeIssueId={activeIssueId}
             zoom={zoom}
-            getIssueTitle={(issue) => displayIssueTitle(issue, language, dynamic)}
-            getIssueSuggestion={(issue) => localizedIssueText(issue, "suggestion", language, dynamic)}
-            getIssueAccessibleName={(_issue, index) => issueAccessibleName(index, language)}
             getIssueNumber={(issue, fallbackIndex) => annotationIndexByIssueId.get(issue.id) ?? fallbackIndex}
             onIssueFocus={(issue) => setActiveIssueId(issue.id)}
             emptyImageLabel={t("No exported image")}

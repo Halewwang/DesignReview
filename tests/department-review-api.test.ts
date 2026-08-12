@@ -337,9 +337,6 @@ describe("department moderation history", () => {
       frame: { id: frame.id, frameName: frame.frameName, thumbnailUrl: "data:image/png;base64,AA==" },
       issues: visibleIssues,
       zoom: 100,
-      getIssueTitle: () => "Department corrected annotation",
-      getIssueSuggestion: () => "",
-      getIssueAccessibleName: () => "Department corrected annotation",
       getIssueNumber: () => 1,
       emptyImageLabel: "No image"
     }));

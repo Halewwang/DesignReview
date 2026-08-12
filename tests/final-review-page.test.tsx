@@ -326,6 +326,18 @@ describe("final-review public API client", () => {
 });
 
 describe("no-login final-review page", () => {
+  it("keeps issue copy in the evidence list and out of the public image", async () => {
+    const host = await renderPage(api());
+    const imageFrame = host.querySelector(".image-frame");
+    const marker = imageFrame?.querySelector<HTMLButtonElement>(".annotation-pin");
+
+    expect(host.textContent).toContain("Logo contrast");
+    expect(host.textContent).toContain("Increase contrast");
+    expect(imageFrame?.textContent).not.toContain("Logo contrast");
+    expect(imageFrame?.textContent).not.toContain("Increase contrast");
+    expect(marker?.getAttribute("aria-label")).toBe("Issue annotation 1");
+  });
+
   it("shows the approved decorative emblem in the public final-review header", async () => {
     const finalReview = await renderPage(api());
     const emblem = finalReview.querySelector<HTMLImageElement>("img.final-review-brand-logo");

@@ -3970,58 +3970,6 @@ nav button,
   box-shadow: 0 0 0 2px rgba(255,255,255,.78), 0 0 0 6px rgba(0,153,255,.28);
 }
 
-.annotation-note {
-  position: absolute;
-  pointer-events: auto;
-  z-index: 5;
-  width: min(280px, 42%);
-  display: grid;
-  gap: 4px;
-  padding: 8px 10px;
-  color: var(--foreground);
-  background: color-mix(in oklch, var(--background) 82%, transparent);
-  border: 1px solid color-mix(in oklch, var(--accent) 64%, rgba(255,255,255,.26));
-  border-radius: 8px;
-  line-height: 1.28;
-  text-align: left;
-  cursor: pointer;
-  box-shadow: 0 12px 28px rgba(0,0,0,.34);
-  backdrop-filter: blur(12px);
-}
-
-.annotation-note strong,
-.annotation-note em {
-  min-width: 0;
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-}
-
-.annotation-note strong {
-  -webkit-line-clamp: 1;
-  font-size: 12px;
-  font-weight: 820;
-}
-
-.annotation-note em {
-  -webkit-line-clamp: 2;
-  color: var(--muted);
-  font-size: 11px;
-  font-style: normal;
-}
-
-.annotation-note.严重 {
-  border-color: color-mix(in oklch, var(--danger) 68%, rgba(255,255,255,.26));
-}
-
-.annotation-note.active,
-.annotation-note:hover,
-.annotation-note:focus-visible {
-  outline: none;
-  border-color: rgba(255,255,255,.82);
-  background: color-mix(in oklch, var(--surface) 92%, var(--background));
-}
-
 .annotation-pin {
   position: absolute;
   pointer-events: auto;
@@ -7129,7 +7077,6 @@ textarea {
   pointer-events: none;
 }
 
-.final-review-workspace .annotation-note,
 .final-review-workspace .annotation-pin {
   pointer-events: none;
 }

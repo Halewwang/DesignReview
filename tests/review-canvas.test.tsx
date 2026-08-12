@@ -32,9 +32,6 @@ function renderCanvas(overrides: Partial<React.ComponentProps<typeof ReviewCanva
       issues={[rectangleIssue]}
       activeIssueId="issue-1"
       zoom={100}
-      getIssueTitle={() => undefined}
-      getIssueSuggestion={() => "Tighten the spacing"}
-      getIssueAccessibleName={(_, index) => `问题标注 ${index}`}
       getIssueNumber={(_, fallbackIndex) => fallbackIndex}
       onIssueFocus={() => undefined}
       emptyImageLabel="暂无导出图"
@@ -91,12 +88,19 @@ describe("ReviewCanvas", () => {
     expect(html).not.toContain("1. Tighten the spacing");
   });
 
-  it("uses the accessible fallback when no reliable title can be shown", () => {
+  it("keeps issue title and suggestion outside the image while exposing a generic marker name", () => {
     const html = renderCanvas();
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    const imageFrame = host.querySelector(".image-frame");
+    const marker = host.querySelector<HTMLButtonElement>(".annotation-pin");
 
-    expect(html).toContain('aria-label="问题标注 1"');
-    expect(html).not.toContain("未命名问题");
-    expect(html).toContain("Tighten the spacing");
+    expect(imageFrame?.textContent).not.toContain("Spacing issue");
+    expect(imageFrame?.textContent).not.toContain("Tighten the spacing");
+    expect(marker?.getAttribute("aria-label")).toBe("Issue annotation 1");
+    expect(marker?.getAttribute("title")).toBe("Issue annotation 1");
+    expect(marker?.tagName).toBe("BUTTON");
+    expect(marker?.tabIndex).toBe(0);
   });
 
   it("places point markers on the point and does not draw a fake rectangle", () => {
@@ -137,32 +141,37 @@ describe("ReviewCanvas", () => {
     expect(html).not.toContain(">1</button>");
   });
 
-  it("activates an issue when its semantic note or pin button is clicked", async () => {
+  it("activates rectangle and point issues from their numbered marker buttons", async () => {
     const host = document.createElement("div");
     const root = createRoot(host);
     const onIssueFocus = vi.fn();
+    const pointIssue = {
+      ...rectangleIssue,
+      id: "issue-point",
+      annotationSuggestion: { type: "point" as const, xPercent: 68, yPercent: 72 }
+    };
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
     await act(async () => root.render(
       <ReviewCanvas
         frame={frame}
-        issues={[rectangleIssue]}
+        issues={[rectangleIssue, pointIssue]}
         activeIssueId=""
         zoom={100}
-        getIssueTitle={() => "Spacing issue"}
-        getIssueSuggestion={() => "Tighten the spacing"}
-        getIssueAccessibleName={(_, index) => `Issue annotation ${index}`}
         getIssueNumber={(_, fallbackIndex) => fallbackIndex}
         onIssueFocus={onIssueFocus}
         emptyImageLabel="No image"
       />
     ));
 
-    await act(async () => host.querySelector<HTMLButtonElement>(".annotation-note")!.click());
-    await act(async () => host.querySelector<HTMLButtonElement>(".annotation-pin")!.click());
+    expect(host.querySelector(".annotation-note")).toBeNull();
+    const markers = host.querySelectorAll<HTMLButtonElement>(".annotation-pin");
+    expect(markers).toHaveLength(2);
+    await act(async () => markers[0].click());
+    await act(async () => markers[1].click());
 
     expect(onIssueFocus).toHaveBeenNthCalledWith(1, rectangleIssue);
-    expect(onIssueFocus).toHaveBeenNthCalledWith(2, rectangleIssue);
+    expect(onIssueFocus).toHaveBeenNthCalledWith(2, pointIssue);
     await act(async () => root.unmount());
   });
 });

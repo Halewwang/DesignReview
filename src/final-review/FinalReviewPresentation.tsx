@@ -27,8 +27,6 @@ type Translate = (key: FinalReviewCopyKey) => string;
 type CanvasMarker = {
   id: string;
   severity: string;
-  title?: string;
-  suggestion: string;
   annotationSuggestion?: FinalReviewAnnotationShape;
 };
 
@@ -112,15 +110,11 @@ export function ReviewWorkspace({
     ...currentIssues.flatMap((issue) => issue.annotationSuggestion ? [{
         id: issue.id,
         severity: text(issue.severity) || "中等",
-        title: resolveIssueTitle({ title: localized(issue.i18n?.title, language, issue.title), description: localized(issue.i18n?.description, language, issue.description) }, language),
-        suggestion: localized(issue.i18n?.suggestion, language, issue.suggestion),
         annotationSuggestion: issue.annotationSuggestion
       }] : []),
     ...currentFinalAnnotations.map((annotation) => ({
       id: annotation.id,
       severity: annotation.kind === "must_fix" ? "严重" : "建议",
-      title: annotation.kind === "must_fix" ? tr("mustFix") : tr("supplemental"),
-      suggestion: text(annotation.comment),
       annotationSuggestion: annotation.annotation
     }))
   ], [currentFinalAnnotations, currentIssues, language, tr]);
@@ -138,9 +132,6 @@ export function ReviewWorkspace({
         frame={selectedFrame ? { id: selectedFrame.id, frameName: text(selectedFrame.frameName) || tr("frames"), thumbnailUrl: selectedFrame.thumbnailUrl, exportedImageUrl: selectedFrame.exportedImageUrl } : undefined}
         issues={markers}
         zoom={100}
-        getIssueTitle={(item) => item.title}
-        getIssueSuggestion={(item) => item.suggestion}
-        getIssueAccessibleName={(_item, index) => issueAccessibleName(index, language)}
         getIssueNumber={(_item, index) => index}
         emptyImageLabel={tr("noImage")}
         interactiveOverlay={selectedFrame ? <DrawingLayer draft={draft} onDraftChange={setDraft} instruction={tr("canvasInstruction")} /> : undefined}

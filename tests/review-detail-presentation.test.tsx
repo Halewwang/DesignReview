@@ -132,6 +132,29 @@ describe("review issue presentation", () => {
     expect(html).toContain("Annotation 2");
     expect(html).not.toContain("No canvas annotation");
   });
+
+  it("keeps the complete issue copy in the adjacent card", () => {
+    const html = renderToStaticMarkup(
+      <ReviewIssueCard
+        issue={{ id: "issue-copy", severity: "中等", type: "排版规范", mustFix: false }}
+        index={1}
+        annotationIndex={1}
+        title="Headline hierarchy is unclear"
+        accessibleName="Headline hierarchy is unclear"
+        location="Annotation 1"
+        description="The headline competes with the supporting claim."
+        suggestion="Reduce the supporting claim weight."
+        standard="Typography hierarchy"
+        t={(key, values) => key.replace("{index}", String(values?.index ?? ""))}
+        label={(value) => value}
+        onLocate={() => undefined}
+      />
+    );
+
+    expect(html).toContain("Headline hierarchy is unclear");
+    expect(html).toContain("The headline competes with the supporting claim.");
+    expect(html).toContain("Reduce the supporting claim weight.");
+  });
 });
 
 describe("review detail layout and disclosure presentation", () => {
