@@ -340,8 +340,21 @@ describe("AI schema validation", () => {
   });
 
   it("drops annotation suggestions without reliable confidence", () => {
-    expect(normalizeAiReview(reviewWithAnnotation(undefined)).issues[0].annotation_suggestion).toBeUndefined();
-    expect(normalizeAiReview(reviewWithAnnotation(0.79)).issues[0].annotation_suggestion).toBeUndefined();
+    const missingConfidenceIssue = normalizeAiReview(reviewWithAnnotation(undefined)).issues[0];
+    const lowConfidenceIssue = normalizeAiReview(reviewWithAnnotation(0.79)).issues[0];
+
+    expect(missingConfidenceIssue.annotation_suggestion).toBeUndefined();
+    expect(lowConfidenceIssue.annotation_suggestion).toBeUndefined();
+    expect(missingConfidenceIssue).toMatchObject({
+      title: "CTA 不够明确",
+      description: "CTA 与普通文字区分不足",
+      suggestion: "增强 CTA 层级"
+    });
+    expect(lowConfidenceIssue).toMatchObject({
+      title: "CTA 不够明确",
+      description: "CTA 与普通文字区分不足",
+      suggestion: "增强 CTA 层级"
+    });
     expect(normalizeAiReview(reviewWithAnnotation(0.8)).issues[0].annotation_suggestion).toEqual(expect.objectContaining({ confidence: 0.8 }));
   });
 
