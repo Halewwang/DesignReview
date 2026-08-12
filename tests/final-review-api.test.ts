@@ -784,7 +784,7 @@ describe("secure final-review share credentials", () => {
     expect(statements).toEqual([
       expect.objectContaining({ sql: expect.stringContaining("statement_timeout"), values: ["8000"] }),
       expect.objectContaining({ sql: expect.stringContaining("lock_timeout"), values: ["8000"] }),
-      expect.objectContaining({ sql: expect.stringContaining("idle_in_transaction_session_timeout"), values: ["8000"] })
+      expect.objectContaining({ sql: expect.stringContaining("idle_in_transaction_session_timeout"), values: ["60000"] })
     ]);
 
     await expect((storage as any).runPostgresStorageTransaction(sql, async () => {

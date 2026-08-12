@@ -33,6 +33,7 @@ let cachedSql: { url: string; sql: Sql } | undefined;
 let mutationQueue: Promise<unknown> = Promise.resolve();
 let sessionMutationQueue: Promise<unknown> = Promise.resolve();
 const postgresTimeoutMs = 8000;
+const postgresIdleTransactionTimeoutMs = 60_000;
 
 export const createEmptyDb = (): Database => ({
   schemaVersion: CURRENT_DATABASE_SCHEMA_VERSION,
@@ -294,7 +295,7 @@ export async function runPostgresStorageTransaction<T>(
     const timeoutValue = String(postgresTimeoutMs);
     await transactionSql`select set_config('statement_timeout', ${timeoutValue}, true)`;
     await transactionSql`select set_config('lock_timeout', ${timeoutValue}, true)`;
-    await transactionSql`select set_config('idle_in_transaction_session_timeout', ${timeoutValue}, true)`;
+    await transactionSql`select set_config('idle_in_transaction_session_timeout', ${String(postgresIdleTransactionTimeoutMs)}, true)`;
     return operation(transactionSql);
   });
   return result as T;
@@ -306,19 +307,41 @@ export async function mutateDb<T>(mutator: (db: Database) => T | Promise<T>): Pr
   if (url) {
     await ensurePostgresSchema(url);
     const sql = getPostgresClient(url);
-    const transactionResult = await runPostgresStorageTransaction(sql, async (transactionSql) => {
-      await transactionSql`select pg_advisory_xact_lock(hashtext(${storeKey}))`;
-      const rows = await transactionSql`select value from emke_design_review_store where key = ${storeKey} limit 1 for update`;
-      const db = migrateDatabaseForStorage(rows[0]?.value).database;
-      const result = await mutator(db);
-      await transactionSql`
-        insert into emke_design_review_store (key, value, updated_at)
-        values (${storeKey}, ${transactionSql.json(migrateDatabaseForStorage(db).database as postgres.JSONValue)}, now())
-        on conflict (key) do update set value = excluded.value, updated_at = now()
-      `;
-      return result;
-    });
-    return transactionResult as T;
+    const startedAt = Date.now();
+    const timings = { lockMs: 0, readMs: 0, mutateMs: 0, prepareMs: 0, writeMs: 0 };
+    let payload = { tasks: 0, frames: 0, imageCharacters: 0 };
+    try {
+      const transactionResult = await runPostgresStorageTransaction(sql, async (transactionSql) => {
+        let phaseStartedAt = Date.now();
+        await transactionSql`select pg_advisory_xact_lock(hashtext(${storeKey}))`;
+        timings.lockMs = Date.now() - phaseStartedAt;
+        phaseStartedAt = Date.now();
+        const rows = await transactionSql`select value from emke_design_review_store where key = ${storeKey} limit 1 for update`;
+        timings.readMs = Date.now() - phaseStartedAt;
+        const db = migrateDatabaseForStorage(rows[0]?.value).database;
+        phaseStartedAt = Date.now();
+        const result = await mutator(db);
+        timings.mutateMs = Date.now() - phaseStartedAt;
+        phaseStartedAt = Date.now();
+        const persisted = migrateDatabaseForStorage(db).database;
+        payload = databasePayloadSummary(persisted);
+        timings.prepareMs = Date.now() - phaseStartedAt;
+        phaseStartedAt = Date.now();
+        await transactionSql`
+          insert into emke_design_review_store (key, value, updated_at)
+          values (${storeKey}, ${transactionSql.json(persisted as postgres.JSONValue)}, now())
+          on conflict (key) do update set value = excluded.value, updated_at = now()
+        `;
+        timings.writeMs = Date.now() - phaseStartedAt;
+        return result;
+      });
+      const totalMs = Date.now() - startedAt;
+      if (process.env.VERCEL === "1" && totalMs >= 1_000) logDatabaseWrite("review_store_write", totalMs, timings, payload);
+      return transactionResult as T;
+    } catch (error) {
+      logDatabaseWrite("review_store_write_failed", Date.now() - startedAt, timings, payload);
+      throw error;
+    }
   }
   const runMutation = async () => {
     const db = await readJsonDatabase();
@@ -329,6 +352,25 @@ export async function mutateDb<T>(mutator: (db: Database) => T | Promise<T>): Pr
   const result = mutationQueue.then(runMutation, runMutation);
   mutationQueue = result.catch(() => undefined);
   return result;
+}
+
+function databasePayloadSummary(db: Database) {
+  return {
+    tasks: db.tasks.length,
+    frames: db.frames.length,
+    imageCharacters: db.frames.reduce((total, frame) => (
+      total + (frame.exportedImageUrl?.length ?? 0) + (frame.thumbnailUrl?.length ?? 0)
+    ), 0)
+  };
+}
+
+function logDatabaseWrite(
+  event: "review_store_write" | "review_store_write_failed",
+  totalMs: number,
+  timings: { lockMs: number; readMs: number; mutateMs: number; prepareMs: number; writeMs: number },
+  payload: { tasks: number; frames: number; imageCharacters: number }
+) {
+  console.info(JSON.stringify({ event, totalMs, ...timings, ...payload }));
 }
 
 export async function mutateSessions<T>(mutator: (sessions: ReviewSession[]) => T | Promise<T>): Promise<T> {

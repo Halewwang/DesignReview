@@ -4,6 +4,7 @@
   "description": "EMKE internal design review command center",
   "main": "server/index.ts",
   "scripts": {
+    "postinstall": "node scripts/patch-postgres-driver.mjs",
     "dev": "concurrently \"npm:dev:api\" \"npm:dev:web\"",
     "dev:api": "tsx watch server/index.ts",
     "dev:web": "vite --host 0.0.0.0",

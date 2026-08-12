@@ -21,6 +21,8 @@ type UploadDraft = {
   size: number;
 };
 
+export type UploadRequestKeyCache = { signature: string; key: string };
+
 type OptimizedImage = { dataUrl: string; mimeType: string };
 
 type PrepareUploadOptions = {
@@ -122,6 +124,31 @@ export function uploadRequestErrorMessage(status: number, serverMessage: unknown
   if (status === 413 && payloadTooLargeMessage) return payloadTooLargeMessage;
   if (typeof serverMessage === "string" && serverMessage.trim()) return serverMessage;
   return fallback;
+}
+
+export function uploadRequestSignature(context: Record<string, unknown>, drafts: UploadDraft[]) {
+  let hash = 2_166_136_261;
+  const update = (value: string) => {
+    for (let index = 0; index < value.length; index += 1) {
+      hash ^= value.charCodeAt(index);
+      hash = Math.imul(hash, 16_777_619);
+    }
+  };
+  update(JSON.stringify(context));
+  for (const draft of drafts) {
+    update(draft.fileName);
+    update(draft.mimeType);
+    update(String(draft.size));
+    update(draft.dataUrl);
+  }
+  return `${drafts.length}-${hash >>> 0}`;
+}
+
+export function uploadRequestKey(cache: UploadRequestKeyCache | undefined, signature: string): UploadRequestKeyCache {
+  if (cache?.signature === signature) return cache;
+  const random = globalThis.crypto?.randomUUID?.().replaceAll("-", "")
+    ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+  return { signature, key: `upload_${random}` };
 }
 
 async function optimizeImageDataUrl(dataUrl: string, maxCharacters: number, messages: PrepareUploadOptions["messages"]): Promise<OptimizedImage> {

@@ -13,6 +13,7 @@ import { ContentType, IssueModeration, ReviewFrame, ReviewIssue, ReviewJob, Revi
 import { decodeHeaderValue } from "../src/shared/headerEncoding.js";
 import { isClientRole } from "../src/shared/reviewContracts.js";
 import { DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET } from "../src/shared/uploads.js";
+import { clientDatabaseErrorMessage, isTransientDatabaseError } from "./services/databaseErrors.js";
 import { assertCanDeleteTask, assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canDeleteTaskStatus, canViewTask, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
 import { issueSubmissionRound, parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
 import { assertCanAppendOperationReview, executeWorkflowAction, parseOperationReviewInput, parseWorkflowActionInput, resolveOpenDesignReturn, revokeFinalReviewShares, ReviewLifecycleRequestError } from "./services/reviewLifecycle.js";
@@ -433,7 +434,7 @@ app.post("/api/access", async (req, res) => {
     });
     res.json({ session: { token, role, name, userId, expiresAt } });
   } catch (error) {
-    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -495,7 +496,7 @@ app.post("/api/settings/ai-config", async (req, res) => {
     });
     res.json({ aiProvider: withoutSecret(saved) });
   } catch (error) {
-    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -513,7 +514,7 @@ app.get("/api/vis/current", async (_req, res) => {
     const sections = parseMarkdownSections(standard.content);
     res.json({ ...standard, sections, content: standard.content });
   } catch (error) {
-    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -524,7 +525,7 @@ app.post("/api/vis/current", async (req, res) => {
     const sections = parseMarkdownSections(saved.content);
     res.json({ ...saved, sections, content: saved.content });
   } catch (error) {
-    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -599,7 +600,7 @@ app.get("/api/reviews/:id", async (req, res) => {
     directorDecisions: db.directorDecisions.filter((decision) => decision.taskId === task.id).map((decision) => ({ ...decision, submissionRound: decision.submissionRound ?? task.submissionRound ?? 1 })),
     rounds,
     logs: db.logs.filter((item) => item.taskId === task.id),
-    job: latestReviewJob(db.jobs.filter((job) => job.taskId === task.id && job.submissionRound === task.submissionRound))
+    job: safeReviewJob(latestReviewJob(db.jobs.filter((job) => job.taskId === task.id && job.submissionRound === task.submissionRound)))
   });
 });
 
@@ -623,7 +624,7 @@ app.get("/api/reviews/:id/final-share", async (req, res) => {
     return res.json({ share: outcome.result.share });
   } catch (error) {
     if (error instanceof FinalReviewRequestError) return sendFinalReviewError(res, error);
-    return res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    return res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -652,7 +653,7 @@ app.post("/api/reviews/:id/final-share/regenerate", async (req, res) => {
     return res.json(outcome.result);
   } catch (error) {
     if (error instanceof FinalReviewRequestError) return sendFinalReviewError(res, error);
-    return res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    return res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -690,7 +691,7 @@ app.post("/api/reviews/:id/final-share/revoke", async (req, res) => {
     return res.json(outcome.result);
   } catch (error) {
     if (error instanceof FinalReviewRequestError) return sendFinalReviewError(res, error);
-    return res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    return res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -719,7 +720,7 @@ app.post("/api/reviews/:id/final-share/renew", async (req, res) => {
     return res.json(outcome.result);
   } catch (error) {
     if (error instanceof FinalReviewRequestError) return sendFinalReviewError(res, error);
-    return res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    return res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -778,7 +779,7 @@ app.post("/api/reviews/:id/department-issues", async (req, res) => {
     });
     res.status(201).json({ issue });
   } catch (error) {
-    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -846,7 +847,7 @@ app.post("/api/reviews/:id/issues/:issueId/moderations", async (req, res) => {
     });
     res.status(201).json(created);
   } catch (error) {
-    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -857,7 +858,7 @@ app.post("/api/reviews", async (req, res) => {
     assertRole(actor(req).actorRole, ["设计师"], "创建审核任务");
     validateCreateTaskInput(req.body);
   } catch (error) {
-    return res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    return res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
   const task = await mutateDb((db) => {
     const created: ReviewTask = {
@@ -889,7 +890,15 @@ app.post("/api/reviews/upload-images", async (req, res) => {
     assertRole(requestActor.actorRole, ["设计师"], "创建图片审核任务");
     validateCreateUploadTaskInput(req.body);
     const images = normalizeUploadedImages(req.body.images);
+    const requestKey = optionalIdempotencyKey(req);
+    const requestFingerprint = requestKey
+      ? uploadRequestFingerprint("upload_create", requestActor, req.body, images)
+      : undefined;
     const created = await mutateDb((db) => {
+      const replay = requestKey && requestFingerprint
+        ? replayUploadRequest(db, requestKey, requestFingerprint, "upload_create")
+        : undefined;
+      if (replay) return { ...replay, replayed: true };
       const task: ReviewTask = {
         id: uid("task"),
         title: req.body.title.trim(),
@@ -922,13 +931,15 @@ app.post("/api/reviews/upload-images", async (req, res) => {
       db.frames.push(...frames);
       db.logs.unshift({ id: uid("log"), taskId: task.id, ...requestActor, action: `上传 ${frames.length} 张图片并创建审核任务`, createdAt: now() });
       db.logs.unshift({ id: uid("log"), taskId: task.id, ...requestActor, action: "开始 AI 初审", createdAt: now() });
-      const job = enqueueAiReviewJob(db, task, requestActor);
-      return { task, frames, job };
+      const job = enqueueAiReviewJob(db, task, requestActor, requestKey && requestFingerprint
+        ? { requestKey, requestFingerprint, requestKind: "upload_create" }
+        : undefined);
+      return { task, frames, job, replayed: false, shouldDispatch: true };
     });
-    await dispatchAiReviewJob(created.job);
+    if (created.shouldDispatch && created.job.publicationStatus !== "published") await dispatchAiReviewJob(created.job);
     res.status(202).json({ accepted: true, task: created.task, frames: created.frames });
   } catch (error) {
-    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -946,7 +957,7 @@ app.patch("/api/reviews/:id", async (req, res) => {
     });
     res.json(saved);
   } catch (error) {
-    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -968,7 +979,7 @@ app.post("/api/reviews/:id/withdraw", async (req, res) => {
     });
     res.json(saved);
   } catch (error) {
-    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -990,7 +1001,7 @@ app.delete("/api/reviews/:id", async (req, res) => {
     });
     res.json({ ok: true });
   } catch (error) {
-    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -1020,7 +1031,7 @@ app.post("/api/reviews/:id/read-figma", async (req, res) => {
     res.json({ task: updated, frames: structure.frames });
   } catch (error) {
     if (startedReading) await setTaskStatus(req.params.id, "figma_read_failed");
-    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -1044,7 +1055,7 @@ app.post("/api/reviews/:id/select-frames", async (req, res) => {
     await log(req.params.id, req, `选择 ${selectedIds.length} 个 Frame`);
     res.json(frames);
   } catch (error) {
-    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -1082,7 +1093,7 @@ app.post("/api/reviews/:id/start-ai-review", async (req, res) => {
     await dispatchAiReviewJob(current.job);
     res.status(202).json({ accepted: true, task: current.task, frames: selectedFrames });
   } catch (error) {
-    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -1117,7 +1128,7 @@ app.post("/api/reviews/:id/operation-review", async (req, res) => {
     });
     res.status(201).json(created);
   } catch (error) {
-    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -1136,7 +1147,7 @@ app.post("/api/reviews/:id/workflow-actions", async (req, res) => {
     const result = await mutateDb((db) => executeWorkflowAction(db, req.params.id, input, currentActor));
     res.json(result);
   } catch (error) {
-    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -1146,10 +1157,17 @@ app.post("/api/reviews/:id/resubmit", async (req, res) => {
     assertRole(requestActor.actorRole, ["设计师"], "重新提交");
     const existing = await getTask(req.params.id);
     assertTaskActorPermission(req, existing, "重新提交");
-    assertTransition(normalizeAiOnlyStatus(existing.status), ["needs_revision"], "重新提交");
     if (existing.source === "upload") {
       const images = normalizeUploadedImages(req.body.images);
+      const requestKey = optionalIdempotencyKey(req);
+      const requestFingerprint = requestKey
+        ? uploadRequestFingerprint("upload_resubmit", requestActor, { taskId: existing.id }, images)
+        : undefined;
       const created = await mutateDb((db) => {
+        const replay = requestKey && requestFingerprint
+          ? replayUploadRequest(db, requestKey, requestFingerprint, "upload_resubmit", existing.id)
+          : undefined;
+        if (replay) return { ...replay, replayed: true };
         const current = db.tasks.find((item) => item.id === existing.id);
         if (!current) throw new Error("任务不存在");
         assertTransition(normalizeAiOnlyStatus(current.status), ["needs_revision"], "重新提交");
@@ -1175,12 +1193,15 @@ app.post("/api/reviews/:id/resubmit", async (req, res) => {
         db.logs.unshift({ id: uid("log"), taskId: current.id, ...requestActor, action: "重新提交", createdAt: now() });
         db.logs.unshift({ id: uid("log"), taskId: current.id, ...requestActor, action: `上传 ${frames.length} 张图片并重新提交`, createdAt: now() });
         db.logs.unshift({ id: uid("log"), taskId: current.id, ...requestActor, action: "开始 AI 初审", createdAt: now() });
-        const job = enqueueAiReviewJob(db, current, requestActor);
-        return { task: current, frames, job };
+        const job = enqueueAiReviewJob(db, current, requestActor, requestKey && requestFingerprint
+          ? { requestKey, requestFingerprint, requestKind: "upload_resubmit" }
+          : undefined);
+        return { task: current, frames, job, replayed: false, shouldDispatch: true };
       });
-      await dispatchAiReviewJob(created.job);
+      if (created.shouldDispatch && created.job.publicationStatus !== "published") await dispatchAiReviewJob(created.job);
       return res.status(202).json({ accepted: true, task: created.task, frames: created.frames });
     }
+    assertTransition(normalizeAiOnlyStatus(existing.status), ["needs_revision"], "重新提交");
     const figmaUrl = typeof req.body.figmaUrl === "string" && req.body.figmaUrl.trim() ? req.body.figmaUrl.trim() : existing.figmaUrl;
     if (!figmaUrl) throw new Error("任务没有 Figma 项目链接");
     const parsed = parseFigmaUrl(figmaUrl);
@@ -1205,7 +1226,7 @@ app.post("/api/reviews/:id/resubmit", async (req, res) => {
     });
     res.json({ task: updated, frames: structure.frames });
   } catch (error) {
-    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
@@ -1221,11 +1242,13 @@ app.post("/api/reviews/:id/run-ai-review", async (req, res) => {
     const result = await processAiReviewQueueMessage(queueMessageFor(job));
     res.status(result.claimed ? 200 : 202).json(result);
   } catch (error) {
-    res.status(errorStatus(error)).json({ error: errorMessage(error) });
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
-function enqueueAiReviewJob(db: Database, task: ReviewTask, requestActor: RequestActor) {
+type UploadRequestMetadata = Pick<ReviewJob, "requestKey" | "requestFingerprint" | "requestKind">;
+
+function enqueueAiReviewJob(db: Database, task: ReviewTask, requestActor: RequestActor, request?: UploadRequestMetadata) {
   const createdAt = now();
   ensureReviewSubmission(db, task, createdAt);
   db.jobs.forEach((job) => {
@@ -1247,6 +1270,7 @@ function enqueueAiReviewJob(db: Database, task: ReviewTask, requestActor: Reques
     actorName: requestActor.actorName,
     actorRole: requestActor.actorRole,
     actorId: requestActor.actorId,
+    ...request,
     createdAt,
     updatedAt: createdAt
   };
@@ -1320,6 +1344,7 @@ async function markAiReviewPublicationFailed(job: ReviewJob, message: string, re
     }
     currentJob.status = "failed";
     currentJob.stage = "failed";
+    currentJob.publicationStatus = "failed";
     currentJob.error = message;
     currentJob.updatedAt = failedAt;
     currentJob.finishedAt = failedAt;
@@ -1599,6 +1624,12 @@ function latestReviewJob(jobs: ReviewJob[]) {
   ), undefined);
 }
 
+function safeReviewJob(job: ReviewJob | undefined) {
+  if (!job) return undefined;
+  const { publicationToken, requestKey, requestFingerprint, ...safe } = job;
+  return safe;
+}
+
 function isCurrentAiReviewExecution(db: Database, jobId: string, leaseToken: string) {
   const job = db.jobs.find((item) => item.id === jobId);
   if (!job || job.status !== "running" || job.leaseToken !== leaseToken) return false;
@@ -1808,6 +1839,91 @@ function normalizeUploadedImages(images: any[]) {
   return normalized;
 }
 
+class UploadRequestConflictError extends Error {}
+
+function optionalIdempotencyKey(req: express.Request) {
+  const key = req.header("idempotency-key")?.trim();
+  if (!key) return undefined;
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(key)) throw new Error("提交标识不合法");
+  return key;
+}
+
+function uploadRequestFingerprint(
+  kind: "upload_create" | "upload_resubmit",
+  requestActor: RequestActor,
+  input: Record<string, unknown>,
+  images: Array<{ fileName: string; mimeType: string; dataUrl: string }>
+) {
+  const normalizedInput = kind === "upload_create"
+    ? {
+        title: String(input.title ?? "").trim(),
+        contentType: input.contentType,
+        description: String(input.description ?? ""),
+        priority: input.priority ?? "普通"
+      }
+    : { taskId: input.taskId };
+  return crypto.createHash("sha256").update(JSON.stringify({
+    kind,
+    actor: requestActor.actorId ?? requestActor.actorName,
+    input: normalizedInput,
+    images: images.map((image) => ({
+      fileName: image.fileName,
+      mimeType: image.mimeType,
+      digest: crypto.createHash("sha256").update(image.dataUrl).digest("hex")
+    }))
+  })).digest("hex");
+}
+
+function replayUploadRequest(
+  db: Database,
+  requestKey: string,
+  requestFingerprint: string,
+  requestKind: "upload_create" | "upload_resubmit",
+  expectedTaskId?: string
+) {
+  const job = db.jobs.find((item) => item.requestKey === requestKey);
+  if (!job) return undefined;
+  if (
+    job.requestFingerprint !== requestFingerprint ||
+    job.requestKind !== requestKind ||
+    (expectedTaskId && job.taskId !== expectedTaskId)
+  ) {
+    throw new UploadRequestConflictError("提交内容已变化，请重新提交");
+  }
+  const task = db.tasks.find((item) => item.id === job.taskId);
+  if (!task) throw new Error("任务不存在");
+  let shouldDispatch = false;
+  if (
+    job.publicationStatus === "failed" &&
+    job.status === "failed" &&
+    task.status === "ai_review_failed" &&
+    task.submissionRound === job.submissionRound &&
+    latestReviewJob(db.jobs.filter((item) => item.taskId === job.taskId && item.submissionRound === job.submissionRound))?.id === job.id
+  ) {
+    const retriedAt = now();
+    job.status = "queued";
+    job.stage = "queued";
+    job.publicationStatus = "publishing";
+    job.publicationToken = crypto.randomUUID();
+    job.updatedAt = retriedAt;
+    delete job.finishedAt;
+    delete job.error;
+    task.status = "ai_reviewing";
+    task.updatedAt = retriedAt;
+    shouldDispatch = true;
+    db.logs.unshift({
+      id: uid("log"),
+      taskId: task.id,
+      actorName: job.actorName,
+      actorRole: job.actorRole,
+      action: "重新发布 AI 初审后台任务",
+      createdAt: retriedAt
+    });
+  }
+  const frames = db.frames.filter((frame) => frame.taskId === job.taskId && frame.submissionRound === job.submissionRound);
+  return { task, frames, job, shouldDispatch };
+}
+
 function maxUploadDataUrlCharacters() {
   const configured = Number(process.env.MAX_UPLOAD_DATA_URL_CHARACTERS ?? DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET);
   return Number.isSafeInteger(configured) && configured > 0 ? configured : DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET;
@@ -1973,9 +2089,11 @@ function approximately(value: number, expected: number) {
 }
 
 function errorStatus(error: unknown) {
+  if (error instanceof UploadRequestConflictError) return 409;
   if (error instanceof ReviewIssueRequestError) return error.status;
   if (error instanceof ReviewLifecycleRequestError) return error.status;
   if (error instanceof FinalReviewRequestError) return error.status;
+  if (isTransientDatabaseError(error)) return 503;
   const message = errorMessage(error);
   if (message.includes("持久数据库")) return 503;
   if (message.includes("AI 后台任务发布失败")) return 503;
@@ -1994,6 +2112,10 @@ function errorStatus(error: unknown) {
   return 500;
 }
 
+function clientErrorMessage(error: unknown) {
+  return clientDatabaseErrorMessage(error) ?? errorMessage(error);
+}
+
 function withoutSecret(config: ReturnType<typeof getAiProviderConfig>) {
   const { apiKey, ...safe } = config;
   return safe;
@@ -2002,6 +2124,20 @@ function withoutSecret(config: ReturnType<typeof getAiProviderConfig>) {
 function safeAiProviderConfig() {
   return withoutSecret(getAiProviderConfig());
 }
+
+app.use((error: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  const status = errorStatus(error);
+  const message = clientErrorMessage(error);
+  console.error(JSON.stringify({
+    event: "api_request_failed",
+    method: req.method,
+    path: req.path,
+    status,
+    error: message,
+    requestId: req.header("x-vercel-id") ?? undefined
+  }));
+  res.status(status).json({ error: message });
+});
 
 if (process.env.NODE_ENV !== "test" && process.env.VERCEL !== "1") {
   app.listen(port, () => {

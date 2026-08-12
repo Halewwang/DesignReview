@@ -10,6 +10,7 @@ import type {
   Role
 } from "../types.js";
 import { issueSubmissionRound, resolveEffectiveIssues } from "./reviewIssues.js";
+import { isTransientDatabaseError } from "./databaseErrors.js";
 
 export const DEVELOPMENT_FINAL_REVIEW_LINK_SECRET = "development-only-final-review-secret-change-me";
 const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
@@ -620,6 +621,7 @@ export function finalReviewErrorBody(error: FinalReviewRequestError) {
 
 export function asFinalReviewError(error: unknown) {
   if (error instanceof FinalReviewRequestError) return error;
+  if (isTransientDatabaseError(error)) return new FinalReviewRequestError("终审服务暂时不可用，请稍后重试", 503, "unavailable");
   return new FinalReviewRequestError("终审请求失败", 500);
 }
 

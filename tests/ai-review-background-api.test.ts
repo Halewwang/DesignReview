@@ -4,7 +4,7 @@ import path from "node:path";
 import { DuplicateMessageError } from "@vercel/queue";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { app, processAiReviewQueueMessage, recoverPersistedAiReviewJobs, startLocalAiReviewWorker } from "../server/index";
-import { mutateDb, readDb } from "../server/db";
+import { createEmptyDb, mutateDb, readDb } from "../server/db";
 import { startTestApiServer } from "./helpers/testApiServer";
 
 const { sendQueueMessage } = vi.hoisted(() => ({
@@ -70,7 +70,7 @@ afterAll(async () => {
   await testApi.close();
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   testTempDir = fs.mkdtempSync(path.join(os.tmpdir(), "emke-ai-background-"));
   process.env.REVIEWS_DB_PATH = path.join(testTempDir, "reviews.json");
   process.env.AI_CONFIG_PATH = path.join(testTempDir, "ai-config.json");
@@ -87,6 +87,7 @@ beforeEach(() => {
   delete process.env.AI_REVIEW_PROVIDER_TIMEOUT_MS;
   sendQueueMessage.mockReset();
   sendQueueMessage.mockResolvedValue({ messageId: "queue-message" });
+  await mutateDb((db) => Object.assign(db, createEmptyDb()));
 });
 
 afterEach(() => {
@@ -343,6 +344,41 @@ describe("automatic AI review worker", () => {
     expect(db.jobs.find((job) => job.taskId === upload.body.task.id)).toMatchObject({ publicationStatus: "published", publishedAt: expect.any(String) });
   });
 
+  it("does not publish a second queue message when the same upload request is replayed in flight", async () => {
+    process.env.AI_REVIEW_QUEUE_MODE = "vercel";
+    delete process.env.AI_REVIEW_DISABLE_BACKGROUND;
+    let finishPublish: (result: { messageId: string }) => void = () => {};
+    const pendingPublish = new Promise<{ messageId: string }>((resolve) => { finishPublish = resolve; });
+    sendQueueMessage
+      .mockImplementationOnce(() => pendingPublish)
+      .mockResolvedValue({ messageId: "unexpected-second-message" });
+    const requestKey = "inflight-upload-replay-0001";
+    const request = async () => testApi.request
+      .post("/api/reviews/upload-images")
+      .set(designerHeaders)
+      .set("Idempotency-Key", requestKey)
+      .send({
+        title: "In-flight upload replay",
+        contentType: "官网 Banner",
+        images: [{ fileName: "hero.png", mimeType: "image/png", dataUrl: "data:image/png;base64,AA==" }]
+      });
+
+    const firstPromise = request();
+    while (sendQueueMessage.mock.calls.length < 1) await new Promise((resolve) => setTimeout(resolve, 1));
+    const replayPromise = request();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const callsWhileFirstPublishPending = sendQueueMessage.mock.calls.length;
+    finishPublish({ messageId: "first-message" });
+    const [first, replay] = await Promise.all([firstPromise, replayPromise]);
+
+    expect(replay.status).toBe(202);
+    expect(first.status).toBe(202);
+    expect(first.body.task.id).toBe(replay.body.task.id);
+    expect(callsWhileFirstPublishPending).toBe(1);
+    expect(sendQueueMessage).toHaveBeenCalledTimes(1);
+    expect((await readDb()).jobs[0]).toMatchObject({ publicationStatus: "published", publishedAt: expect.any(String) });
+  }, 10_000);
+
   it("reclaims and republishes an interrupted publication after its claim expires", async () => {
     const created = await createUpload("Expired publication claim");
     const job = (await readDb()).jobs.find((item) => item.taskId === created.body.task.id)!;
@@ -504,6 +540,47 @@ describe("automatic AI review worker", () => {
     const db = await readDb();
     expect(db.tasks[0]).toMatchObject({ status: "ai_review_failed", submissionRound: 1 });
     expect(db.jobs[0]).toMatchObject({ status: "failed", stage: "failed", error: expect.stringContaining("queue unavailable") });
+  });
+
+  it("retries the same persisted upload request after a queue publication failure", async () => {
+    process.env.AI_REVIEW_QUEUE_MODE = "vercel";
+    delete process.env.AI_REVIEW_DISABLE_BACKGROUND;
+    sendQueueMessage
+      .mockRejectedValueOnce(new Error("queue unavailable"))
+      .mockResolvedValueOnce({ messageId: "retry-message" });
+    const requestKey = "queue-publication-retry-0001";
+    const payload = {
+      title: "Queue retry with same request",
+      contentType: "官网 Banner",
+      images: [{ fileName: "hero.png", mimeType: "image/png", dataUrl: "data:image/png;base64,iVBORw0KGgo=" }]
+    };
+
+    const first = await testApi.request
+      .post("/api/reviews/upload-images")
+      .set(designerHeaders)
+      .set("Idempotency-Key", requestKey)
+      .send(payload);
+    const retry = await testApi.request
+      .post("/api/reviews/upload-images")
+      .set(designerHeaders)
+      .set("Idempotency-Key", requestKey)
+      .send(payload);
+
+    expect(first.status).toBe(503);
+    expect(retry.status).toBe(202);
+    expect(retry.body.task.id).toBe((await readDb()).tasks[0].id);
+    expect(sendQueueMessage).toHaveBeenCalledTimes(2);
+    const db = await readDb();
+    expect(db.tasks).toHaveLength(1);
+    expect(db.tasks[0].status).toBe("ai_reviewing");
+    expect(db.jobs).toHaveLength(1);
+    expect(db.jobs[0]).toMatchObject({
+      requestKey,
+      status: "queued",
+      stage: "queued",
+      publicationStatus: "published",
+      publishedAt: expect.any(String)
+    });
   });
 
   it("accepts only one concurrent retry for the same failed review round", async () => {

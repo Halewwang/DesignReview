@@ -27,7 +27,7 @@ import { detectPreferredLanguage, languageLabel, localizeDynamicText, type Langu
 import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
 import { accessCodeForRoleSelection, normalizeStoredSession, type StoredSession } from "./shared/session";
 import { applyTheme, persistTheme, readStoredTheme, type Theme } from "./shared/theme";
-import { DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET, partitionImageFiles, prepareUploadImageDrafts, uploadRequestErrorMessage, validateImageFiles } from "./shared/uploads";
+import { DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET, partitionImageFiles, prepareUploadImageDrafts, uploadRequestErrorMessage, uploadRequestKey, uploadRequestSignature, validateImageFiles, type UploadRequestKeyCache } from "./shared/uploads";
 import { buildVisOutline, countVisOutlineNodes, filterVisOutline, findVisOutlineNode, hasVisOutlineNodes, resolveVisExpandedChapterKeys, type VisDisplaySection } from "./shared/visDisplay";
 import { clearUploadDraftState, validateFigmaReviewUrl } from "./shared/newTaskForm";
 import type { ClientRole as Role, ReviewStatus } from "./shared/reviewContracts";
@@ -1055,6 +1055,7 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [figmaFieldError, setFigmaFieldError] = useState("");
+  const uploadRequestKeyRef = useRef<UploadRequestKeyCache | undefined>(undefined);
   const maxUploadImages = Number(health?.maxUploadImagesPerTask ?? 9);
   const maxUploadDataUrlCharacters = Number(health?.maxUploadDataUrlCharacters ?? DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET);
   const submitReason = !form.title.trim()
@@ -1086,12 +1087,16 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
         if (images.length > maxUploadImages) throw new Error(t("A task can include at most {count} images", { count: maxUploadImages }));
         const preparedImages = await prepareUploadImageDrafts(images, uploadPreparationOptions(maxUploadDataUrlCharacters, t));
         setImages(preparedImages);
+        const body = {
+          ...form,
+          images: preparedImages.map(({ fileName, mimeType, dataUrl }) => ({ fileName, mimeType, dataUrl }))
+        };
+        const signature = uploadRequestSignature({ kind: "upload_create", ...form }, preparedImages);
+        uploadRequestKeyRef.current = uploadRequestKey(uploadRequestKeyRef.current, signature);
         const response = await api<{ task: Task }>("/api/reviews/upload-images", session, {
           method: "POST",
-          body: {
-            ...form,
-            images: preparedImages.map(({ fileName, mimeType, dataUrl }) => ({ fileName, mimeType, dataUrl }))
-          },
+          body,
+          idempotencyKey: uploadRequestKeyRef.current.key,
           payloadTooLargeMessage: t("The images exceed the online submission limit. Reduce the image count and try again.")
         });
         onDetail(response.task.id);
@@ -1102,6 +1107,7 @@ function NewTask({ session, onBack, onFrames, onDetail }: { session: Session; on
       await api(`/api/reviews/${task.id}/read-figma`, session, { method: "POST" });
       onFrames(task.id);
     } catch (err) {
+      if ((err as { status?: number }).status === 409) uploadRequestKeyRef.current = undefined;
       setError(err instanceof Error ? err.message : t("Create failed"));
       if (createdTaskId) onFrames(createdTaskId);
     } finally {
@@ -1382,6 +1388,7 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
   const [error, setError] = useState("");
   const [resubmitBusy, setResubmitBusy] = useState(false);
   const uploadResubmitInputRef = useRef<HTMLInputElement>(null);
+  const uploadResubmitRequestKeyRef = useRef<UploadRequestKeyCache | undefined>(undefined);
   const roundData = selectReviewRoundData({
     selectedRound,
     taskSubmissionRound: detailData?.task.submissionRound,
@@ -1465,13 +1472,18 @@ function ReviewDetail({ session, taskId, onFrames, onDashboard }: { session: Ses
       });
       const images = await Promise.all(accepted.map((file) => readImageDraft(file, t("Image read failed"))));
       const preparedImages = await prepareUploadImageDrafts(images, uploadPreparationOptions(maxUploadDataUrlCharacters, t));
+      const body = { images: preparedImages.map(({ fileName, mimeType, dataUrl }) => ({ fileName, mimeType, dataUrl })) };
+      const signature = uploadRequestSignature({ kind: "upload_resubmit", taskId }, preparedImages);
+      uploadResubmitRequestKeyRef.current = uploadRequestKey(uploadResubmitRequestKeyRef.current, signature);
       await api(`/api/reviews/${taskId}/resubmit`, session, {
         method: "POST",
-        body: { images: preparedImages.map(({ fileName, mimeType, dataUrl }) => ({ fileName, mimeType, dataUrl })) },
+        body,
+        idempotencyKey: uploadResubmitRequestKeyRef.current.key,
         payloadTooLargeMessage: t("The images exceed the online submission limit. Reduce the image count and try again.")
       });
       reload();
     } catch (err) {
+      if ((err as { status?: number }).status === 409) uploadResubmitRequestKeyRef.current = undefined;
       setError(err instanceof Error ? err.message : t("Resubmit failed"));
     } finally {
       setResubmitBusy(false);
@@ -2247,8 +2259,9 @@ function uploadPreparationOptions(maxDataUrlCharacters: number, t: (key: string,
   };
 }
 
-async function api<T>(url: string, session: Session, options: { method?: string; body?: unknown; payloadTooLargeMessage?: string } = {}): Promise<T> {
+async function api<T>(url: string, session: Session, options: { method?: string; body?: unknown; payloadTooLargeMessage?: string; idempotencyKey?: string } = {}): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (options.idempotencyKey) headers["Idempotency-Key"] = options.idempotencyKey;
   if (session.token) headers.Authorization = `Bearer ${session.token}`;
   if (session.accessCode) {
     headers["x-access-code"] = encodeHeaderValue(session.accessCode);

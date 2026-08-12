@@ -26,7 +26,7 @@ function contrastRatio(first: string, second: string) {
   return (values[0] + 0.05) / (values[1] + 0.05);
 }
 
-async function renderNewTask() {
+async function renderNewTask(uploadResponseStatus = 200) {
   localStorage.setItem("emke-session", JSON.stringify({
     token: "designer-token",
     role: "设计师",
@@ -41,6 +41,12 @@ async function renderNewTask() {
     if (String(input) === "/api/health") {
       return new Response(JSON.stringify({ maxUploadImagesPerTask: 9 }), {
         status: 200,
+        headers: { "Content-Type": "application/json" }
+      });
+    }
+    if (String(input) === "/api/reviews/upload-images") {
+      return new Response(JSON.stringify(uploadResponseStatus === 202 ? { task: { id: "created-task" } } : { error: "数据库暂时不可用，请稍后重试" }), {
+        status: uploadResponseStatus,
         headers: { "Content-Type": "application/json" }
       });
     }
@@ -114,6 +120,33 @@ describe("review material uploads", () => {
     expect(cards[0].querySelector("strong")?.getAttribute("title")).toBe(longName);
     expect(cards[0].querySelector(".upload-preview-meta")?.textContent).toContain("2 KB");
     expect(cards[0].querySelector<HTMLButtonElement>("button")?.getAttribute("aria-label")).toContain(longName);
+  });
+
+  it("reuses one submission key when the same upload is retried after a temporary database failure", async () => {
+    await renderNewTask(503);
+    const title = document.querySelector<HTMLInputElement>('.basic-information input[required]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(title, "Retry-safe review");
+      title.dispatchEvent(new Event("input", { bubbles: true }));
+      title.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await uploadFiles([new File([new Uint8Array(2_048)], "retry.png", { type: "image/png" })]);
+    const submit = document.querySelector<HTMLButtonElement>('form button[type="submit"]')!;
+
+    await act(async () => {
+      submit.click();
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 30));
+    });
+    await act(async () => {
+      submit.click();
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 30));
+    });
+
+    const uploadCalls = vi.mocked(fetch).mock.calls.filter(([input]) => String(input) === "/api/reviews/upload-images");
+    expect(uploadCalls).toHaveLength(2);
+    const keys = uploadCalls.map(([, init]) => (init?.headers as Record<string, string>)["Idempotency-Key"]);
+    expect(keys[0]).toMatch(/^[A-Za-z0-9_-]{16,128}$/);
+    expect(keys[1]).toBe(keys[0]);
   });
 
   it.each([

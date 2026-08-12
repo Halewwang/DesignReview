@@ -70,7 +70,7 @@ afterAll(async () => {
   await testApi.close();
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "emke-api-storage-"));
   process.env.REVIEWS_DB_PATH = path.join(tempDir, "reviews.json");
   process.env.AI_CONFIG_PATH = path.join(tempDir, "ai-config.json");
@@ -85,6 +85,7 @@ beforeEach(() => {
   delete process.env.AI_REVIEW_BACKGROUND_DELAY_MS;
   delete process.env.REVIEW_ADMIN_ACCESS_CODE;
   delete process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH;
+  await mutateDb((db) => Object.assign(db, createEmptyDb()));
 });
 
 afterEach(async () => {
@@ -636,6 +637,68 @@ describe("API validation and health", () => {
     });
   });
 
+  it("replays the same upload creation request without creating a duplicate task or job", async () => {
+    process.env.AI_REVIEW_DISABLE_BACKGROUND = "1";
+    const payload = {
+      title: "Idempotent upload review",
+      contentType: "官网 Banner",
+      images: [{
+        fileName: "hero.png",
+        mimeType: "image/png",
+        dataUrl: "data:image/png;base64,iVBORw0KGgo="
+      }]
+    };
+    const requestKey = "upload-create-request-0001";
+
+    const first = await testRequest()
+      .post("/api/reviews/upload-images")
+      .set(designerHeaders)
+      .set("Idempotency-Key", requestKey)
+      .send(payload);
+    const replay = await testRequest()
+      .post("/api/reviews/upload-images")
+      .set(designerHeaders)
+      .set("Idempotency-Key", requestKey)
+      .send(payload);
+
+    expect(first.status).toBe(202);
+    expect(replay.status).toBe(202);
+    expect(replay.body.task.id).toBe(first.body.task.id);
+    expect(replay.body.frames.map((frame: { id: string }) => frame.id)).toEqual(first.body.frames.map((frame: { id: string }) => frame.id));
+    const db = await readDb();
+    expect(db.tasks.filter((task) => task.title === payload.title)).toHaveLength(1);
+    expect(db.jobs.filter((job) => job.requestKey === requestKey)).toHaveLength(1);
+  });
+
+  it("rejects reuse of an upload request key with different content", async () => {
+    process.env.AI_REVIEW_DISABLE_BACKGROUND = "1";
+    const requestKey = "upload-create-request-0002";
+    const first = await testRequest()
+      .post("/api/reviews/upload-images")
+      .set(designerHeaders)
+      .set("Idempotency-Key", requestKey)
+      .send({
+        title: "Original upload request",
+        contentType: "官网 Banner",
+        images: [{ fileName: "hero.png", mimeType: "image/png", dataUrl: "data:image/png;base64,AA==" }]
+      });
+    const conflict = await testRequest()
+      .post("/api/reviews/upload-images")
+      .set(designerHeaders)
+      .set("Idempotency-Key", requestKey)
+      .send({
+        title: "Changed upload request",
+        contentType: "官网 Banner",
+        images: [{ fileName: "other.png", mimeType: "image/png", dataUrl: "data:image/png;base64,BB==" }]
+      });
+
+    expect(first.status).toBe(202);
+    expect(conflict.status).toBe(409);
+    expect(conflict.body).toEqual({ error: "提交内容已变化，请重新提交" });
+    const db = await readDb();
+    expect(db.jobs.filter((job) => job.requestKey === requestKey)).toHaveLength(1);
+  });
+
   it("retries failed upload-based AI reviews without requiring Figma data", async () => {
     await mutateDb((db) => {
       db.tasks.push({
@@ -765,6 +828,51 @@ describe("API validation and health", () => {
     const db = await readDb();
     expect(db.results.filter((result) => result.taskId === taskId).map((result) => result.submissionRound)).toEqual([1, 2]);
     expect(db.frames.filter((frame) => frame.taskId === taskId).map((frame) => frame.frameName)).toEqual(["round-1.png", "round-2.jpg"]);
+  });
+
+  it("replays the same upload resubmission without advancing the round twice", async () => {
+    process.env.AI_REVIEW_DISABLE_BACKGROUND = "1";
+    await mutateDb((db) => {
+      db.tasks.push({
+        id: "task_idempotent_resubmit",
+        title: "Idempotent resubmit",
+        contentType: "官网 Banner",
+        description: "",
+        source: "upload",
+        status: "needs_revision",
+        priority: "普通",
+        submitterName: "Hale",
+        submitterId: "Hale",
+        submitterRole: "设计师",
+        createdAt: "2026-08-12T00:00:00.000Z",
+        updatedAt: "2026-08-12T00:00:00.000Z",
+        submissionRound: 1
+      });
+    });
+    const requestKey = "upload-resubmit-request-0001";
+    const payload = {
+      images: [{ fileName: "round-2.png", mimeType: "image/png", dataUrl: "data:image/png;base64,CC==" }]
+    };
+
+    const first = await testRequest()
+      .post("/api/reviews/task_idempotent_resubmit/resubmit")
+      .set(designerHeaders)
+      .set("Idempotency-Key", requestKey)
+      .send(payload);
+    const replay = await testRequest()
+      .post("/api/reviews/task_idempotent_resubmit/resubmit")
+      .set(designerHeaders)
+      .set("Idempotency-Key", requestKey)
+      .send(payload);
+
+    expect(first.status).toBe(202);
+    expect(replay.status).toBe(202);
+    expect(replay.body.task).toMatchObject({ id: "task_idempotent_resubmit", submissionRound: 2 });
+    expect(replay.body.frames.map((frame: { id: string }) => frame.id)).toEqual(first.body.frames.map((frame: { id: string }) => frame.id));
+    const db = await readDb();
+    expect(db.tasks.find((task) => task.id === "task_idempotent_resubmit")?.submissionRound).toBe(2);
+    expect(db.frames.filter((frame) => frame.taskId === "task_idempotent_resubmit" && frame.submissionRound === 2)).toHaveLength(1);
+    expect(db.jobs.filter((job) => job.requestKey === requestKey)).toHaveLength(1);
   });
 
   it("does not advance the round when upload resubmit validation fails", async () => {
