@@ -37,7 +37,8 @@ import { clearUploadDraftState } from "./shared/newTaskForm";
 import type { ClientRole as Role, ReviewStatus } from "./shared/reviewContracts";
 import { ReviewAuditDisclosure, ReviewCanvas, ReviewIssueCard } from "./review/ReviewCanvas";
 import { buildIssueAnnotationIndex, issueAccessibleName, issueLocationLabel, resolveIssueTitle, visibleAnnotatedIssuesForFrame } from "./review/issuePresentation";
-import { DepartmentReviewPanel } from "./review/DepartmentReviewPanel";
+import { EvidenceIssueComposer, EvidenceIssueControls, IssueModerationHistory, type EvidenceIssueModeration } from "./review/EvidenceIssueActions";
+import { canMutateEvidenceIssues } from "./review/evidenceIssuePermissions";
 import { FinalSharePanel } from "./review/FinalSharePanel";
 import { selectRoundShare } from "./review/finalSharePresentation";
 import { createInternalReviewActions, type InternalFinalShare, type InternalReviewRequest } from "./review/internalReviewApi";
@@ -107,7 +108,7 @@ type Issue = {
   };
   mustFix: boolean;
   resolutionStatus: string;
-  origin?: "ai" | "department" | "final";
+  origin?: "ai" | "department" | "operation" | "final";
   annotationProvenance?: "department_moderation";
   excluded?: boolean;
   createdAt?: string;
@@ -139,6 +140,7 @@ type IssueModeration = {
   before?: Record<string, unknown>;
   after?: Record<string, unknown>;
   actorName: string;
+  actorRole?: Role;
   createdAt: string;
 };
 type Detail = {
@@ -500,6 +502,15 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Width": "宽度",
     "Height": "高度",
     "Department issue action failed": "部门问题操作失败",
+    "Issue action failed": "问题操作失败",
+    "Add issue": "新增问题",
+    "Point selected on the image": "已在图片上选择问题点",
+    "Add an issue with or without a canvas annotation": "可添加图片标注，也可只新增问题。",
+    "Issue moderation history": "问题调整记录",
+    "No moderation history": "暂无问题调整记录",
+    "Close": "关闭",
+    "Add issue point on image": "点击图片添加问题点",
+    "Change at least one issue field": "请至少修改一个问题字段",
     "Historical rounds are read-only": "历史版本仅供查看",
     "Business actions are read-only for administrators": "管理员仅可查看业务审核，不能执行审核操作。",
     "Workflow action failed": "流程操作失败",
@@ -1295,6 +1306,7 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
   const [metaDraft, setMetaDraft] = useState({ title: "" });
   const [issueFilters, setIssueFilters] = useState<IssueFilters>({ frameName: "", type: "", severity: "", resolutionStatus: "", mustFixOnly: false });
   const [activeIssueId, setActiveIssueId] = useState("");
+  const [issueComposer, setIssueComposer] = useState<{ frameId?: string; annotation?: { type: "point"; xPercent: number; yPercent: number } }>();
   const [error, setError] = useState("");
   const [resubmitBusy, setResubmitBusy] = useState(false);
   const uploadResubmitInputRef = useRef<HTMLInputElement>(null);
@@ -1304,9 +1316,10 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
     taskSubmissionRound: detailData?.task.submissionRound,
     availableRounds: detailData?.rounds,
     results: detailData?.results ?? [],
-    issues: detailData?.issues ?? []
+    issues: detailData?.effectiveIssues ?? detailData?.issues ?? []
   });
   const { rounds, currentRound, result, issues } = roundData;
+  const activeIssues = issues.filter((issue) => !issue.excluded);
   const frames = filterReviewFramesByRound(detailData?.frames ?? [], currentRound).filter((frame) => frame.selected || frame.exportedImageUrl || frame.thumbnailUrl);
   const activeFrame = frames.find((frame) => frame.id === activeFrameId) ?? frames[0];
   const roundOperationReviews = (detailData?.operationReviews ?? []).filter((review) => review.submissionRound === currentRound);
@@ -1321,6 +1334,7 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
   const annotationIndexByIssueId = buildIssueAnnotationIndex(issues);
   const visibleAnnotatedIssues = visibleAnnotatedIssuesForFrame(filteredIssues, activeFrame);
   const viewingCurrentRound = currentRound === (detailData?.task.submissionRound ?? currentRound);
+  const canMutateIssues = detailData ? canMutateEvidenceIssues(session.role, detailData.task.status, detailData.task.submissionRound, currentRound) : false;
   const aiReviewing = detailData?.task.status === "ai_reviewing" && viewingCurrentRound;
   const reviewJob = detailData?.job;
   const maxUploadImages = Number(health?.maxUploadImages ?? health?.maxUploadImagesPerTask ?? 9);
@@ -1347,6 +1361,7 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
     setActiveIssueId(next.activeIssueId);
     setIssueFilters(next.issueFilters);
     setEditingMeta(false);
+    setIssueComposer(undefined);
   }
 
   useEffect(() => {
@@ -1511,7 +1526,7 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
       <DecisionStrip
         status={detailData.task.status}
         score={result?.totalScore}
-        mustFixCount={issues.filter((issue) => issue.mustFix).length}
+        mustFixCount={activeIssues.filter((issue) => issue.mustFix).length}
         round={currentRound}
         primaryAction={<CurrentRoundBusinessActions submissionRound={detailData.task.submissionRound} selectedRound={currentRound}>{primaryAction}</CurrentRoundBusinessActions>}
         overflow={<CurrentRoundBusinessActions submissionRound={detailData.task.submissionRound} selectedRound={currentRound}><WorkflowUtilityActions secondaryAction={secondaryAction} reload={reload} canWithdraw={canWithdraw} withdrawTask={withdrawTask} canDelete={canDelete} deleteTask={deleteTask} t={t} /></CurrentRoundBusinessActions>}
@@ -1523,7 +1538,7 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
         submissionRound={detailData.task.submissionRound}
         selectedRound={currentRound}
         openReturn={openReturn}
-        hasMustFix={issues.some((issue) => issue.mustFix)}
+        hasMustFix={activeIssues.some((issue) => issue.mustFix)}
         actions={internalReviewActions}
         onChanged={reload}
         t={t}
@@ -1552,10 +1567,23 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
             <div className="panel-head"><h3>{t("Evidence and issues")}</h3><span>{filteredIssues.length}/{issues.length}</span></div>
             <IssueFilterBar filters={issueFilters} onChange={setIssueFilters} frames={frames} rounds={rounds} selectedRound={selectedRound} onRoundChange={changeRound} />
             <div className="review-list-scroll">
-              {filteredIssues.map((issue, index) => <IssueCard issue={issue} index={index + 1} annotationIndex={annotationIndexByIssueId.get(issue.id)} active={issue.id === activeIssueId} onFocus={() => setActiveIssueId(issue.id)} onLocate={() => locateIssue(issue)} key={issue.id} />)}
+              {filteredIssues.map((issue, index) => <IssueCard issue={issue} index={index + 1} annotationIndex={annotationIndexByIssueId.get(issue.id)} active={issue.id === activeIssueId} onFocus={() => setActiveIssueId(issue.id)} onLocate={() => locateIssue(issue)} issueActions={(
+                <EvidenceIssueControls
+                  role={session.role}
+                  status={detailData.task.status}
+                  submissionRound={detailData.task.submissionRound}
+                  selectedRound={currentRound}
+                  issue={issue}
+                  actions={internalReviewActions}
+                  onChanged={reload}
+                  t={t}
+                  label={label}
+                />
+              )} key={`${issue.id}:${session.role}:${detailData.task.status}:${currentRound}`} />)}
               {issues.length === 0 && <p className="meta">{t("No issue records yet.")}</p>}
               {issues.length > 0 && filteredIssues.length === 0 && <div className="lane-empty">{t("No issues match the current filters")}</div>}
             </div>
+            {canMutateIssues ? <div className="evidence-issue-add-row"><button className="primary" type="button" onClick={() => setIssueComposer({})}>{t("Add issue")}</button></div> : null}
           </section>
         </aside>
         <div className="review-evidence-region">
@@ -1583,31 +1611,25 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
             activeIssueId={activeIssueId}
             zoom={zoom}
             getIssueNumber={(issue, fallbackIndex) => annotationIndexByIssueId.get(issue.id) ?? fallbackIndex}
+            getIssueAccessibleName={(issue, number) => `${issueAccessibleName(number, language)}${issue.excluded ? ` · ${t("Excluded")}` : ""}`}
             onIssueFocus={(issue) => setActiveIssueId(issue.id)}
+            onImagePointCreate={canMutateIssues && activeFrame ? (point) => setIssueComposer({ frameId: activeFrame.id, annotation: { type: "point", ...point } }) : undefined}
+            imagePointCreateLabel={t("Add issue point on image")}
             emptyImageLabel={t("No exported image")}
           />
         </div>
         <section className="review-audit-region" aria-label={t("Supporting history")}>
-          <ReviewAuditDisclosure title={t("Department issue review")} count={(detailData.effectiveIssues ?? []).filter((issue) => (issue.submissionRound ?? 1) === currentRound).length}>
-            <DepartmentReviewPanel
-              role={session.role}
-              status={detailData.task.status}
+          <ReviewAuditDisclosure title={t("Issue moderation history")} count={(detailData.issueModerations ?? []).filter((item) => item.submissionRound === currentRound).length}>
+            <IssueModerationHistory
               submissionRound={detailData.task.submissionRound}
               selectedRound={currentRound}
-              frames={frames}
-              baseIssues={detailData.baseIssues ?? []}
-              effectiveIssues={detailData.effectiveIssues ?? []}
-              issueModerations={detailData.issueModerations ?? []}
-              aiResult={result}
-              actions={internalReviewActions}
-              onChanged={reload}
+              moderations={(detailData.issueModerations ?? []) as EvidenceIssueModeration[]}
               t={t}
               label={label}
-              language={language}
             />
           </ReviewAuditDisclosure>
           <ReviewAuditDisclosure title={t("Dimension evidence")} count={Object.keys(result?.dimensionScores ?? {}).length} defaultOpen>
-            <ScorePanel result={result} status={detailData.task.status} issues={issues} />
+            <ScorePanel result={result} status={detailData.task.status} issues={activeIssues} />
           </ReviewAuditDisclosure>
           <ReviewAuditDisclosure title={t("Operations supplemental reviews")} count={roundOperationReviews.length} defaultOpen>
             <section className="panel operation-review-panel">
@@ -1644,6 +1666,20 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
           </ReviewAuditDisclosure>
         </section>
       </section>
+      {issueComposer && canMutateIssues ? (
+        <EvidenceIssueComposer
+          key={`${issueComposer.frameId ?? "none"}:${issueComposer.annotation?.xPercent ?? "none"}:${issueComposer.annotation?.yPercent ?? "none"}`}
+          open
+          frames={frames}
+          initialFrameId={issueComposer.frameId}
+          initialAnnotation={issueComposer.annotation}
+          actions={internalReviewActions}
+          onChanged={reload}
+          onClose={() => setIssueComposer(undefined)}
+          t={t}
+          label={label}
+        />
+      ) : null}
     </main>
   );
 }
@@ -1811,7 +1847,7 @@ function ScorePanel({ result, status, issues = [] }: { result: any; status?: Rev
   );
 }
 
-function IssueCard({ issue, index, annotationIndex, active, onFocus, onLocate }: { issue: Issue; index: number; annotationIndex?: number; active?: boolean; onFocus?: () => void; onLocate: () => void }) {
+function IssueCard({ issue, index, annotationIndex, active, onFocus, onLocate, issueActions }: { issue: Issue; index: number; annotationIndex?: number; active?: boolean; onFocus?: () => void; onLocate: () => void; issueActions?: React.ReactNode }) {
   const { t, label, dynamic, language } = useI18n();
   const title = displayIssueTitle(issue, language, dynamic);
   return (
@@ -1830,6 +1866,7 @@ function IssueCard({ issue, index, annotationIndex, active, onFocus, onLocate }:
       description={localizedIssueText(issue, "description", language, dynamic)}
       suggestion={localizedIssueText(issue, "suggestion", language, dynamic)}
       standard={localizedIssueText(issue, "relatedStandardSection", language, dynamic)}
+      issueActions={issueActions}
       active={active}
       onFocus={onFocus}
       onLocate={onLocate}

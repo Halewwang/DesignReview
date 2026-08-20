@@ -3,7 +3,7 @@ import { now, uid } from "../db.js";
 import type { FinalReviewShare, ReviewReturn, ReviewStatus, Role, WorkflowAction } from "../types.js";
 import { WORKFLOW_ACTIONS } from "../types.js";
 import { createFinalReviewShareRecord } from "./finalReviewShare.js";
-import { assertCanSubmitDepartmentReview } from "./reviewIssues.js";
+import { assertCanSubmitDepartmentReview, assertCanSubmitOperationsReview } from "./reviewIssues.js";
 import { assertProjectWritable } from "./recycleBin.js";
 
 export type WorkflowActor = {
@@ -90,6 +90,7 @@ export function executeWorkflowAction(
       assertWorkflowRole(workflowActor.actorRole, "运营", "提交运营审核");
       assertStage(task.status, "operation_review");
       if (openReturn) throw conflict("请先完成当前审核补充");
+      assertCanSubmitOperationsReview(db.issues, db.issueModerations, task.id, task.submissionRound);
       task.status = "final_review";
       task.updatedAt = changedAt;
       const finalReviewShare = ensureFinalReviewShare(db, task.id, task.submissionRound, changedAt);
@@ -157,6 +158,9 @@ export function executeWorkflowAction(
       assertSupplementCompleter(workflowActor.actorRole, task.status, openReturn);
       const resumeStage = openReturn.resumeStage;
       if (!resumeStage) throw conflict("审核补充缺少恢复阶段");
+      if (resumeStage === "final_review") {
+        assertCanSubmitOperationsReview(db.issues, db.issueModerations, task.id, task.submissionRound);
+      }
       const finalReviewShare = resumeStage === "final_review"
         ? requireLinkedPausedFinalReviewShare(db, task.id, task.submissionRound, openReturn)
         : undefined;

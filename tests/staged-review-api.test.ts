@@ -651,6 +651,65 @@ describe("server-owned staged workflow actions", () => {
     expect(db.jobs).toEqual(before.jobs);
   });
 
+  it("keeps a final-review operations supplement paused until active must-fix issues are excluded", async () => {
+    await seed("operation_review", { operationSupplement: true, mustFix: true });
+
+    const blocked = await actionHeaders(operationsHeaders).send({
+      action: "complete_review_supplement",
+      submissionRound: 2
+    });
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error).toContain("必须修改");
+    expect((await readDb() as any).reviewReturns[0].status).toBe("open");
+    expect((await readDb() as any).finalReviewShares[0].status).toBe("paused");
+
+    const excluded = await testRequest()
+      .post("/api/reviews/lifecycle-task/issues/current-issue/moderations")
+      .set(operationsHeaders)
+      .send({ submissionRound: 2, action: "exclude", reason: "运营确认该必改项不适用于本渠道" });
+    expect(excluded.status).toBe(201);
+
+    const completed = await actionHeaders(operationsHeaders).send({
+      action: "complete_review_supplement",
+      submissionRound: 2
+    });
+    expect(completed.status).toBe(200);
+    expect(completed.body.task.status).toBe("final_review");
+    expect((await readDb() as any).reviewReturns[0].status).toBe("resolved");
+    expect((await readDb() as any).finalReviewShares[0].status).toBe("active");
+  });
+
+  it("allows a final-review operations supplement to finish after a moderation removes must-fix", async () => {
+    await seed("operation_review", { operationSupplement: true, mustFix: true });
+
+    const blocked = await actionHeaders(operationsHeaders).send({
+      action: "complete_review_supplement",
+      submissionRound: 2
+    });
+    expect(blocked.status).toBe(409);
+
+    const updated = await testRequest()
+      .post("/api/reviews/lifecycle-task/issues/current-issue/moderations")
+      .set(operationsHeaders)
+      .send({
+        submissionRound: 2,
+        action: "update",
+        reason: "运营确认此项为优化建议，不要求阻断终审",
+        changes: { mustFix: false }
+      });
+    expect(updated.status).toBe(201);
+    expect(updated.body.effectiveIssue).toMatchObject({ id: "current-issue", excluded: false, mustFix: false });
+
+    const completed = await actionHeaders(operationsHeaders).send({
+      action: "complete_review_supplement",
+      submissionRound: 2
+    });
+    expect(completed.status).toBe(200);
+    expect(completed.body.task.status).toBe("final_review");
+    expect((await readDb() as any).reviewReturns[0].status).toBe("resolved");
+    expect((await readDb() as any).finalReviewShares[0].status).toBe("active");
+  });
+
   it("refuses to complete a final-review supplement unless the linked original share is the only paused current-round share", () => {
     const share = (id: string, status: "active" | "paused") => ({
       id,

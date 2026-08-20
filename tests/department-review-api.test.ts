@@ -420,8 +420,8 @@ describe("department moderation history", () => {
 });
 
 describe("department moderation boundaries", () => {
-  it("allows only department reviewers during department review", async () => {
-    for (const roleHeaders of [designerHeaders, operationHeaders, adminHeaders]) {
+  it("allows only the current stage owner to mutate during department review", async () => {
+    for (const roleHeaders of [designerHeaders, adminHeaders]) {
       const add = await testRequest()
         .post("/api/reviews/department-task/department-issues")
         .set(roleHeaders)
@@ -433,6 +433,14 @@ describe("department moderation boundaries", () => {
       expect(add.status).toBe(403);
       expect(moderation.status).toBe(403);
     }
+    expect((await testRequest()
+      .post("/api/reviews/department-task/department-issues")
+      .set(operationHeaders)
+      .send(validDepartmentIssue())).status).toBe(409);
+    expect((await testRequest()
+      .post("/api/reviews/department-task/issues/issue-ai-current/moderations")
+      .set(operationHeaders)
+      .send({ submissionRound: 2, action: "exclude", reason: "wrong stage" })).status).toBe(409);
 
     await seedDepartmentTask("operation_review");
     expect((await testRequest()
@@ -591,6 +599,142 @@ describe("department moderation boundaries", () => {
         ...validDepartmentIssue(),
         annotationSuggestion: { type: "point", xPercent: coordinate, yPercent: 50 }
       })).toThrow("有限数值");
+    }
+  });
+});
+
+describe("stage-owned evidence issue operations", () => {
+  it("lets operations add a current-round evidence point during operations review with an auditable role", async () => {
+    await seedDepartmentTask("operation_review");
+    const updatedAtBefore = (await readDb()).tasks.find((item) => item.id === "department-task")!.updatedAt;
+
+    const response = await testRequest()
+      .post("/api/reviews/department-task/department-issues")
+      .set(operationHeaders)
+      .send({
+        ...validDepartmentIssue(),
+        reason: "运营补充渠道表达问题",
+        title: "Operations evidence issue",
+        annotationSuggestion: { type: "point", xPercent: 31.25, yPercent: 62.5 }
+      });
+
+    expect(response.status).toBe(201);
+    expect(response.body.issue).toMatchObject({
+      origin: "operation",
+      authorName: "Owen",
+      authorRole: "运营",
+      relatedStandardSource: "运营审核",
+      annotationSuggestion: {
+        type: "point",
+        xPercent: 31.25,
+        yPercent: 62.5,
+        source: "manual"
+      }
+    });
+    expect((await readDb()).logs).toContainEqual(expect.objectContaining({
+      actorName: "Owen",
+      actorRole: "运营",
+      action: expect.stringContaining("运营补充渠道表达问题")
+    }));
+    expect(Date.parse((await readDb()).tasks.find((item) => item.id === "department-task")!.updatedAt)).toBeGreaterThan(Date.parse(updatedAtBefore));
+  });
+
+  it("lets operations add evidence without a canvas annotation", async () => {
+    await seedDepartmentTask("operation_review");
+
+    const response = await testRequest()
+      .post("/api/reviews/department-task/department-issues")
+      .set(operationHeaders)
+      .send({
+        ...validDepartmentIssue(),
+        frameId: undefined,
+        annotationSuggestion: undefined,
+        reason: "运营直接补充列表问题",
+        title: "List-only operations issue"
+      });
+
+    expect(response.status).toBe(201);
+    expect(response.body.issue).toMatchObject({
+      origin: "operation",
+      title: "List-only operations issue",
+      authorRole: "运营"
+    });
+    expect(response.body.issue).not.toHaveProperty("frameId");
+    expect(response.body.issue).not.toHaveProperty("annotationSuggestion");
+  });
+
+  it("lets operations update, exclude, and restore current-round issues while preserving every reason", async () => {
+    await seedDepartmentTask("operation_review");
+    const request = (body: Record<string, unknown>) => testRequest()
+      .post("/api/reviews/department-task/issues/issue-ai-current/moderations")
+      .set(operationHeaders)
+      .send({ submissionRound: 2, ...body });
+
+    expect((await request({
+      action: "update",
+      reason: "运营确认标题需要面向渠道",
+      changes: { title: "Channel-facing title" }
+    })).status).toBe(201);
+    expect((await request({ action: "exclude", reason: "运营确认该问题不适用于本渠道" })).status).toBe(201);
+    expect((await request({ action: "restore", reason: "运营复核后恢复该问题" })).status).toBe(201);
+
+    const db = await readDb();
+    expect(db.issueModerations).toEqual([
+      expect.objectContaining({ action: "update", reason: "运营确认标题需要面向渠道", actorName: "Owen", actorRole: "运营" }),
+      expect.objectContaining({ action: "exclude", reason: "运营确认该问题不适用于本渠道", actorName: "Owen", actorRole: "运营" }),
+      expect.objectContaining({ action: "restore", reason: "运营复核后恢复该问题", actorName: "Owen", actorRole: "运营" })
+    ]);
+    const detail = await testRequest().get("/api/reviews/department-task").set(operationHeaders);
+    expect(detail.body.issues.find((item: any) => item.id === "issue-ai-current")).toMatchObject({
+      title: "Channel-facing title",
+      excluded: false
+    });
+  });
+
+  it("blocks operations from advancing while an active must-fix issue remains", async () => {
+    await seedDepartmentTask("operation_review");
+    const blocked = await testRequest()
+      .post("/api/reviews/department-task/workflow-actions")
+      .set(operationHeaders)
+      .send({ submissionRound: 2, action: "submit_operations" });
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error).toContain("必须修改");
+
+    expect((await testRequest()
+      .post("/api/reviews/department-task/issues/issue-ai-current/moderations")
+      .set(operationHeaders)
+      .send({ submissionRound: 2, action: "exclude", reason: "运营确认不适用于本渠道" })).status).toBe(201);
+    const advanced = await testRequest()
+      .post("/api/reviews/department-task/workflow-actions")
+      .set(operationHeaders)
+      .send({ submissionRound: 2, action: "submit_operations" });
+    expect(advanced.status).toBe(200);
+    expect(advanced.body.task.status).toBe("final_review");
+  });
+
+  it("requires the actor role to own the current review stage and keeps designers and administrators read-only", async () => {
+    const operationDuringDepartment = await testRequest()
+      .post("/api/reviews/department-task/department-issues")
+      .set(operationHeaders)
+      .send(validDepartmentIssue());
+    expect(operationDuringDepartment.status).toBe(409);
+
+    await seedDepartmentTask("operation_review");
+    const departmentDuringOperations = await testRequest()
+      .post("/api/reviews/department-task/department-issues")
+      .set(departmentHeaders)
+      .send(validDepartmentIssue());
+    expect(departmentDuringOperations.status).toBe(409);
+
+    for (const readOnlyHeaders of [designerHeaders, adminHeaders]) {
+      expect((await testRequest()
+        .post("/api/reviews/department-task/department-issues")
+        .set(readOnlyHeaders)
+        .send(validDepartmentIssue())).status).toBe(403);
+      expect((await testRequest()
+        .post("/api/reviews/department-task/issues/issue-ai-current/moderations")
+        .set(readOnlyHeaders)
+        .send({ submissionRound: 2, action: "exclude", reason: "not allowed" })).status).toBe(403);
     }
   });
 });

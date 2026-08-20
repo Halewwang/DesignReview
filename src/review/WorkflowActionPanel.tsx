@@ -181,14 +181,14 @@ function WorkflowActionPanelState({
         {departmentSupplement ? <button className="primary" data-action="complete-department-supplement" type="button" disabled={Boolean(busyAction)} onClick={() => runAction("complete_review_supplement")}>{t("Complete department supplement")}</button> : null}
         {normalOperationsReview ? (
           <>
-            <button className="primary" data-action="submit-operations" type="button" disabled={Boolean(busyAction)} onClick={() => runAction("submit_operations")}>{t("Submit to final review")}</button>
+            <button className="primary" data-action="submit-operations" type="button" disabled={Boolean(busyAction) || hasMustFix} onClick={() => runAction("submit_operations")}>{t("Submit to final review")}</button>
             <button data-action="request-department" type="button" disabled={Boolean(busyAction) || !reason.trim()} onClick={() => runAction("request_review_supplement", reason.trim())}>{t("Request department supplement")}</button>
             <button data-action="return-designer" type="button" disabled={Boolean(busyAction) || !reason.trim()} onClick={() => runAction("request_design_revision", reason.trim())}>{t("Return to designer")}</button>
           </>
         ) : null}
-        {operationsSupplement ? <button className="primary" data-action="complete-operations-supplement" type="button" disabled={Boolean(busyAction)} onClick={() => runAction("complete_review_supplement")}>{t("Complete operations supplement")}</button> : null}
+        {operationsSupplement ? <button className="primary" data-action="complete-operations-supplement" type="button" disabled={Boolean(busyAction) || hasMustFix} onClick={() => runAction("complete_review_supplement")}>{t("Complete operations supplement")}</button> : null}
       </div>
-      {hasMustFix && normalDepartmentReview ? <p className="error-inline">{t("Resolve or return all must-fix issues before submitting")}</p> : null}
+      {hasMustFix && (normalDepartmentReview || normalOperationsReview || operationsSupplement) ? <p className="error-inline">{t("Resolve or return all must-fix issues before submitting")}</p> : null}
       {error ? <div className="error" role="alert">{error}</div> : null}
     </section>
   );

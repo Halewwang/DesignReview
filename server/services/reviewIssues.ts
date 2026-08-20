@@ -2,7 +2,7 @@ import type { Annotation, IssueModeration, ReviewIssue } from "../types.js";
 import { DEPARTMENT_ANNOTATION_PROVENANCE, type AnnotationProvenance } from "../../src/shared/reviewContracts.js";
 
 export type EffectiveReviewIssue = ReviewIssue & {
-  origin: "ai" | "department" | "final";
+  origin: "ai" | "department" | "operation" | "final";
   excluded: boolean;
   annotationProvenance?: AnnotationProvenance;
 };
@@ -85,11 +85,30 @@ export function assertCanSubmitDepartmentReview(
   taskId: string,
   submissionRound: number
 ) {
+  assertNoActiveMustFixIssues(baseIssues, moderations, taskId, submissionRound, "运营审核");
+}
+
+export function assertCanSubmitOperationsReview(
+  baseIssues: ReviewIssue[],
+  moderations: IssueModeration[],
+  taskId: string,
+  submissionRound: number
+) {
+  assertNoActiveMustFixIssues(baseIssues, moderations, taskId, submissionRound, "终审");
+}
+
+function assertNoActiveMustFixIssues(
+  baseIssues: ReviewIssue[],
+  moderations: IssueModeration[],
+  taskId: string,
+  submissionRound: number,
+  targetStage: string
+) {
   const currentIssues = baseIssues.filter((issue) => (
     issue.taskId === taskId && issueSubmissionRound(issue) === submissionRound
   ));
   if (activeEffectiveIssues(currentIssues, moderations).some((issue) => issue.mustFix)) {
-    throw new ReviewIssueRequestError("仍有有效的必须修改问题，不能提交运营审核", 409);
+    throw new ReviewIssueRequestError(`仍有有效的必须修改问题，不能提交${targetStage}`, 409);
   }
 }
 

@@ -1082,10 +1082,11 @@ app.post("/api/reviews/:id/final-share/renew", async (req, res) => {
 app.post("/api/reviews/:id/department-issues", async (req, res) => {
   try {
     const requestActor = actor(req);
-    assertRole(requestActor.actorRole, ["部门负责人"], "新增部门审核问题");
+    assertRole(requestActor.actorRole, ["部门负责人", "运营"], "新增审核问题");
+    const issueActorRole = requestActor.actorRole === "运营" ? "运营" : "部门负责人";
     const input = parseDepartmentIssueInput(req.body);
     const issue = await mutateDb((db) => {
-      const task = departmentReviewTask(db, req.params.id, input.submissionRound);
+      const task = evidenceIssueTask(db, req.params.id, input.submissionRound, issueActorRole);
       const frame = input.frameId
         ? currentSelectedFrame(db, task, input.frameId)
         : undefined;
@@ -1106,7 +1107,7 @@ app.post("/api/reviews/:id/department-issues", async (req, res) => {
         frameName: frame?.frameName,
         description: input.description,
         suggestion: input.suggestion,
-        relatedStandardSource: "部门审核",
+        relatedStandardSource: issueActorRole === "运营" ? "运营审核" : "部门审核",
         relatedStandardSection: "",
         mustFix: input.mustFix,
         resolutionStatus: "新增问题",
@@ -1116,18 +1117,19 @@ app.post("/api/reviews/:id/department-issues", async (req, res) => {
           frameId: frame?.id,
           source: "manual"
         } : undefined,
-        origin: "department",
+        origin: issueActorRole === "运营" ? "operation" : "department",
         authorName: requestActor.actorName,
-        authorRole: "部门负责人",
+        authorRole: issueActorRole,
         createdAt
       };
       if (createdIssue.annotationSuggestion) createdIssue.annotationSuggestion.issueId = createdIssue.id;
       db.issues.push(createdIssue);
+      task.updatedAt = createdAt;
       db.logs.unshift({
         id: uid("log"),
         taskId: task.id,
         ...requestActor,
-        action: `新增部门审核问题：${input.reason}`,
+        action: `新增${issueActorRole === "运营" ? "运营" : "部门"}审核问题：${input.reason}`,
         createdAt
       });
       return createdIssue;
@@ -1141,10 +1143,11 @@ app.post("/api/reviews/:id/department-issues", async (req, res) => {
 app.post("/api/reviews/:id/issues/:issueId/moderations", async (req, res) => {
   try {
     const requestActor = actor(req);
-    assertRole(requestActor.actorRole, ["部门负责人"], "调整部门审核问题");
+    assertRole(requestActor.actorRole, ["部门负责人", "运营"], "调整审核问题");
+    const issueActorRole = requestActor.actorRole === "运营" ? "运营" : "部门负责人";
     const input = parseIssueModerationInput(req.body);
     const created = await mutateDb((db) => {
-      const task = departmentReviewTask(db, req.params.id, input.submissionRound);
+      const task = evidenceIssueTask(db, req.params.id, input.submissionRound, issueActorRole);
       const baseIssue = db.issues.find((issue) => (
         issue.id === req.params.issueId && issue.taskId === task.id && issueSubmissionRound(issue) === task.submissionRound
       ));
@@ -1186,15 +1189,16 @@ app.post("/api/reviews/:id/issues/:issueId/moderations", async (req, res) => {
         before: stateBefore,
         after: stateAfter,
         actorName: requestActor.actorName,
-        actorRole: "部门负责人",
+        actorRole: issueActorRole,
         createdAt: now()
       };
       db.issueModerations.push(moderation);
+      task.updatedAt = moderation.createdAt;
       db.logs.unshift({
         id: uid("log"),
         taskId: task.id,
         ...requestActor,
-        action: `部门问题调整 ${input.action}：${input.reason}`,
+        action: `${issueActorRole === "运营" ? "运营" : "部门"}问题调整 ${input.action}：${input.reason}`,
         createdAt: moderation.createdAt
       });
       const effectiveIssue = resolveEffectiveIssues([baseIssue], [...existingModerations, moderation])[0];
@@ -2387,11 +2391,12 @@ function effectiveIssuesForTask(db: Database, task: ReviewTask) {
   return resolveEffectiveIssues(displayBaseline, taskIssueModerations(db, task.id));
 }
 
-function departmentReviewTask(db: Database, taskId: string, submissionRound: number) {
+function evidenceIssueTask(db: Database, taskId: string, submissionRound: number, actorRole: Role) {
   const task = db.tasks.find((item) => item.id === taskId);
   if (!task) throw new ReviewIssueRequestError("任务不存在", 404);
   assertProjectWritable(task);
-  if (normalizeAiOnlyStatus(task.status, task.aiTotalScore) !== "department_review") {
+  const expectedStatus = actorRole === "运营" ? "operation_review" : "department_review";
+  if (normalizeAiOnlyStatus(task.status, task.aiTotalScore) !== expectedStatus) {
     throw new ReviewIssueRequestError("审核阶段已变化，请刷新后重试", 409);
   }
   if (task.submissionRound !== submissionRound) {

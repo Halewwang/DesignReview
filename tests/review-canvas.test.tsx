@@ -103,6 +103,19 @@ describe("ReviewCanvas", () => {
     expect(marker?.tabIndex).toBe(0);
   });
 
+  it("retains an excluded annotation as a subdued, locatable marker", () => {
+    const html = renderCanvas({ issues: [{ ...rectangleIssue, excluded: true }] });
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    const marker = host.querySelector<HTMLButtonElement>(".annotation-pin.excluded");
+    const region = host.querySelector(".annotation-region.excluded");
+
+    expect(marker).toBeTruthy();
+    expect(region).toBeTruthy();
+    expect(marker?.getAttribute("data-issue-id")).toBe("issue-1");
+    expect(marker?.getAttribute("aria-label")).toBe("Issue annotation 1 (excluded)");
+  });
+
   it("places point markers on the point and does not draw a fake rectangle", () => {
     const pointIssue = {
       ...rectangleIssue,
@@ -172,6 +185,94 @@ describe("ReviewCanvas", () => {
 
     expect(onIssueFocus).toHaveBeenNthCalledWith(1, rectangleIssue);
     expect(onIssueFocus).toHaveBeenNthCalledWith(2, pointIssue);
+    await act(async () => root.unmount());
+  });
+
+  it("creates a normalized point from the actual displayed image box at every zoom level", async () => {
+    for (const geometry of [
+      { left: 100, top: 50, width: 800, height: 400, clientX: 300, clientY: 150 },
+      { left: 100, top: 50, width: 1600, height: 800, clientX: 500, clientY: 250 }
+    ]) {
+      const host = document.createElement("div");
+      const root = createRoot(host);
+      const onImagePointCreate = vi.fn();
+      await act(async () => root.render(
+        <ReviewCanvas
+          frame={frame}
+          issues={[]}
+          zoom={geometry.width === 800 ? 100 : 200}
+          getIssueNumber={(_, fallbackIndex) => fallbackIndex}
+          onImagePointCreate={onImagePointCreate}
+          emptyImageLabel="No image"
+        />
+      ));
+      const image = host.querySelector<HTMLImageElement>(".image-frame img")!;
+      const createTarget = host.querySelector<HTMLButtonElement>(".annotation-create-target")!;
+      image.getBoundingClientRect = () => ({
+        x: geometry.left,
+        y: geometry.top,
+        left: geometry.left,
+        top: geometry.top,
+        right: geometry.left + geometry.width,
+        bottom: geometry.top + geometry.height,
+        width: geometry.width,
+        height: geometry.height,
+        toJSON: () => ({})
+      });
+      await act(async () => createTarget.dispatchEvent(new MouseEvent("click", {
+        bubbles: true,
+        detail: 1,
+        clientX: geometry.clientX,
+        clientY: geometry.clientY
+      })));
+
+      expect(onImagePointCreate).toHaveBeenCalledWith({ xPercent: 25, yPercent: 25 });
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("creates a centered point from keyboard activation without stealing marker interaction", async () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const onImagePointCreate = vi.fn();
+    const onIssueFocus = vi.fn();
+    const pointIssue = {
+      ...rectangleIssue,
+      id: "issue-point",
+      annotationSuggestion: { type: "point" as const, xPercent: 68, yPercent: 72 }
+    };
+    await act(async () => root.render(
+      <ReviewCanvas
+        frame={frame}
+        issues={[pointIssue]}
+        zoom={175}
+        getIssueNumber={(_, fallbackIndex) => fallbackIndex}
+        onIssueFocus={onIssueFocus}
+        onImagePointCreate={onImagePointCreate}
+        emptyImageLabel="No image"
+      />
+    ));
+    const image = host.querySelector<HTMLImageElement>(".image-frame img")!;
+    const createTarget = host.querySelector<HTMLButtonElement>(".annotation-create-target")!;
+    const marker = host.querySelector<HTMLButtonElement>(".annotation-pin")!;
+    image.getBoundingClientRect = () => ({
+      x: 100,
+      y: 50,
+      left: 100,
+      top: 50,
+      right: 1500,
+      bottom: 750,
+      width: 1400,
+      height: 700,
+      toJSON: () => ({})
+    });
+
+    await act(async () => createTarget.click());
+    expect(onImagePointCreate).toHaveBeenCalledWith({ xPercent: 50, yPercent: 50 });
+    await act(async () => marker.click());
+    expect(onIssueFocus).toHaveBeenCalledWith(pointIssue);
+    expect(onImagePointCreate).toHaveBeenCalledTimes(1);
+
     await act(async () => root.unmount());
   });
 });

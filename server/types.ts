@@ -168,7 +168,7 @@ export type ReviewIssue = {
   mustFix: boolean;
   resolutionStatus: "待解决" | "疑似已解决" | "仍未解决" | "新增问题" | "无法判断";
   annotationSuggestion?: Annotation;
-  origin?: "ai" | "department" | "final";
+  origin?: "ai" | "department" | "operation" | "final";
   authorName?: string;
   authorRole?: Role | "终审人员";
   createdAt: string;
@@ -184,7 +184,7 @@ export type IssueModeration = {
   before: IssueModerationSnapshot;
   after: IssueModerationSnapshot;
   actorName: string;
-  actorRole: "部门负责人";
+  actorRole: "部门负责人" | "运营";
   createdAt: string;
 };
 

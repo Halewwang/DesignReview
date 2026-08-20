@@ -446,6 +446,72 @@ describe("internal staged-review role controls", () => {
     expect(administrator).not.toContain("Return to designer");
   });
 
+  it("blocks both stage owners from advancing while active must-fix issues remain", () => {
+    const department = renderToStaticMarkup(
+      <WorkflowActionPanel role="部门负责人" status="department_review" submissionRound={2} selectedRound={2} hasMustFix actions={noOpActions} onChanged={() => undefined} t={interpolate} />
+    );
+    const operations = renderToStaticMarkup(
+      <WorkflowActionPanel role="运营" status="operation_review" submissionRound={2} selectedRound={2} hasMustFix actions={noOpActions} onChanged={() => undefined} t={interpolate} />
+    );
+    expect(department).toMatch(/data-action="submit-department"[^>]*disabled/);
+    expect(operations).toMatch(/data-action="submit-operations"[^>]*disabled/);
+    expect(operations).toContain("Resolve or return all must-fix issues before submitting");
+  });
+
+  it("blocks an operations supplement from returning to final review while an active must-fix issue remains", () => {
+    const html = renderToStaticMarkup(
+      <WorkflowActionPanel
+        role="运营"
+        status="operation_review"
+        submissionRound={2}
+        selectedRound={2}
+        openReturn={{
+          id: "return-final-supplement",
+          kind: "review_supplement",
+          fromStage: "final_review",
+          targetStage: "operation_review",
+          resumeStage: "final_review",
+          reason: "Add channel context",
+          status: "open"
+        }}
+        hasMustFix
+        actions={noOpActions}
+        onChanged={() => undefined}
+        t={interpolate}
+      />
+    );
+
+    expect(html).toMatch(/data-action="complete-operations-supplement"[^>]*disabled/);
+    expect(html).toContain("Resolve or return all must-fix issues before submitting");
+  });
+
+  it("allows an operations supplement to resume final review once no active must-fix issue remains", () => {
+    const html = renderToStaticMarkup(
+      <WorkflowActionPanel
+        role="运营"
+        status="operation_review"
+        submissionRound={2}
+        selectedRound={2}
+        openReturn={{
+          id: "return-final-supplement",
+          kind: "review_supplement",
+          fromStage: "final_review",
+          targetStage: "operation_review",
+          resumeStage: "final_review",
+          reason: "Add channel context",
+          status: "open"
+        }}
+        hasMustFix={false}
+        actions={noOpActions}
+        onChanged={() => undefined}
+        t={interpolate}
+      />
+    );
+
+    expect(html).toMatch(/data-action="complete-operations-supplement"(?![^>]*disabled)/);
+    expect(html).not.toContain("Resolve or return all must-fix issues before submitting");
+  });
+
   it.each(["设计师", "部门负责人", "运营", "管理员"] as const)("keeps historical rounds read-only for %s", (role) => {
     const html = workflowMarkup(role, role === "部门负责人" ? "department_review" : "operation_review", 1);
     expect(html).toContain("Historical rounds are read-only");
@@ -1042,7 +1108,11 @@ describe("final share panel", () => {
 describe("detail integration and localized copy", () => {
   it("mounts the three panels, reads selected rounds, filters reviews by round, and includes Chinese copy for every new English key", () => {
     const mainSource = readFileSync(resolve(process.cwd(), "src/main.tsx"), "utf8");
-    expect(mainSource).toContain("<DepartmentReviewPanel");
+    expect(mainSource).not.toContain("<DepartmentReviewPanel");
+    expect(mainSource).toContain("<EvidenceIssueControls");
+    expect(mainSource).toContain("<EvidenceIssueComposer");
+    expect(mainSource).toContain("<IssueModerationHistory");
+    expect(mainSource).not.toContain("department-add-issue-form");
     expect(mainSource).toContain("<WorkflowActionPanel");
     expect(mainSource).toContain("<FinalSharePanel");
     expect(mainSource).toContain("?round=${selectedRound}");
