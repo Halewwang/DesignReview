@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import dotenv from "dotenv";
 import express from "express";
-import { deleteStoreValue, ensureReviewSubmission, getStorageMode, isDurableStorage, mutateDb, mutateDbWithStore, now, readDb, readStoreValue, RecycledProjectMutationError, StoreConflictError, uid, writeStoreValue, type Database } from "./db.js";
+import { deleteStoreValue, ensureReviewSubmission, getStorageMode, isDurableStorage, mutateDb, mutateDbWithStore, now, readDb, readStoreValue, RecycledProjectMutationError, restoreRecycledProjectWithStore, StoreConflictError, uid, writeStoreValue, type Database } from "./db.js";
 import { loadBrandStandardAsync, parseMarkdownSections, saveUploadedBrandStandardAsync } from "./services/vis.js";
 import { aiReviewExecutionTimeoutMs, getAiProviderConfig, getAiProviderConfigAsync, getDefaultAiModel, resolveAiIssueFrame, runAiReview, runWithDeadline, saveAiProviderConfigAsync, toReviewIssue } from "./services/aiReview.js";
 import { ContentType, IssueModeration, ReviewFrame, ReviewIssue, ReviewJob, ReviewSession, ReviewTask, Role } from "./types.js";
@@ -25,8 +25,8 @@ import { getReviewMediaForActiveAccess, getReviewMediaLocator, getTaskMediaAcces
 import { projectFramesWithSignedMedia, projectFramesWithoutMedia, ReviewMediaGrantError, ReviewMediaSigningError, verifyReviewMediaGrant } from "./services/reviewMediaSigning.js";
 import { applyOwnershipMigration, OwnershipMigrationStaleError, planOwnershipMigration, type OwnershipMigrationPlan } from "./services/accountOwnershipMigration.js";
 import { readHealthProviderFacts, saveAndPublishHealthProviderFacts } from "./services/healthSnapshot.js";
-import { assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
-import { assertCanRecycleTask, assertProjectWritable, RecycledProjectError, purgeAfterFor } from "./services/recycleBin.js";
+import { assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canViewTask, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
+import { assertCanRecycleTask, assertCanRestoreTask, assertProjectWritable, listRecycleBinItems, RecycledProjectError, purgeAfterFor } from "./services/recycleBin.js";
 import { issueSubmissionRound, parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
 import { assertCanAppendOperationReview, executeWorkflowAction, parseOperationReviewInput, parseWorkflowActionInput, resolveOpenDesignReturn, revokeFinalReviewShares, ReviewLifecycleRequestError } from "./services/reviewLifecycle.js";
 import {
@@ -1377,6 +1377,49 @@ app.post("/api/reviews/:id/recycle", async (req, res) => {
 
 app.delete("/api/reviews/:id", (_req, res) => {
   res.status(410).json({ error: "删除操作已改为回收，请刷新后使用回收功能", code: "RECYCLE_REQUIRED" });
+});
+
+app.get("/api/recycle-bin", async (req, res) => {
+  try {
+    const currentActor = actor(req);
+    const database = await readDb();
+    const items = listRecycleBinItems(database, {
+      role: currentActor.actorRole,
+      accountId: currentActor.actorId ?? "",
+      trusted: currentActor.trusted === true
+    });
+    res.json(items);
+  } catch (error) {
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
+  }
+});
+
+app.post("/api/recycle-bin/:id/restore", async (req, res) => {
+  try {
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body) || Object.keys(req.body).some((key) => key !== "expectedUpdatedAt") || typeof req.body.expectedUpdatedAt !== "string" || !req.body.expectedUpdatedAt) {
+      throw new Error("恢复参数不合法");
+    }
+    const currentActor = actor(req);
+    const authorizationSnapshot = await readDb();
+    const visibleTask = authorizationSnapshot.tasks.find((task) => task.id === req.params.id);
+    if (!visibleTask || !canViewTask(currentActor.actorRole, visibleTask, currentActor.actorId ?? "", currentActor.trusted === true)) {
+      return res.status(404).json({ error: "任务不存在" });
+    }
+    const restoreActor = { role: currentActor.actorRole, accountId: currentActor.actorId ?? "", trusted: currentActor.trusted === true } as const;
+    assertCanRestoreTask(restoreActor, visibleTask);
+    if (visibleTask.status !== "recycled") throw new StoreConflictError();
+    const restoredAt = now();
+    const restored = await restoreRecycledProjectWithStore({
+      taskId: req.params.id,
+      expectedUpdatedAt: req.body.expectedUpdatedAt,
+      restoredAt,
+      mediaAccessKey: taskMediaAccessKey(req.params.id),
+      actor: currentActor
+    });
+    res.json({ id: restored.id, status: restored.status, updatedAt: restored.updatedAt, requiresNewFinalShare: true });
+  } catch (error) {
+    res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
+  }
 });
 
 app.post("/api/reviews/:id/start-ai-review", async (req, res) => {

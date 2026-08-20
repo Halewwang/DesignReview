@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReviewTask } from "../server/types.js";
 
 const postgresMock = vi.hoisted(() => ({ factory: vi.fn() }));
 vi.mock("postgres", () => ({ default: postgresMock.factory }));
@@ -187,6 +188,143 @@ describe("review media migration PostgreSQL parity", () => {
     })).rejects.toMatchObject({ code: "RECYCLED_PROJECT" });
 
     expect(await db.readDb()).toEqual(before);
+  });
+
+  it("uses the dedicated restore permit for one atomic core and media-access transition", async () => {
+    const failure: Failure = { lockGroups: [], queries: [] };
+    const { db } = await loadPostgresMigration(failure);
+    await seed(db);
+    await db.mutateDb((database) => {
+      const task = database.tasks[0]!;
+      task.status = "recycled";
+      task.updatedAt = "2026-08-12T01:00:00.000Z";
+      task.writeGeneration = 2;
+      task.deletion = {
+        deletedAt: task.updatedAt,
+        purgeAfter: "2026-08-19T01:00:00.000Z",
+        deletedById: "designer.hale",
+        deletedByName: "Hale",
+        deletedByRole: "设计师",
+        deleteReason: "restore fixture",
+        deletedFromStatus: "draft"
+      };
+    });
+    await db.writeStoreValue("media-access:task_pg_migration", { taskId: "task_pg_migration", state: "recycled", version: 2, updatedAt: "2026-08-12T01:00:00.000Z" });
+    failure.lockGroups.length = 0;
+    failure.queries.length = 0;
+
+    await db.restoreRecycledProjectWithStore({
+      taskId: "task_pg_migration",
+      expectedUpdatedAt: "2026-08-12T01:00:00.000Z",
+      restoredAt: "2026-08-13T00:00:00.000Z",
+      mediaAccessKey: "media-access:task_pg_migration",
+      actor: { actorName: "Hale", actorRole: "设计师" }
+    });
+
+    expect((await db.readDb()).tasks[0]).toMatchObject({ status: "draft", writeGeneration: 3 });
+    expect((await db.readDb()).tasks[0]).not.toHaveProperty("deletion");
+    expect(await db.readStoreValue("media-access:task_pg_migration")).toMatchObject({ state: "active", version: 3 });
+    expect(failure.lockGroups).toContainEqual(["reviews", "media-access:task_pg_migration"]);
+    expect(failure.queries.some((text) => text.includes("emke.recycle_restore_task"))).toBe(true);
+  });
+
+  it.each(["unknown_status", "voided", "recycled"] as const)("rejects PostgreSQL restore metadata with invalid prior status %s without rotating media", async (deletedFromStatus) => {
+    const failure: Failure = { lockGroups: [], queries: [] };
+    const { db } = await loadPostgresMigration(failure);
+    await seed(db);
+    await db.mutateDb((database) => {
+      const task = database.tasks[0]!;
+      task.status = "recycled";
+      task.updatedAt = "2026-08-12T01:00:00.000Z";
+      task.deletion = {
+        deletedAt: task.updatedAt,
+        purgeAfter: "2026-08-19T01:00:00.000Z",
+        deletedById: "designer.hale",
+        deletedByName: "Hale",
+        deletedByRole: "设计师",
+        deleteReason: "malformed restore fixture",
+        deletedFromStatus: deletedFromStatus as any
+      };
+    });
+    const mediaAccess = { taskId: "task_pg_migration", state: "recycled" as const, version: 2, updatedAt: "2026-08-12T01:00:00.000Z" };
+    await db.writeStoreValue("media-access:task_pg_migration", mediaAccess);
+    const before = await db.readDb();
+
+    await expect(db.restoreRecycledProjectWithStore({
+      taskId: "task_pg_migration",
+      expectedUpdatedAt: "2026-08-12T01:00:00.000Z",
+      restoredAt: "2026-08-13T00:00:00.000Z",
+      mediaAccessKey: "media-access:task_pg_migration",
+      actor: { actorName: "Hale", actorRole: "设计师" }
+    })).rejects.toMatchObject({ code: "STORE_CONFLICT" });
+
+    expect(await db.readDb()).toEqual(before);
+    expect(await db.readStoreValue("media-access:task_pg_migration")).toEqual(mediaAccess);
+  });
+
+  it("rejects a PostgreSQL recycled record without complete deletion metadata without rotating media", async () => {
+    const failure: Failure = { lockGroups: [], queries: [] };
+    const { db } = await loadPostgresMigration(failure);
+    await seed(db);
+    await db.mutateDb((database) => {
+      const task = database.tasks[0]!;
+      task.status = "recycled";
+      task.updatedAt = "2026-08-12T01:00:00.000Z";
+      delete task.deletion;
+    });
+    const mediaAccess = { taskId: "task_pg_migration", state: "recycled" as const, version: 2, updatedAt: "2026-08-12T01:00:00.000Z" };
+    await db.writeStoreValue("media-access:task_pg_migration", mediaAccess);
+    const before = await db.readDb();
+
+    await expect(db.restoreRecycledProjectWithStore({
+      taskId: "task_pg_migration",
+      expectedUpdatedAt: "2026-08-12T01:00:00.000Z",
+      restoredAt: "2026-08-13T00:00:00.000Z",
+      mediaAccessKey: "media-access:task_pg_migration",
+      actor: { actorName: "Hale", actorRole: "设计师" }
+    })).rejects.toMatchObject({ code: "STORE_CONFLICT" });
+
+    expect(await db.readDb()).toEqual(before);
+    expect(await db.readStoreValue("media-access:task_pg_migration")).toEqual(mediaAccess);
+  });
+
+  it.each([
+    ["a blank deleting name", (task: ReviewTask) => { task.deletion!.deletedByName = " "; }],
+    ["a mismatched current version", (task: ReviewTask) => { task.updatedAt = "2026-08-12T01:00:01.000Z"; }]
+  ])("rejects a PostgreSQL recycled record with %s without rotating media", async (_label, corrupt) => {
+    const failure: Failure = { lockGroups: [], queries: [] };
+    const { db } = await loadPostgresMigration(failure);
+    await seed(db);
+    await db.mutateDb((database) => {
+      const task = database.tasks[0]!;
+      task.status = "recycled";
+      task.updatedAt = "2026-08-12T01:00:00.000Z";
+      task.deletion = {
+        deletedAt: "2026-08-12T01:00:00.000Z",
+        purgeAfter: "2026-08-19T01:00:00.000Z",
+        deletedById: "designer.hale",
+        deletedByName: "Hale",
+        deletedByRole: "设计师",
+        deleteReason: "malformed restore fixture",
+        deletedFromStatus: "draft"
+      };
+      corrupt(task);
+    });
+    const mediaAccess = { taskId: "task_pg_migration", state: "recycled" as const, version: 2, updatedAt: "2026-08-12T01:00:00.000Z" };
+    await db.writeStoreValue("media-access:task_pg_migration", mediaAccess);
+    const before = await db.readDb();
+    const expectedUpdatedAt = before.tasks[0]!.updatedAt;
+
+    await expect(db.restoreRecycledProjectWithStore({
+      taskId: "task_pg_migration",
+      expectedUpdatedAt,
+      restoredAt: "2026-08-13T00:00:00.000Z",
+      mediaAccessKey: "media-access:task_pg_migration",
+      actor: { actorName: "Hale", actorRole: "设计师" }
+    })).rejects.toMatchObject({ code: "STORE_CONFLICT" });
+
+    expect(await db.readDb()).toEqual(before);
+    expect(await db.readStoreValue("media-access:task_pg_migration")).toEqual(mediaAccess);
   });
 
   it("installs the PostgreSQL fence idempotently under a transaction-scoped schema lock without a trigger gap", async () => {

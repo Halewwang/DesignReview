@@ -3,7 +3,7 @@ import { assertCanRecycleTask, assertCanRestoreTask, hasValidRecycleLifecycle, i
 import { assertTransition } from "../server/services/workflow.js";
 
 const deletedAt = "2026-08-12T00:00:00.000Z";
-const task = { id: "task_1", submitterId: "designer.one", submitterName: "Designer One", ownerMigrationState: "mapped" as const, status: "department_review" as const };
+const task = { id: "task_1", submitterId: "designer.one", submitterName: "Designer One", ownerMigrationState: "mapped" as const, status: "department_review" as const, updatedAt: deletedAt };
 
 describe("recycle-bin lifecycle domain contracts", () => {
   it("enforces trusted stable-owner, department-scope, administrator, operations, and final-reviewer recycle permissions", () => {
@@ -27,6 +27,8 @@ describe("recycle-bin lifecycle domain contracts", () => {
     expect(isRecycledTask({ ...task, status: "recycled", deletion: { deletedAt, purgeAfter: purgeAfterFor(deletedAt), deletedById: "designer.one", deletedByName: "Designer One", deletedByRole: "设计师", deleteReason: "obsolete", deletedFromStatus: "department_review" } })).toBe(true);
     expect(isRecycledTask({ ...task, status: "recycled" })).toBe(false);
     expect(isRecycledTask({ ...task, status: "recycled", deletion: { deletedAt: "invalid", purgeAfter: "invalid", deletedById: "designer.one", deletedByName: "Designer One", deletedByRole: "设计师", deleteReason: "obsolete", deletedFromStatus: "department_review" } })).toBe(false);
+    expect(isRecycledTask({ ...task, status: "recycled", deletion: { deletedAt, purgeAfter: purgeAfterFor(deletedAt), deletedById: "designer.one", deletedByName: " ", deletedByRole: "设计师", deleteReason: "obsolete", deletedFromStatus: "department_review" } })).toBe(false);
+    expect(isRecycledTask({ ...task, status: "recycled", updatedAt: "2026-08-12T00:00:01.000Z", deletion: { deletedAt, purgeAfter: purgeAfterFor(deletedAt), deletedById: "designer.one", deletedByName: "Designer One", deletedByRole: "设计师", deleteReason: "obsolete", deletedFromStatus: "department_review" } })).toBe(false);
     expect(isRecycledTask({ ...task, status: "recycled", deletion: { deletedAt, purgeAfter: purgeAfterFor(deletedAt), deletedById: "designer.one", deletedByName: "Designer One", deletedByRole: "设计师", deleteReason: "obsolete", deletedFromStatus: "recycled" as never } })).toBe(false);
     expect(isRecycledTask({ ...task, status: "voided" })).toBe(false);
     expect(hasValidRecycleLifecycle({ ...task, deletion: { deletedAt, purgeAfter: purgeAfterFor(deletedAt), deletedById: "designer.one", deletedByName: "Designer One", deletedByRole: "设计师", deleteReason: "obsolete", deletedFromStatus: "department_review" } })).toBe(false);

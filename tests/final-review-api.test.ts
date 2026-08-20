@@ -20,6 +20,8 @@ import {
   resetFinalReviewRateLimitsForTest
 } from "../server/index";
 import { createEmptyDb, mutateDb, readDb } from "../server/db";
+import { hashAccessCode } from "../server/services/accessCodeHash";
+import { createTrustedAccount } from "../server/services/trustedAccounts";
 import { ReviewWorkspace } from "../src/final-review/FinalReviewPresentation";
 import { emptyDraft } from "../src/final-review/finalReviewViewState";
 import { startTestApiServer } from "./helpers/testApiServer";
@@ -1353,6 +1355,47 @@ describe("internal final-share lifecycle", () => {
     const db = await readDb();
     expect(db.finalReviewShares).toHaveLength(2);
     expect(db.finalReviewShares.map((share) => share.status)).toEqual(["revoked", "revoked"]);
+  });
+
+  it("keeps a recycled project's old public credential revoked after restore until an authorized designer explicitly regenerates a new link", async () => {
+    const oldCredential = expectedCredential();
+    await createTrustedAccount({
+      id: "Hale",
+      displayName: "Hale",
+      role: "设计师",
+      active: true,
+      accessCodeHash: await hashAccessCode("test-only-access-code"),
+      legacyAliases: [],
+      createdById: "test-bootstrap"
+    });
+    const access = await testRequest().post("/api/access").send({ accountId: "Hale", accessCode: "test-only-access-code" });
+    expect(access.status).toBe(200);
+    const trustedDesigner = { Authorization: `Bearer ${access.body.session.token}` };
+
+    const recycled = await testRequest()
+      .post("/api/reviews/final-task/recycle")
+      .set(trustedDesigner)
+      .send({ reason: "Remove stale final review", expectedUpdatedAt: NOW });
+    expect(recycled.status).toBe(200);
+    const restored = await testRequest()
+      .post("/api/recycle-bin/final-task/restore")
+      .set(trustedDesigner)
+      .send({ expectedUpdatedAt: recycled.body.updatedAt });
+    expect(restored).toMatchObject({ status: 200, body: { status: "final_review", requiresNewFinalShare: true } });
+
+    expect((await publicGet(oldCredential, ``)).status).toBe(410);
+    const regenerated = await testRequest()
+      .post("/api/reviews/final-task/final-share/regenerate")
+      .set(trustedDesigner)
+      .send({ submissionRound: 2 });
+    expect(regenerated.status).toBe(200);
+    const newCredential = responseCredential(regenerated.body);
+    expect(newCredential).not.toBe(oldCredential);
+    expect((await publicGet(newCredential, ``)).status).toBe(200);
+    expect((await readDb()).finalReviewShares).toEqual(expect.arrayContaining([
+      expect.objectContaining({ publicId: "stable-public-id", status: "revoked" }),
+      expect.objectContaining({ publicId: regenerated.body.share.publicId, status: "active" })
+    ]));
   });
 
   it("refuses regeneration while the current link has annotation drafts so must-fix work cannot be bypassed", async () => {

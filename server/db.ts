@@ -8,6 +8,7 @@ import { isClientRole } from "../src/shared/reviewContracts.js";
 import { AuditLog, DirectorDecision, FinalReviewAnnotation, FinalReviewShare, IssueModeration, OperationReview, ReviewFrame, ReviewIssue, ReviewJob, ReviewResult, ReviewReturn, ReviewSession, ReviewSubmission, ReviewTask } from "./types.js";
 import { isTransientDatabaseError } from "./services/databaseErrors.js";
 import type { RequestMetrics } from "./services/requestMetrics.js";
+import { isRecycledTask, restoredStatusFor } from "./services/recycleBin.js";
 
 export type Database = {
   schemaVersion: number;
@@ -56,6 +57,19 @@ export type DirectStoreTransaction = {
 export type DatabaseStoreTransaction = {
   database: Database;
   store: DirectStoreTransaction;
+};
+
+export type RestoreRecycledProjectInput = {
+  taskId: string;
+  expectedUpdatedAt: string;
+  restoredAt: string;
+  mediaAccessKey: string;
+  actor: Pick<AuditLog, "actorName" | "actorRole">;
+};
+
+type RestorePermit = {
+  taskId: string;
+  expectedDatabase?: Database;
 };
 
 type DirectStoreJournalChange = {
@@ -207,11 +221,36 @@ async function ensurePostgresSchema(url: string) {
           if old_task->>'status' <> 'recycled' then continue; end if;
           select value into next_task from jsonb_array_elements(coalesce(NEW.value->'tasks', '[]'::jsonb)) where value->>'id' = old_task->>'id';
           if next_task is distinct from old_task then
-            raise exception 'RECYCLED_PROJECT' using errcode = 'P0001';
+            if current_setting('emke.recycle_restore_task', true) is distinct from old_task->>'id'
+              or next_task->>'status' in ('recycled', 'voided')
+              or next_task ? 'deletion'
+              or coalesce(old_task->'deletion'->>'deletedFromStatus', '') not in ('draft', 'figma_reading', 'frame_selection', 'ai_reviewing', 'department_review', 'operation_review', 'final_review', 'needs_revision', 'resubmitted', 'approved', 'archived', 'withdrawn', 'figma_read_failed', 'ai_review_failed')
+              or btrim(coalesce(old_task->'deletion'->>'deletedByName', '')) = ''
+              or old_task->>'updatedAt' is distinct from old_task->'deletion'->>'deletedAt'
+              or (next_task - array['status', 'deletion', 'updatedAt', 'writeGeneration']) is distinct from (old_task - array['status', 'deletion', 'updatedAt', 'writeGeneration'])
+              or coalesce((next_task->>'writeGeneration')::bigint, 1) <> coalesce((old_task->>'writeGeneration')::bigint, 1) + 1
+              or next_task->>'updatedAt' is null
+              or next_task->>'status' <> case old_task->'deletion'->>'deletedFromStatus'
+                when 'figma_reading' then 'figma_read_failed'
+                when 'ai_reviewing' then 'ai_review_failed'
+                else old_task->'deletion'->>'deletedFromStatus'
+              end then
+              raise exception 'RECYCLED_PROJECT' using errcode = 'P0001';
+            end if;
           end if;
           foreach relation_name in array array['submissions','frames','results','issues','issueModerations','operationReviews','reviewReturns','finalReviewShares','finalReviewAnnotations','directorDecisions','logs','jobs'] loop
             select coalesce(jsonb_agg(value order by value::text), '[]'::jsonb) into old_records from jsonb_array_elements(coalesce(OLD.value->relation_name, '[]'::jsonb)) where value->>'taskId' = old_task->>'id';
             select coalesce(jsonb_agg(value order by value::text), '[]'::jsonb) into next_records from jsonb_array_elements(coalesce(NEW.value->relation_name, '[]'::jsonb)) where value->>'taskId' = old_task->>'id';
+            if relation_name = 'logs'
+              and current_setting('emke.recycle_restore_task', true) = old_task->>'id'
+              and jsonb_array_length(next_records) = jsonb_array_length(old_records) + 1
+              and next_records @> old_records
+              and exists (
+                select 1 from jsonb_array_elements(next_records) as value
+                where value->>'taskId' = old_task->>'id' and value->>'action' = '从回收站恢复项目'
+              ) then
+              continue;
+            end if;
             if next_records is distinct from old_records then
               raise exception 'RECYCLED_PROJECT' using errcode = 'P0001';
             end if;
@@ -575,6 +614,48 @@ export async function mutateDirectStore<T>(keys: string[], mutator: (transaction
  * frame no longer references a direct media record before removing it.
  */
 export async function mutateDbWithStore<T>(keys: string[], mutator: (transaction: DatabaseStoreTransaction) => T | Promise<T>): Promise<T> {
+  return mutateDbWithStoreInternal(keys, mutator);
+}
+
+/**
+ * The only storage-level escape hatch for the recycled-project freeze. It is
+ * deliberately a named restore operation rather than a generic option: the
+ * caller receives a transaction only after this helper has constructed the
+ * exact allowed core change, and any additional core change rolls back.
+ */
+export async function restoreRecycledProjectWithStore(input: RestoreRecycledProjectInput): Promise<ReviewTask> {
+  if (!input.taskId || !input.expectedUpdatedAt || input.mediaAccessKey !== `media-access:${input.taskId}` || !Number.isFinite(Date.parse(input.restoredAt))) throw new StoreConflictError();
+  const permit: RestorePermit = { taskId: input.taskId };
+  return mutateDbWithStoreInternal([input.mediaAccessKey], async ({ database, store }) => {
+    const task = database.tasks.find((item) => item.id === input.taskId);
+    if (!task || !isRecycledTask(task) || task.updatedAt !== input.expectedUpdatedAt) throw new StoreConflictError();
+    const access = store.read<unknown>(input.mediaAccessKey);
+    if (!isRecycledTaskMediaAccess(access, task.id)) throw new StoreConflictError();
+    const restoredStatus = restoredStatusFor(task.deletion.deletedFromStatus);
+    const restoredTask = task as ReviewTask;
+    restoredTask.status = restoredStatus;
+    restoredTask.updatedAt = input.restoredAt;
+    restoredTask.writeGeneration = (restoredTask.writeGeneration ?? 1) + 1;
+    delete restoredTask.deletion;
+    database.logs.unshift({
+      id: uid("log"),
+      taskId: task.id,
+      ...input.actor,
+      action: "从回收站恢复项目",
+      createdAt: input.restoredAt
+    });
+    store.write(input.mediaAccessKey, {
+      taskId: task.id,
+      state: "active",
+      version: access.version + 1,
+      updatedAt: input.restoredAt
+    });
+    permit.expectedDatabase = structuredClone(database);
+    return task;
+  }, permit);
+}
+
+async function mutateDbWithStoreInternal<T>(keys: string[], mutator: (transaction: DatabaseStoreTransaction) => T | Promise<T>, restorePermit?: RestorePermit): Promise<T> {
   const normalizedKeys = sortStoreKeys([...new Set(keys)]);
   if (normalizedKeys.some((key) => key === storeKey)) throw new Error("核心审核记录由数据库事务管理");
   normalizedKeys.forEach((key) => assertStoreKey(key));
@@ -594,11 +675,12 @@ export async function mutateDbWithStore<T>(keys: string[], mutator: (transaction
       }
       const currentDatabase = database ?? createEmptyDb();
       const beforeDatabase = structuredClone(currentDatabase);
+      if (restorePermit) await transactionSql`select set_config('emke.recycle_restore_task', ${restorePermit.taskId}, true)`;
       const changed = new Set<string>();
       const store = directStoreTransaction(normalizedKeys, values, changed);
       const result = await mutator({ database: currentDatabase, store });
       const persistedDatabase = migrateDatabaseForStorage(currentDatabase).database;
-      assertRecycledProjectsFrozen(beforeDatabase, persistedDatabase);
+      assertDatabaseMutationIsAllowed(beforeDatabase, persistedDatabase, restorePermit);
       if (!isDeepStrictEqual(beforeDatabase, persistedDatabase)) {
         await transactionSql`
           insert into emke_design_review_store (key, value, updated_at)
@@ -630,7 +712,7 @@ export async function mutateDbWithStore<T>(keys: string[], mutator: (transaction
     const store = directStoreTransaction(normalizedKeys, values, changed);
     const result = await mutator({ database, store });
     const persistedDatabase = migrateDatabaseForStorage(database).database;
-    assertRecycledProjectsFrozen(beforeDatabase, persistedDatabase);
+    assertDatabaseMutationIsAllowed(beforeDatabase, persistedDatabase, restorePermit);
     const allKeys = [storeKey, ...normalizedKeys];
     const allValues = new Map<string, unknown>([[storeKey, persistedDatabase], ...values]);
     const allInitialValues = new Map<string, unknown>([[storeKey, beforeDatabase], ...initialValues]);
@@ -1163,6 +1245,22 @@ function databasePayloadSummary(db: Database) {
       total + (frame.exportedImageUrl?.length ?? 0) + (frame.thumbnailUrl?.length ?? 0)
     ), 0)
   };
+}
+
+function isRecycledTaskMediaAccess(value: unknown, taskId: string): value is { taskId: string; state: "recycled"; version: number; updatedAt: string } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const access = value as { taskId?: unknown; state?: unknown; version?: unknown; updatedAt?: unknown };
+  return access.taskId === taskId && access.state === "recycled" && Number.isSafeInteger(access.version) && Number(access.version) >= 1 && typeof access.updatedAt === "string" && Number.isFinite(Date.parse(access.updatedAt));
+}
+
+function assertDatabaseMutationIsAllowed(before: Database, after: Database, restorePermit?: RestorePermit) {
+  if (restorePermit) {
+    if (!restorePermit.expectedDatabase || !isDeepStrictEqual(restorePermit.expectedDatabase, after)) {
+      throw new RecycledProjectMutationError();
+    }
+    return;
+  }
+  assertRecycledProjectsFrozen(before, after);
 }
 
 /**
