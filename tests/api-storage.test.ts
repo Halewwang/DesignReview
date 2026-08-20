@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { administratorAccountIds, app, designerAccountIds, drainAiReviewJobsForTest, operationsAccountIds } from "../server/index";
+import { administratorAccountIds, app, departmentLeadAccountIds, designerAccountIds, drainAiReviewJobsForTest, operationsAccountIds } from "../server/index";
 import { createEmptyDb, getStorageMode, isDurableStorage, mutateDb, readDb, readSessions } from "../server/db";
 import { startTestApiServer } from "./helpers/testApiServer";
 
@@ -206,11 +206,20 @@ describe("API validation and health", () => {
       expect(response.status).toBe(200);
       expect(response.body.session).toMatchObject({ role: "运营", name: accountId, userId: accountId });
     }
+    for (const accountId of departmentLeadAccountIds) {
+      const response = await testRequest().post("/api/access").send({ accountId, accessCode: "Manager" });
+      expect(response.status).toBe(200);
+      expect(response.body.session).toMatchObject({ role: "部门负责人", name: accountId, userId: accountId });
+    }
 
     const unlisted = await testRequest().post("/api/access").send({ accountId: "Unlisted", accessCode: "Designer" });
     const wrongCode = await testRequest().post("/api/access").send({ accountId: "Mayson", accessCode: "Designer" });
+    const haleAdministrator = await testRequest().post("/api/access").send({ accountId: "Hale", accessCode: "admin" });
+    const haleDepartmentLead = await testRequest().post("/api/access").send({ accountId: "Hale", accessCode: "Manager" });
     expect(unlisted.status).toBe(401);
     expect(wrongCode.status).toBe(401);
+    expect(haleAdministrator.body.session).toMatchObject({ role: "管理员", name: "Hale" });
+    expect(haleDepartmentLead.body.session).toMatchObject({ role: "部门负责人", name: "Hale" });
   });
 
   it.each(["设计总监", "未知角色"])("rejects a persisted bearer session with the unsupported %s role", async (role) => {

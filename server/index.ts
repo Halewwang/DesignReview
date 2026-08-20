@@ -48,14 +48,17 @@ const accessCode = process.env.REVIEW_ACCESS_CODE ?? "emke.de";
 const designerAccessCode = "Designer";
 const administratorAccessCode = "admin";
 const operationsAccessCode = "Operations";
+const departmentLeadAccessCode = "Manager";
 export const designerAccountIds = ["Kelly", "Yman", "Jacket", "YE", "Can", "Clavin", "Cooked rice", "Ruby", "Rong", "Magic", "Sun", "Azura", "Alan"] as const;
 export const administratorAccountIds = ["Hale", "Cici", "James", "Jan"] as const;
 export const operationsAccountIds = ["Mayson"] as const;
+export const departmentLeadAccountIds = ["Hale"] as const;
 type ProvisionedLogin = { accountId: string; role: Role; accessCode: string };
 const provisionedLogins: ProvisionedLogin[] = [
   ...designerAccountIds.map((accountId) => ({ accountId, role: "设计师" as const, accessCode: designerAccessCode })),
   ...administratorAccountIds.map((accountId) => ({ accountId, role: "管理员" as const, accessCode: administratorAccessCode })),
-  ...operationsAccountIds.map((accountId) => ({ accountId, role: "运营" as const, accessCode: operationsAccessCode }))
+  ...operationsAccountIds.map((accountId) => ({ accountId, role: "运营" as const, accessCode: operationsAccessCode })),
+  ...departmentLeadAccountIds.map((accountId) => ({ accountId, role: "部门负责人" as const, accessCode: departmentLeadAccessCode }))
 ];
 type RequestActor = { actorName: string; actorRole: Role; actorId?: string };
 export type AiReviewQueueMessage = { jobId: string; taskId: string; submissionRound: number };
@@ -107,9 +110,14 @@ function expectedAccessCode(role: Role) {
   return process.env.VERCEL === "1" ? undefined : accessCode;
 }
 
-function findProvisionedLogin(accountId: string) {
+function findProvisionedLogin(accountId: string, providedAccessCode: unknown) {
   const normalized = accountId.toLocaleLowerCase("en-US");
-  return provisionedLogins.find((account) => account.accountId.toLocaleLowerCase("en-US") === normalized);
+  return provisionedLogins.find((account) => account.accountId.toLocaleLowerCase("en-US") === normalized && account.accessCode === providedAccessCode);
+}
+
+function isProvisionedAccountId(accountId: string) {
+  const normalized = accountId.toLocaleLowerCase("en-US");
+  return provisionedLogins.some((account) => account.accountId.toLocaleLowerCase("en-US") === normalized);
 }
 
 function unprovisionedLoginAllowedForTests() {
@@ -427,9 +435,9 @@ app.use(requireAccess);
 
 app.post("/api/access", async (req, res) => {
   const suppliedAccountId = String(req.body?.accountId ?? req.body?.name ?? "").trim();
-  const provisionedLogin = findProvisionedLogin(suppliedAccountId);
+  const provisionedLogin = findProvisionedLogin(suppliedAccountId, req.body?.accessCode);
   const requestedRole = req.body?.role;
-  const fallbackRole = unprovisionedLoginAllowedForTests() && isClientRole(requestedRole) ? requestedRole : undefined;
+  const fallbackRole = unprovisionedLoginAllowedForTests() && !isProvisionedAccountId(suppliedAccountId) && isClientRole(requestedRole) ? requestedRole : undefined;
   const role = provisionedLogin?.role ?? fallbackRole;
   const name = provisionedLogin?.accountId ?? suppliedAccountId;
   const expectedCode = provisionedLogin?.accessCode ?? (role ? expectedAccessCode(role) : undefined);
