@@ -28,6 +28,7 @@ export type ReviewCanvasProps<IssueType extends ReviewCanvasIssue = ReviewCanvas
   onIssueFocus?: (issue: IssueType) => void;
   emptyImageLabel: string;
   interactiveOverlay?: ReactNode;
+  annotationNoteMode?: "hover" | "static";
 };
 
 export function ReviewCanvas<IssueType extends ReviewCanvasIssue>({
@@ -41,7 +42,8 @@ export function ReviewCanvas<IssueType extends ReviewCanvasIssue>({
   getIssueNumber,
   onIssueFocus,
   emptyImageLabel,
-  interactiveOverlay
+  interactiveOverlay,
+  annotationNoteMode = "hover"
 }: ReviewCanvasProps<IssueType>) {
   const imageUrl = frame?.exportedImageUrl || frame?.thumbnailUrl;
   return (
@@ -60,34 +62,27 @@ export function ReviewCanvas<IssueType extends ReviewCanvasIssue>({
                 const title = getIssueTitle(issue);
                 const suggestion = getIssueSuggestion(issue);
                 const accessibleName = title || getIssueAccessibleName(issue, number);
+                const noteId = title || suggestion ? `issue-annotation-note-${issue.id}` : undefined;
                 return (
                   <span className="annotation-item" key={issue.id}>
                     {marker.type === "rect" ? (
-                      <span
-                        aria-hidden="true"
-                        className={`annotation-region ${issue.severity} ${active ? "active" : ""} ${marker.broad ? "broad" : ""}`}
-                        style={{ left: `${marker.left}%`, top: `${marker.top}%`, width: `${marker.width}%`, height: `${marker.height}%` }}
-                      />
-                    ) : null}
-                    {(title || suggestion) ? (
                       <button
                         data-issue-id={issue.id}
                         aria-label={accessibleName}
+                        aria-describedby={noteId}
                         title={accessibleName}
-                        className={`annotation-note ${issue.severity} ${active ? "active" : ""}`}
+                        className={`annotation-region ${issue.severity} ${active ? "active" : ""} ${marker.broad ? "broad" : ""}`}
                         type="button"
                         onClick={() => onIssueFocus?.(issue)}
                         onMouseEnter={() => onIssueFocus?.(issue)}
                         onFocus={() => onIssueFocus?.(issue)}
-                        style={{ left: `${marker.noteX}%`, top: `${marker.noteY}%` }}
-                      >
-                        {title ? <strong>{title}</strong> : null}
-                        {suggestion ? <em>{suggestion}</em> : null}
-                      </button>
+                        style={{ left: `${marker.left}%`, top: `${marker.top}%`, width: `${marker.width}%`, height: `${marker.height}%` }}
+                      />
                     ) : null}
                     <button
                       data-issue-id={issue.id}
                       aria-label={accessibleName}
+                      aria-describedby={noteId}
                       title={accessibleName}
                       className={`annotation-pin ${issue.severity} ${active ? "active" : ""}`}
                       type="button"
@@ -96,6 +91,18 @@ export function ReviewCanvas<IssueType extends ReviewCanvasIssue>({
                       onFocus={() => onIssueFocus?.(issue)}
                       style={{ left: `${marker.pinX}%`, top: `${marker.pinY}%` }}
                     >{number}</button>
+                    {(title || suggestion) ? (
+                      <span
+                        id={noteId}
+                        data-issue-id={issue.id}
+                        className={`annotation-note ${issue.severity} ${annotationNoteMode === "static" ? "static" : ""}`}
+                        role="tooltip"
+                        style={{ left: `${marker.noteX}%`, top: `${marker.noteY}%` }}
+                      >
+                        {title ? <strong>{title}</strong> : null}
+                        {suggestion ? <em>{suggestion}</em> : null}
+                      </span>
+                    ) : null}
                   </span>
                 );
               })}

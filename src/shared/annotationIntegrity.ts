@@ -59,18 +59,14 @@ export function normalizeAiAnnotation(value: unknown, issue: unknown = undefined
     annotation.centerX !== undefined || annotation.centerY !== undefined;
   const left = isCenter ? rawX - width / 2 : rawX;
   const top = isCenter ? rawY - height / 2 : rawY;
-  const safeX = roundPercent(clamp(left));
-  const safeY = roundPercent(clamp(top));
-  const safeWidth = roundPercent(Math.min(width, 100 - safeX));
-  const safeHeight = roundPercent(Math.min(height, 100 - safeY));
-  if (safeWidth <= 0 || safeHeight <= 0) return undefined;
+  if (left < 0 || top < 0 || left + width > 100 || top + height > 100) return undefined;
 
   return {
     type: "rect",
-    xPercent: safeX,
-    yPercent: safeY,
-    widthPercent: safeWidth,
-    heightPercent: safeHeight,
+    xPercent: roundPercent(left),
+    yPercent: roundPercent(top),
+    widthPercent: roundPercent(width),
+    heightPercent: roundPercent(height),
     confidence,
     source: "ai"
   };
@@ -111,10 +107,6 @@ function isKnownGeneratedPlaceholder(x: number, y: number, width: number, height
 
 function approximately(value: number, expected: number) {
   return Math.abs(value - expected) < 0.001;
-}
-
-function clamp(value: number) {
-  return Math.max(0, Math.min(100, value));
 }
 
 function roundPercent(value: number) {

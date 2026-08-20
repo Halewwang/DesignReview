@@ -143,6 +143,7 @@ export function ReviewWorkspace({
         getIssueAccessibleName={(_item, index) => issueAccessibleName(index, language)}
         getIssueNumber={(_item, index) => index}
         emptyImageLabel={tr("noImage")}
+        annotationNoteMode="static"
         interactiveOverlay={selectedFrame ? <DrawingLayer draft={draft} onDraftChange={setDraft} instruction={tr("canvasInstruction")} /> : undefined}
       />
     </section>

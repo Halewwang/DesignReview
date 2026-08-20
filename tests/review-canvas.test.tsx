@@ -80,7 +80,7 @@ describe("ReviewCanvas", () => {
 
   it("renders exactly one visible issue number and keeps a rectangle marker at its top-left", () => {
     const html = renderCanvas();
-    const region = html.match(/<span[^>]*class="annotation-region[^"]*"[^>]*>([\s\S]*?)<\/span>/)?.[1];
+    const region = html.match(/<button[^>]*class="annotation-region[^"]*"[^>]*>([\s\S]*?)<\/button>/)?.[1];
     const pin = html.match(/<button[^>]*class="annotation-pin[^"]*"[^>]*>([\s\S]*?)<\/button>/)?.[1];
 
     expect(region).toBe("");
@@ -137,7 +137,38 @@ describe("ReviewCanvas", () => {
     expect(html).not.toContain(">1</button>");
   });
 
-  it("activates an issue when its semantic note or pin button is clicked", async () => {
+  it("binds a hidden tooltip to the matching region and pin", () => {
+    const html = renderCanvas({
+      getIssueTitle: () => "Spacing issue",
+      getIssueSuggestion: () => "Tighten the spacing",
+      getIssueAccessibleName: (_, index) => `Issue annotation ${index}`
+    });
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    const region = host.querySelector<HTMLButtonElement>(".annotation-region")!;
+    const pin = host.querySelector<HTMLButtonElement>(".annotation-pin")!;
+    const tooltip = host.querySelector<HTMLElement>('[role="tooltip"]')!;
+
+    expect(tooltip.tagName).toBe("SPAN");
+    expect(tooltip.getAttribute("data-issue-id")).toBe("issue-1");
+    expect(region.getAttribute("data-issue-id")).toBe("issue-1");
+    expect(pin.getAttribute("data-issue-id")).toBe("issue-1");
+    expect(region.getAttribute("aria-describedby")).toBe(tooltip.id);
+    expect(pin.getAttribute("aria-describedby")).toBe(tooltip.id);
+    expect(tooltip.textContent).toContain("Spacing issue");
+    expect(tooltip.textContent).toContain("Tighten the spacing");
+  });
+
+  it("marks public-review notes as static without changing the internal hover default", () => {
+    const internalHtml = renderCanvas({ getIssueTitle: () => "Spacing issue" });
+    const publicHtml = renderCanvas({ getIssueTitle: () => "Spacing issue", annotationNoteMode: "static" });
+
+    expect(internalHtml).toContain('class="annotation-note 中等 "');
+    expect(internalHtml).not.toContain('class="annotation-note 中等 static"');
+    expect(publicHtml).toContain('class="annotation-note 中等 static"');
+  });
+
+  it("activates an issue when its region or pin button is clicked", async () => {
     const host = document.createElement("div");
     const root = createRoot(host);
     const onIssueFocus = vi.fn();
@@ -158,7 +189,7 @@ describe("ReviewCanvas", () => {
       />
     ));
 
-    await act(async () => host.querySelector<HTMLButtonElement>(".annotation-note")!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>(".annotation-region")!.click());
     await act(async () => host.querySelector<HTMLButtonElement>(".annotation-pin")!.click());
 
     expect(onIssueFocus).toHaveBeenNthCalledWith(1, rectangleIssue);

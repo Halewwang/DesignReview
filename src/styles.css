@@ -3922,13 +3922,16 @@ nav button,
 .annotation-region {
   position: absolute;
   z-index: 2;
-  pointer-events: none;
+  pointer-events: auto;
+  padding: 0;
+  color: transparent;
   border: 2px solid var(--accent);
   background: color-mix(in oklch, var(--accent) 16%, transparent);
   border-radius: 8px;
   min-width: 34px;
   min-height: 34px;
   line-height: 1;
+  cursor: pointer;
   box-shadow: 0 0 0 1px rgba(255,255,255,.38), 0 12px 28px rgba(0,0,0,.22);
 }
 
@@ -3965,26 +3968,32 @@ nav button,
   background: transparent;
 }
 
-.annotation-region.active {
+.annotation-region.active,
+.annotation-region:hover,
+.annotation-region:focus-visible {
+  outline: none;
   z-index: 3;
   box-shadow: 0 0 0 2px rgba(255,255,255,.78), 0 0 0 6px rgba(0,153,255,.28);
 }
 
 .annotation-note {
   position: absolute;
-  pointer-events: auto;
+  pointer-events: none;
   z-index: 5;
   width: min(280px, 42%);
   display: grid;
   gap: 4px;
   padding: 8px 10px;
+  opacity: 0;
+  visibility: hidden;
   color: var(--foreground);
   background: color-mix(in oklch, var(--background) 82%, transparent);
   border: 1px solid color-mix(in oklch, var(--accent) 64%, rgba(255,255,255,.26));
   border-radius: 8px;
   line-height: 1.28;
   text-align: left;
-  cursor: pointer;
+  transform: translateY(4px);
+  transition: opacity 120ms ease, transform 120ms ease, visibility 120ms step-end;
   box-shadow: 0 12px 28px rgba(0,0,0,.34);
   backdrop-filter: blur(12px);
 }
@@ -4014,10 +4023,15 @@ nav button,
   border-color: color-mix(in oklch, var(--danger) 68%, rgba(255,255,255,.26));
 }
 
-.annotation-note.active,
-.annotation-note:hover,
-.annotation-note:focus-visible {
-  outline: none;
+.annotation-note.static,
+.annotation-region:hover ~ .annotation-note,
+.annotation-region:focus-visible ~ .annotation-note,
+.annotation-pin:hover ~ .annotation-note,
+.annotation-pin:focus-visible ~ .annotation-note {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+  transition: opacity 120ms ease, transform 120ms ease, visibility 0ms step-start;
   border-color: rgba(255,255,255,.82);
   background: color-mix(in oklch, var(--surface) 92%, var(--background));
 }
@@ -6652,6 +6666,11 @@ textarea {
   min-height: var(--control-height);
 }
 
+.workflow-action-buttons button,
+.department-issue-actions button {
+  border-radius: 10px;
+}
+
 .department-review-panel {
   display: grid;
   gap: var(--space-4);
@@ -6786,6 +6805,26 @@ textarea {
 
 .department-issue-fields .field-wide {
   grid-column: 1 / -1;
+}
+
+.department-issue-fields .checkbox-field {
+  min-height: var(--control-height);
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+
+.department-issue-fields .checkbox-field input[type="checkbox"] {
+  width: 18px;
+  min-width: 18px;
+  height: 18px;
+  min-height: 18px;
+  flex: 0 0 18px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
 }
 
 .department-annotation-fields {
@@ -7097,6 +7136,7 @@ textarea {
   pointer-events: none;
 }
 
+.final-review-workspace .annotation-region,
 .final-review-workspace .annotation-note,
 .final-review-workspace .annotation-pin {
   pointer-events: none;

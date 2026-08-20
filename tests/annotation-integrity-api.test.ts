@@ -27,6 +27,9 @@ describe("AI annotation integrity", () => {
     ["zero height", { type: "rect", x_percent: 10, y_percent: 20, width_percent: 30, height_percent: 0, confidence: 0.8 }],
     ["out-of-range x", { type: "point", x_percent: 101, y_percent: 20, confidence: 0.8 }],
     ["out-of-range confidence", { type: "point", x_percent: 10, y_percent: 20, confidence: 1.01 }],
+    ["rectangle crossing the right edge", { type: "rect", x_percent: 90, y_percent: 20, width_percent: 20, height_percent: 12, confidence: 0.9 }],
+    ["rectangle crossing the bottom edge", { type: "rect", x_percent: 10, y_percent: 95, width_percent: 30, height_percent: 12, confidence: 0.9 }],
+    ["center rectangle crossing the top edge", { type: "rect", cx: 0.5, cy: 0.02, width: 0.2, height: 0.1, coordinate_origin: "center", confidence: 0.9 }],
     ["known generated placeholder", { type: "rect", x_percent: 50, y_percent: 30, width_percent: 20, height_percent: 12, confidence: 0.8 }]
   ])("rejects %s instead of inventing a marker", (_name, annotation) => {
     expect(normalizeAiAnnotation(annotation)).toBeUndefined();
