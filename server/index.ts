@@ -27,6 +27,8 @@ import { applyOwnershipMigration, OwnershipMigrationStaleError, planOwnershipMig
 import { readHealthProviderFacts, saveAndPublishHealthProviderFacts } from "./services/healthSnapshot.js";
 import { assertRole, assertTaskPermission, assertTaskViewPermission, assertTransition, canViewTask, canWithdrawTaskStatus, getPreviousIssueRound, normalizeAiOnlyStatus } from "./services/workflow.js";
 import { assertCanRecycleTask, assertCanRestoreTask, assertProjectWritable, listRecycleBinItems, RecycledProjectError, purgeAfterFor } from "./services/recycleBin.js";
+import { ProjectPurgeNotFoundError, purgeProject } from "./services/projectPurge.js";
+import { purgeDueRecycledProjects, scheduleRecycleCatchUp } from "./services/recycleMaintenance.js";
 import { issueSubmissionRound, parseDepartmentIssueInput, parseIssueModerationInput, resolveEffectiveIssues, ReviewIssueRequestError, snapshotApprovedFields } from "./services/reviewIssues.js";
 import { assertCanAppendOperationReview, executeWorkflowAction, parseOperationReviewInput, parseWorkflowActionInput, resolveOpenDesignReturn, revokeFinalReviewShares, ReviewLifecycleRequestError } from "./services/reviewLifecycle.js";
 import {
@@ -59,6 +61,7 @@ export type AiReviewQueueMessage = { jobId: string; taskId: string; submissionRo
 export const AI_REVIEW_QUEUE_TOPIC = "emke-ai-review";
 const requestActors = new WeakMap<express.Request, RequestActor>();
 const requestMeasurements = new WeakMap<express.Request, ReturnType<typeof createRequestMetrics>>();
+const requestReviewSnapshots = new WeakMap<express.Request, ReviewSnapshot>();
 
 app.use((req, res, next) => {
   const metrics = createRequestMetrics();
@@ -213,6 +216,13 @@ function matchesPlainSecret(provided: string, expected: string) {
   return providedBytes.length === expectedBytes.length && crypto.timingSafeEqual(providedBytes, expectedBytes);
 }
 
+/** Hashing normalizes buffer length so the cron comparison has one timing-safe path. */
+function matchesCronSecret(provided: string, expected: string) {
+  const providedDigest = crypto.createHash("sha256").update(provided).digest();
+  const expectedDigest = crypto.createHash("sha256").update(expected).digest();
+  return crypto.timingSafeEqual(providedDigest, expectedDigest);
+}
+
 async function legacyHeaderAuthAllowed() {
   if (await trustedAccountsInitialized()) return false;
   if (process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH === "1") return true;
@@ -256,6 +266,7 @@ async function requireAccess(req: express.Request, res: express.Response, next: 
           finishAuth();
           return res.status(403).json({ error: "Bootstrap 管理员只能创建首个可信管理员帐户" });
         }
+        scheduleRecycleCatchUpAfterResponse(req, res);
         finishAuth();
         return next();
       }
@@ -266,6 +277,7 @@ async function requireAccess(req: express.Request, res: express.Response, next: 
       const providedAccessCode = decodeHeaderValue(req.header("x-access-code"));
       if (requestActor && roleAccessCode && providedAccessCode === roleAccessCode) {
         requestActors.set(req, requestActor);
+        scheduleRecycleCatchUpAfterResponse(req, res);
         finishAuth();
         return next();
       }
@@ -585,6 +597,28 @@ app.use((req, res, next) => {
 });
 app.route("/api/review-media/:mediaId").get(serveReviewMedia).head(serveReviewMedia);
 app.use(express.json({ limit: process.env.API_JSON_LIMIT ?? "240mb" }));
+
+app.get("/api/maintenance/recycle-bin-purge", async (req, res) => {
+  const configuredSecret = process.env.CRON_SECRET?.trim();
+  if (!configuredSecret) {
+    // Production must never accept or silently skip a scheduled destructive request without its secret.
+    return res.status(503).json({ error: "回收站清理服务未配置" });
+  }
+  if (!matchesCronSecret(bearerToken(req), configuredSecret)) {
+    return res.status(401).json({ error: "回收站清理请求未授权" });
+  }
+  try {
+    return res.json(await purgeDueRecycledProjects("scheduled"));
+  } catch {
+    console.error(JSON.stringify({ event: "recycle_bin_scheduled_purge_failed" }));
+    return res.status(503).json({ error: "回收站清理暂时不可用" });
+  }
+});
+
+app.all("/api/maintenance/recycle-bin-purge", (_req, res) => {
+  return res.status(405).json({ error: "回收站清理仅支持 GET" });
+});
+
 app.use(requireAccess);
 
 app.post("/api/access", async (req, res) => {
@@ -844,10 +878,14 @@ app.post("/api/vis/current", async (req, res) => {
 });
 
 async function readRequestReviewSnapshot(req: express.Request) {
+  const cached = requestReviewSnapshots.get(req);
+  if (cached) return cached;
   const metrics = requestMetrics(req);
   const readStartedAt = performance.now();
   try {
-    return createReviewSnapshot(await readDb(metrics));
+    const snapshot = createReviewSnapshot(await readDb(metrics));
+    requestReviewSnapshots.set(req, snapshot);
+    return snapshot;
   } finally {
     metrics.mark("reviewRead", performance.now() - readStartedAt);
   }
@@ -873,6 +911,19 @@ function scheduleReviewMaintenance(res: express.Response, maintenance: () => Pro
     void maintenance().catch(() => {
       console.error(JSON.stringify({ event: "review_snapshot_maintenance_failed" }));
     });
+  });
+}
+
+/** Authenticated app requests may catch up after the response; public and health routes never reach this hook. */
+function scheduleRecycleCatchUpAfterResponse(req: express.Request, res: express.Response) {
+  res.once("finish", () => {
+    if (process.env.NODE_ENV === "test" && process.env.RECYCLE_CATCH_UP_TEST_ENABLED !== "1") return;
+    const requestSnapshot = req.method === "GET" ? requestReviewSnapshots.get(req) : undefined;
+    // Defer one turn beyond response completion so ordinary read budgets are
+    // unaffected; the maintenance service itself enforces single-flight work.
+    setTimeout(() => {
+      void scheduleRecycleCatchUp(requestSnapshot?.database);
+    }, 0);
   });
 }
 
@@ -1382,8 +1433,8 @@ app.delete("/api/reviews/:id", (_req, res) => {
 app.get("/api/recycle-bin", async (req, res) => {
   try {
     const currentActor = actor(req);
-    const database = await readDb();
-    const items = listRecycleBinItems(database, {
+    const snapshot = await readRequestReviewSnapshot(req);
+    const items = listRecycleBinItems(snapshot.database, {
       role: currentActor.actorRole,
       accountId: currentActor.actorId ?? "",
       trusted: currentActor.trusted === true
@@ -1419,6 +1470,27 @@ app.post("/api/recycle-bin/:id/restore", async (req, res) => {
     res.json({ id: restored.id, status: restored.status, updatedAt: restored.updatedAt, requiresNewFinalShare: true });
   } catch (error) {
     res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
+  }
+});
+
+app.delete("/api/recycle-bin/:id", async (req, res) => {
+  try {
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body) || Object.keys(req.body).length !== 2 || Object.keys(req.body).some((key) => key !== "expectedUpdatedAt" && key !== "confirmationProjectId") || typeof req.body.expectedUpdatedAt !== "string" || !req.body.expectedUpdatedAt || typeof req.body.confirmationProjectId !== "string") {
+      throw new Error("彻底删除参数不合法");
+    }
+    const currentActor = actor(req);
+    assertRole(currentActor.actorRole, ["管理员"], "彻底删除回收站项目");
+    if (req.body.confirmationProjectId !== req.params.id) throw new Error("确认项目编号不合法");
+    const result = await purgeProject({
+      taskId: req.params.id,
+      expectedUpdatedAt: req.body.expectedUpdatedAt,
+      purgeType: "administrator",
+      now: now()
+    });
+    return res.json({ purged: result.purged });
+  } catch (error) {
+    if (error instanceof ProjectPurgeNotFoundError) return res.status(404).json({ error: "回收站项目不存在或已被彻底删除" });
+    return res.status(errorStatus(error)).json({ error: clientErrorMessage(error) });
   }
 });
 
