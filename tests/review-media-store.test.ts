@@ -21,7 +21,7 @@ function cloneRecords(records: Map<string, unknown>) {
 function createPostgresFixture(records: Map<string, unknown>, failure: PostgresFailure) {
   const sql = vi.fn(async (strings: unknown, ...values: unknown[]) => {
     const text = queryText(strings);
-    if (text.startsWith("create table") || text.startsWith("create or replace function") || text.startsWith("do $$") || text.includes("set_config")) return [];
+    if (text.startsWith("create table") || text.startsWith("create or replace function") || text.startsWith("drop trigger") || text.startsWith("create trigger") || text.includes("set_config")) return [];
     if (text.includes("pg_advisory_xact_lock")) {
       failure.locks?.push(String(values[0]));
       return [];

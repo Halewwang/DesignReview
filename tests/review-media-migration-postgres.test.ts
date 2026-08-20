@@ -23,7 +23,7 @@ function createPostgresFixture(records: Map<string, unknown>, failure: Failure, 
   const sql = vi.fn(async (strings: unknown, ...values: unknown[]) => {
     const text = queryText(strings);
     failure.queries.push(text);
-    if (text.startsWith("create table") || text.startsWith("create or replace function") || text.startsWith("do $$") || text.includes("set_config")) return [];
+    if (text.startsWith("create table") || text.startsWith("create or replace function") || text.startsWith("drop trigger") || text.startsWith("create trigger") || text.includes("set_config")) return [];
     if (text.includes("pg_advisory_xact_lock")) {
       locks.push(String(values[0]));
       return [];
@@ -337,7 +337,7 @@ describe("review media migration PostgreSQL parity", () => {
 
     expect(failure.lockGroups.filter((group) => group.includes("emke_recycled_review_fence_schema_v1"))).toHaveLength(2);
     expect(failure.queries.filter((text) => text.startsWith("create or replace function emke_reject_recycled_review_mutation"))).toHaveLength(2);
-    expect(failure.queries.filter((text) => text.startsWith("do $$"))).toHaveLength(2);
-    expect(failure.queries.some((text) => text.startsWith("drop trigger"))).toBe(false);
+    expect(failure.queries.filter((text) => text.startsWith("drop trigger"))).toHaveLength(2);
+    expect(failure.queries.filter((text) => text.startsWith("create trigger emke_reject_recycled_review_mutation_trigger"))).toHaveLength(2);
   });
 });

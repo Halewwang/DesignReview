@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import postgres from "postgres";
 import type { Sql, TransactionSql } from "postgres";
 import { isClientRole } from "../src/shared/reviewContracts.js";
-import { AuditLog, DirectorDecision, FinalReviewAnnotation, FinalReviewShare, IssueModeration, OperationReview, ReviewFrame, ReviewIssue, ReviewJob, ReviewResult, ReviewReturn, ReviewSession, ReviewSubmission, ReviewTask } from "./types.js";
+import { AuditLog, DeletionCertificate, DirectorDecision, FinalReviewAnnotation, FinalReviewShare, IssueModeration, OperationReview, ReviewFrame, ReviewIssue, ReviewJob, ReviewResult, ReviewReturn, ReviewSession, ReviewSubmission, ReviewTask } from "./types.js";
 import { isTransientDatabaseError } from "./services/databaseErrors.js";
 import type { RequestMetrics } from "./services/requestMetrics.js";
 import { isRecycledTask, restoredStatusFor } from "./services/recycleBin.js";
@@ -71,6 +71,17 @@ type RestorePermit = {
   taskId: string;
   expectedDatabase?: Database;
 };
+
+/** A deliberately narrow storage-level permit for removing one recycled project. */
+type PurgePermit = {
+  taskId: string;
+  expectedDatabase?: Database;
+};
+
+export type PurgeRecycledProjectResult =
+  | { state: "purged"; certificate: DeletionCertificate }
+  | { state: "already_purged"; certificate: DeletionCertificate }
+  | { state: "missing" };
 
 type DirectStoreJournalChange = {
   key: string;
@@ -216,12 +227,24 @@ async function ensurePostgresSchema(url: string) {
       declare old_records jsonb;
       declare next_records jsonb;
       begin
-        if NEW.key <> 'reviews' or TG_OP <> 'UPDATE' then return NEW; end if;
+        if NEW.key <> 'reviews' then return NEW; end if;
+        if exists (
+          select 1
+          from jsonb_array_elements(coalesce(NEW.value->'tasks', '[]'::jsonb)) as candidate_task(value)
+          join emke_design_review_store as certificate
+            on certificate.key = 'deletion-certificate:' || (candidate_task.value->>'id')
+        ) then
+          raise exception 'RECYCLED_PROJECT' using errcode = 'P0001';
+        end if;
+        if TG_OP <> 'UPDATE' then return NEW; end if;
         for old_task in select value from jsonb_array_elements(coalesce(OLD.value->'tasks', '[]'::jsonb)) loop
           if old_task->>'status' <> 'recycled' then continue; end if;
           select value into next_task from jsonb_array_elements(coalesce(NEW.value->'tasks', '[]'::jsonb)) where value->>'id' = old_task->>'id';
           if next_task is distinct from old_task then
-            if current_setting('emke.recycle_restore_task', true) is distinct from old_task->>'id'
+            if current_setting('emke.recycle_purge_task', true) = old_task->>'id'
+              and next_task is null then
+              null;
+            elsif current_setting('emke.recycle_restore_task', true) is distinct from old_task->>'id'
               or next_task->>'status' in ('recycled', 'voided')
               or next_task ? 'deletion'
               or coalesce(old_task->'deletion'->>'deletedFromStatus', '') not in ('draft', 'figma_reading', 'frame_selection', 'ai_reviewing', 'department_review', 'operation_review', 'final_review', 'needs_revision', 'resubmitted', 'approved', 'archived', 'withdrawn', 'figma_read_failed', 'ai_review_failed')
@@ -241,6 +264,13 @@ async function ensurePostgresSchema(url: string) {
           foreach relation_name in array array['submissions','frames','results','issues','issueModerations','operationReviews','reviewReturns','finalReviewShares','finalReviewAnnotations','directorDecisions','logs','jobs'] loop
             select coalesce(jsonb_agg(value order by value::text), '[]'::jsonb) into old_records from jsonb_array_elements(coalesce(OLD.value->relation_name, '[]'::jsonb)) where value->>'taskId' = old_task->>'id';
             select coalesce(jsonb_agg(value order by value::text), '[]'::jsonb) into next_records from jsonb_array_elements(coalesce(NEW.value->relation_name, '[]'::jsonb)) where value->>'taskId' = old_task->>'id';
+            if current_setting('emke.recycle_purge_task', true) = old_task->>'id'
+              and next_task is null then
+              if jsonb_array_length(next_records) <> 0 then
+                raise exception 'RECYCLED_PROJECT' using errcode = 'P0001';
+              end if;
+              continue;
+            end if;
             if relation_name = 'logs'
               and current_setting('emke.recycle_restore_task', true) = old_task->>'id'
               and jsonb_array_length(next_records) = jsonb_array_length(old_records) + 1
@@ -259,20 +289,11 @@ async function ensurePostgresSchema(url: string) {
         return NEW;
       end $$
     `;
+    await transactionSql`drop trigger if exists emke_reject_recycled_review_mutation_trigger on emke_design_review_store`;
     await transactionSql`
-      do $$
-      begin
-        if not exists (
-          select 1 from pg_trigger
-          where tgrelid = 'emke_design_review_store'::regclass
-            and tgname = 'emke_reject_recycled_review_mutation_trigger'
-            and not tgisinternal
-        ) then
-          create trigger emke_reject_recycled_review_mutation_trigger
-          before update on emke_design_review_store
-          for each row execute function emke_reject_recycled_review_mutation();
-        end if;
-      end $$
+      create trigger emke_reject_recycled_review_mutation_trigger
+      before insert or update on emke_design_review_store
+      for each row execute function emke_reject_recycled_review_mutation()
     `;
   }));
   schemaReadyForUrl = url;
@@ -341,12 +362,15 @@ export async function readDb(metrics?: Pick<RequestMetrics, "increment">): Promi
 
 async function readJsonDatabase() {
   const migration = migrateDatabaseForStorage((await readStoreValue(storeKey)) ?? undefined);
-  if (migration.changed && isDurableStorage()) await writeStoreValue(storeKey, migration.database);
+  if (migration.changed && isDurableStorage()) {
+    await writeStoreValue(storeKey, migration.database);
+  }
   return migration.database;
 }
 
 export async function writeDb(db: Database) {
-  await writeStoreValue(storeKey, migrateDatabaseForStorage(db).database);
+  const persisted = migrateDatabaseForStorage(db).database;
+  await writeStoreValue(storeKey, persisted);
 }
 
 async function readPostgresDatabase(url: string) {
@@ -433,6 +457,7 @@ export async function readStoreValue<T>(key: string): Promise<T | undefined> {
 export async function writeStoreValue<T>(key: string, value: T, options?: StoreWriteOptions): Promise<void> {
   assertStoreKey(key);
   assertDurableMutationStorage();
+  const reviewDatabase = key === storeKey ? migrateDatabaseForStorage(value).database : undefined;
   const url = databaseUrl();
   if (url) {
     await ensurePostgresSchema(url);
@@ -452,7 +477,11 @@ export async function writeStoreValue<T>(key: string, value: T, options?: StoreW
   }
 
   if (key === storeKey) {
-    writeJsonFileAtomic(dbPath(), value);
+    await enqueueDirectStoreMutation(() => withDirectStoreLock(() => {
+      recoverDirectStoreTransaction();
+      assertDatabaseDoesNotRevivePurgedProjectsInLocalStore(reviewDatabase!);
+      writeJsonFileAtomic(dbPath(), reviewDatabase);
+    }));
     return;
   }
   await enqueueDirectStoreMutation(() => withDirectStoreLock(() => {
@@ -655,7 +684,55 @@ export async function restoreRecycledProjectWithStore(input: RestoreRecycledProj
   }, permit);
 }
 
-async function mutateDbWithStoreInternal<T>(keys: string[], mutator: (transaction: DatabaseStoreTransaction) => T | Promise<T>, restorePermit?: RestorePermit): Promise<T> {
+/**
+ * The only storage-level escape hatch for permanently removing a recycled
+ * project. The caller receives a transaction under the core-record lock and
+ * must capture the exact resulting database before it can commit. This keeps
+ * ordinary writers, restores, and legacy callbacks behind the recycle fence.
+ */
+export async function purgeRecycledProjectWithStore(input: {
+  taskId: string;
+  expectedUpdatedAt?: string;
+  purgeType: DeletionCertificate["purgeType"];
+  purgedAt: string;
+  certificateKey: string;
+  journalKey: string;
+  keys: string[];
+  validateCertificate: (value: unknown) => DeletionCertificate | undefined;
+  purgeMedia: (store: DirectStoreTransaction) => void;
+}): Promise<PurgeRecycledProjectResult> {
+  if (!input.taskId || input.certificateKey !== `deletion-certificate:${input.taskId}` || input.journalKey !== `purge-journal:${input.taskId}` || !input.keys.includes(input.certificateKey) || !input.keys.includes(input.journalKey) || !Number.isFinite(Date.parse(input.purgedAt))) throw new StoreConflictError();
+  const permit: PurgePermit = { taskId: input.taskId };
+  return mutateDbWithStoreInternal(input.keys, async (transaction) => {
+    const certificate = input.validateCertificate(transaction.store.read(input.certificateKey));
+    const task = transaction.database.tasks.find((item) => item.id === input.taskId);
+    if (certificate) {
+      if (task) throw new StoreConflictError();
+      return { state: "already_purged", certificate };
+    }
+    if (!task) return { state: "missing" };
+    if (!isRecycledTask(task) || (input.expectedUpdatedAt !== undefined && task.updatedAt !== input.expectedUpdatedAt)) throw new StoreConflictError();
+
+    const nextCertificate: DeletionCertificate = {
+      projectId: task.id,
+      deletedById: task.deletion.deletedById,
+      deletedByRole: task.deletion.deletedByRole,
+      deletedAt: task.deletion.deletedAt,
+      purgedAt: input.purgedAt,
+      priorStatus: task.deletion.deletedFromStatus,
+      purgeType: input.purgeType
+    };
+    transaction.store.write(input.journalKey, { version: 1, state: "prepared", taskId: task.id, certificate: nextCertificate });
+    input.purgeMedia(transaction.store);
+    removePurgedProjectContent(transaction.database, task.id);
+    transaction.store.write(input.certificateKey, nextCertificate);
+    transaction.store.delete(input.journalKey);
+    permit.expectedDatabase = structuredClone(transaction.database);
+    return { state: "purged", certificate: nextCertificate };
+  }, undefined, permit);
+}
+
+async function mutateDbWithStoreInternal<T>(keys: string[], mutator: (transaction: DatabaseStoreTransaction) => T | Promise<T>, restorePermit?: RestorePermit, purgePermit?: PurgePermit): Promise<T> {
   const normalizedKeys = sortStoreKeys([...new Set(keys)]);
   if (normalizedKeys.some((key) => key === storeKey)) throw new Error("核心审核记录由数据库事务管理");
   normalizedKeys.forEach((key) => assertStoreKey(key));
@@ -676,19 +753,14 @@ async function mutateDbWithStoreInternal<T>(keys: string[], mutator: (transactio
       const currentDatabase = database ?? createEmptyDb();
       const beforeDatabase = structuredClone(currentDatabase);
       if (restorePermit) await transactionSql`select set_config('emke.recycle_restore_task', ${restorePermit.taskId}, true)`;
+      if (purgePermit) await transactionSql`select set_config('emke.recycle_purge_task', ${purgePermit.taskId}, true)`;
       const changed = new Set<string>();
       const store = directStoreTransaction(normalizedKeys, values, changed);
       const result = await mutator({ database: currentDatabase, store });
       const persistedDatabase = migrateDatabaseForStorage(currentDatabase).database;
-      assertDatabaseMutationIsAllowed(beforeDatabase, persistedDatabase, restorePermit);
-      if (!isDeepStrictEqual(beforeDatabase, persistedDatabase)) {
-        await transactionSql`
-          insert into emke_design_review_store (key, value, updated_at)
-          values (${storeKey}, ${transactionSql.json(persistedDatabase as postgres.JSONValue)}, now())
-          on conflict (key) do update set value = excluded.value, updated_at = now()
-        `;
-      }
-      for (const key of changed) {
+      assertDatabaseMutationIsAllowed(beforeDatabase, persistedDatabase, restorePermit, purgePermit);
+      const changedKeys = sortStoreKeys([...changed]);
+      const persistDirectKey = async (key: string) => {
         const value = values.get(key);
         if (value === undefined) await transactionSql`delete from emke_design_review_store where key = ${key}`;
         else await transactionSql`
@@ -696,7 +768,19 @@ async function mutateDbWithStoreInternal<T>(keys: string[], mutator: (transactio
           values (${key}, ${transactionSql.json(value as postgres.JSONValue)}, now())
           on conflict (key) do update set value = excluded.value, updated_at = now()
         `;
+      };
+      // A Postgres trigger uses the certificate as a permanent tombstone for
+      // stale full-row writers, so persist it before replacing the reviews row.
+      const tombstoneKeys = purgePermit ? changedKeys.filter((key) => key === `deletion-certificate:${purgePermit.taskId}`) : [];
+      for (const key of tombstoneKeys) await persistDirectKey(key);
+      if (!isDeepStrictEqual(beforeDatabase, persistedDatabase)) {
+        await transactionSql`
+          insert into emke_design_review_store (key, value, updated_at)
+          values (${storeKey}, ${transactionSql.json(persistedDatabase as postgres.JSONValue)}, now())
+          on conflict (key) do update set value = excluded.value, updated_at = now()
+        `;
       }
+      for (const key of changedKeys) if (!tombstoneKeys.includes(key)) await persistDirectKey(key);
       return result;
     }));
   }
@@ -712,7 +796,8 @@ async function mutateDbWithStoreInternal<T>(keys: string[], mutator: (transactio
     const store = directStoreTransaction(normalizedKeys, values, changed);
     const result = await mutator({ database, store });
     const persistedDatabase = migrateDatabaseForStorage(database).database;
-    assertDatabaseMutationIsAllowed(beforeDatabase, persistedDatabase, restorePermit);
+    assertDatabaseDoesNotRevivePurgedProjectsInLocalStore(persistedDatabase, values);
+    assertDatabaseMutationIsAllowed(beforeDatabase, persistedDatabase, restorePermit, purgePermit);
     const allKeys = [storeKey, ...normalizedKeys];
     const allValues = new Map<string, unknown>([[storeKey, persistedDatabase], ...values]);
     const allInitialValues = new Map<string, unknown>([[storeKey, beforeDatabase], ...initialValues]);
@@ -1253,9 +1338,15 @@ function isRecycledTaskMediaAccess(value: unknown, taskId: string): value is { t
   return access.taskId === taskId && access.state === "recycled" && Number.isSafeInteger(access.version) && Number(access.version) >= 1 && typeof access.updatedAt === "string" && Number.isFinite(Date.parse(access.updatedAt));
 }
 
-function assertDatabaseMutationIsAllowed(before: Database, after: Database, restorePermit?: RestorePermit) {
+function assertDatabaseMutationIsAllowed(before: Database, after: Database, restorePermit?: RestorePermit, purgePermit?: PurgePermit) {
   if (restorePermit) {
     if (!restorePermit.expectedDatabase || !isDeepStrictEqual(restorePermit.expectedDatabase, after)) {
+      throw new RecycledProjectMutationError();
+    }
+    return;
+  }
+  if (purgePermit?.expectedDatabase) {
+    if (!isDeepStrictEqual(purgePermit.expectedDatabase, after) || !hasCompletePurge(before, after, purgePermit.taskId)) {
       throw new RecycledProjectMutationError();
     }
     return;
@@ -1295,6 +1386,100 @@ function projectContent(database: Database, taskId: string) {
     logs: database.logs.filter((item) => item.taskId === taskId),
     jobs: database.jobs.filter((item) => item.taskId === taskId)
   };
+}
+
+const purgeProjectArrays = [
+  "submissions",
+  "frames",
+  "results",
+  "issues",
+  "issueModerations",
+  "operationReviews",
+  "reviewReturns",
+  "finalReviewShares",
+  "finalReviewAnnotations",
+  "directorDecisions",
+  "logs",
+  "jobs"
+] as const;
+const purgeReferenceKeys = new Set([
+  "taskId",
+  "frameId",
+  "submissionId",
+  "reviewResultId",
+  "issueId",
+  "finalReviewShareId",
+  "shareId",
+  "annotationId",
+  "operationReviewId",
+  "reviewReturnId",
+  "directorDecisionId",
+  "jobId"
+]);
+
+function capturePurgedProjectRecords(database: Database, taskId: string) {
+  const owned = new Set<string>([taskId]);
+  const selected = new Set<object>();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const name of purgeProjectArrays) {
+      for (const item of database[name] as Array<Record<string, unknown>>) {
+        if (selected.has(item) || !referencesPurgedProject(item, taskId, owned)) continue;
+        selected.add(item);
+        if (typeof item.id === "string" && !owned.has(item.id)) {
+          owned.add(item.id);
+          changed = true;
+        }
+      }
+    }
+  }
+  return { owned, selected };
+}
+
+/** The named purge helper owns every core array mutation; callers never receive the database. */
+function removePurgedProjectContent(database: Database, taskId: string) {
+  const { selected } = capturePurgedProjectRecords(database, taskId);
+  database.tasks = database.tasks.filter((task) => task.id !== taskId);
+  for (const name of purgeProjectArrays) {
+    const rows = database[name] as Array<Record<string, unknown>>;
+    (database as unknown as Record<string, unknown>)[name] = rows.filter((item) => !selected.has(item));
+  }
+}
+
+function hasCompletePurge(before: Database, after: Database, taskId: string) {
+  const task = before.tasks.find((item) => item.id === taskId);
+  if (!task || task.status !== "recycled" || after.tasks.some((item) => item.id === taskId) || !isDeepStrictEqual(before.sessions, after.sessions)) return false;
+  const { owned, selected } = capturePurgedProjectRecords(before, taskId);
+  for (const name of purgeProjectArrays) {
+    const afterRows = after[name] as Array<Record<string, unknown>>;
+    if (afterRows.some((item) => selected.has(item) || referencesPurgedProject(item, taskId, owned))) return false;
+  }
+  return true;
+}
+
+function deletionCertificateStoreKey(taskId: string) {
+  return `deletion-certificate:${taskId}`;
+}
+
+/**
+ * A certificate is a permanent tombstone. This local check is deliberately
+ * below the generic review-document writers, rather than only below purge,
+ * so a stale in-memory snapshot cannot recreate its task after the purge has
+ * committed. The caller holds the direct-store lock whenever an overlay is
+ * supplied, which also closes the check/write gap for local storage.
+ */
+function assertDatabaseDoesNotRevivePurgedProjectsInLocalStore(database: Database, overlay?: Map<string, unknown>) {
+  for (const task of database.tasks) {
+    const key = deletionCertificateStoreKey(task.id);
+    const certificate = overlay?.has(key) ? overlay.get(key) : readDirectStoreValue(key);
+    if (certificate !== undefined) throw new RecycledProjectMutationError();
+  }
+}
+
+function referencesPurgedProject(item: Record<string, unknown>, taskId: string, owned: Set<string>) {
+  if (item.taskId === taskId) return true;
+  return [...purgeReferenceKeys].some((key) => key !== "taskId" && typeof item[key] === "string" && owned.has(item[key] as string));
 }
 
 function logDatabaseWrite(

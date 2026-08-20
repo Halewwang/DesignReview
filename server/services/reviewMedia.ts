@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET } from "../../src/shared/uploads.js";
-import { mutateDbWithStore, mutateDirectStore, readStoreValue, StoreConflictError, type Database, type DirectStoreTransaction } from "../db.js";
+import { listStoreKeys, mutateDbWithStore, mutateDirectStore, readStoreValue, StoreConflictError, type Database, type DirectStoreTransaction } from "../db.js";
 import type { ReviewFrame, ReviewMediaBlob, ReviewMediaLocator, ReviewMediaRecord, ReviewMediaRef, TaskMediaAccess } from "../types.js";
 
 type MediaVariant = "thumbnail" | "exported";
@@ -16,6 +16,14 @@ type TaskMediaIndexEntry = {
 
 type TaskMediaIndex = { taskId: string; entries: TaskMediaIndexEntry[] };
 type MediaBlobIndex = { blobKey: string; entries: TaskMediaIndexEntry[] };
+
+export type TaskMediaPurgePlan = {
+  taskId: string;
+  keys: string[];
+  recordKeys: string[];
+  locatorKeys: string[];
+  blobIndexKeys: string[];
+};
 
 export type PutReviewMediaInput = {
   taskId: string;
@@ -114,13 +122,18 @@ export async function putReviewMedia(input: PutReviewMediaInput): Promise<Review
   const peerKey = mediaRecordKey(taskId, frameId, variant === "thumbnail" ? "exported" : "thumbnail");
   const accessKey = taskMediaAccessKey(taskId);
   const indexKey = taskMediaIndexKey(taskId);
+  const certificateKey = `deletion-certificate:${taskId}`;
   const opaqueId = newOpaqueMediaId();
   const generation = crypto.randomUUID();
   const locatorKey = mediaLocatorKey(opaqueId);
   const blobKey = mediaBlobKey(mimeType, expectedSha256);
   const blobIndexKey = mediaBlobIndexKey(blobKey);
 
-  return mutateDirectStore([recordKey, peerKey, accessKey, indexKey, locatorKey, blobKey, blobIndexKey], (store) => {
+  return mutateDirectStore([certificateKey, recordKey, peerKey, accessKey, indexKey, locatorKey, blobKey, blobIndexKey], (store) => {
+    // The deletion certificate is a permanent tombstone. It is read while
+    // holding the same transaction locks as the prospective media records,
+    // so a delayed upload cannot recreate media after a purge commits.
+    if (store.read(certificateKey) !== undefined) throw new ReviewMediaConflictError();
     const current = normalizeRecord(store.read(recordKey));
     const peer = normalizeRecord(store.read(peerKey));
     const access = readTaskMediaAccessFromStore(store, taskId);
@@ -281,6 +294,173 @@ export async function planTaskMediaStoreKeys(taskIdInput: string) {
     keys.add(mediaBlobIndexKey(record.blobKey));
   }
   return [...keys].sort();
+}
+
+/**
+ * The ordinary media plan is intentionally strict for interactive updates.
+ * Permanent deletion needs a wider, prefix-validated snapshot so a legacy
+ * dangling record, locator, or blob-index entry cannot retain project media.
+ */
+export async function planTaskMediaPurge(taskIdInput: string): Promise<TaskMediaPurgePlan> {
+  const taskId = normalizeMediaId(taskIdInput, "任务");
+  const accessKey = taskMediaAccessKey(taskId);
+  const indexKey = taskMediaIndexKey(taskId);
+  const keys = new Set<string>([accessKey, indexKey]);
+  const recordKeys = await listStoreKeys(`media:${taskId}:`);
+  for (const recordKey of recordKeys) {
+    // A malformed key under the project's own prefix is never safely
+    // distinguishable from a legacy record belonging to this project.
+    if (parseMediaRecordKey(recordKey).taskId !== taskId) throw new ReviewMediaConflictError();
+  }
+  const locatorKeys = new Set<string>();
+  const blobIndexKeys = new Set<string>();
+  const targetRecordKeys = new Set(recordKeys);
+  const targetOpaqueIds = new Set<string>();
+  const recordsByKey = new Map<string, ReviewMediaRecord>();
+
+  for (const recordKey of targetRecordKeys) {
+    const record = normalizeRecord(await readStoreValue(recordKey));
+    if (!record || record.taskId !== taskId || recordKey !== mediaRecordKey(record.taskId, record.frameId, record.variant)) throw new ReviewMediaConflictError();
+    recordsByKey.set(recordKey, record);
+    targetOpaqueIds.add(record.id);
+    const locatorKey = mediaLocatorKey(record.id);
+    const blobIndexKey = mediaBlobIndexKey(record.blobKey);
+    locatorKeys.add(locatorKey);
+    blobIndexKeys.add(blobIndexKey);
+    keys.add(recordKey);
+    keys.add(locatorKey);
+    keys.add(record.blobKey);
+    keys.add(blobIndexKey);
+  }
+
+  const indexValue = await readStoreValue(indexKey);
+  const index = indexValue === undefined ? undefined : requireTaskMediaIndex(indexValue, taskId);
+  if (index) {
+    const indexedRecordKeys = new Set(index.entries.map((entry) => entry.recordKey));
+    if (indexedRecordKeys.size !== targetRecordKeys.size || [...targetRecordKeys].some((recordKey) => !indexedRecordKeys.has(recordKey))) throw new ReviewMediaConflictError();
+    for (const entry of index.entries) {
+      const record = recordsByKey.get(entry.recordKey);
+      const locator = normalizeLocator(await readStoreValue(entry.locatorKey));
+      if (!record || !locator || !matchesEntry(entry, entry.recordKey, record) || !matchesLocatorRecord(locator, record)) throw new ReviewMediaConflictError();
+      locatorKeys.add(entry.locatorKey);
+      blobIndexKeys.add(mediaBlobIndexKey(record.blobKey));
+      keys.add(entry.locatorKey);
+      keys.add(record.blobKey);
+      keys.add(mediaBlobIndexKey(record.blobKey));
+    }
+  }
+
+  for (const locatorKey of await listStoreKeys("media-id:")) {
+    const rawLocator = await readStoreValue(locatorKey);
+    if (!rawLocatorMayReferenceTarget(rawLocator, locatorKey, taskId, targetRecordKeys, targetOpaqueIds)) continue;
+    const locator = normalizeLocator(rawLocator);
+    if (!locator || locator.taskId !== taskId) throw new ReviewMediaConflictError();
+    const record = recordsByKey.get(locator.recordKey);
+    if (!record || !matchesLocatorRecord(locator, record)) throw new ReviewMediaConflictError();
+    locatorKeys.add(locatorKey);
+    targetOpaqueIds.add(locator.opaqueId);
+    keys.add(locatorKey);
+    keys.add(mediaBlobKey(locator.mimeType, locator.sha256));
+    keys.add(mediaBlobIndexKey(mediaBlobKey(locator.mimeType, locator.sha256)));
+  }
+
+  for (const blobIndexKey of await listStoreKeys("media-blob-index:")) {
+    const rawIndex = await readStoreValue(blobIndexKey);
+    // Do not parse or reject a foreign project's damaged index. We only turn
+    // it into a conflict after its raw entries claim a target record or opaque
+    // locator, at which point the current purge must prove the whole index.
+    if (!rawBlobIndexMayReferenceTarget(rawIndex, targetRecordKeys, targetOpaqueIds)) continue;
+    const parsedBlob = parseBlobKey(blobIndexKey.replace("media-blob-index:", "media-blob:"));
+    const blobKey = `media-blob:${parsedBlob.mimeKey}:${parsedBlob.sha256}`;
+    const indexValue = requireBlobIndex(rawIndex, blobKey);
+    const targetEntries = indexValue.entries.filter((entry) => targetRecordKeys.has(entry.recordKey) || targetOpaqueIds.has(entry.opaqueId));
+    if (targetEntries.length === 0) throw new ReviewMediaConflictError();
+    for (const entry of targetEntries) {
+      const record = recordsByKey.get(entry.recordKey);
+      if (!record || indexValue.blobKey !== record.blobKey || !matchesEntry(entry, entry.recordKey, record)) throw new ReviewMediaConflictError();
+    }
+    blobIndexKeys.add(blobIndexKey);
+    keys.add(blobIndexKey);
+    keys.add(indexValue.blobKey);
+  }
+
+  // Every target logical record must be represented exactly in the index for
+  // its bytes. This deliberately rejects a missing or merely shape-valid
+  // index: deleting the record while leaving such a blob would be a partial
+  // purge, and deleting the blob could affect an unrelated project.
+  for (const [recordKey, record] of recordsByKey) {
+    const blobIndexKey = mediaBlobIndexKey(record.blobKey);
+    const blobIndex = requireBlobIndex(await readStoreValue(blobIndexKey), record.blobKey);
+    const expected = entryFromRecord(recordKey, record);
+    if (!blobIndex.entries.some((entry) => sameEntry(entry, expected))) throw new ReviewMediaConflictError();
+    blobIndexKeys.add(blobIndexKey);
+    keys.add(blobIndexKey);
+    keys.add(record.blobKey);
+  }
+
+  if (!index && (targetRecordKeys.size > 0 || locatorKeys.size > 0 || blobIndexKeys.size > 0)) throw new ReviewMediaConflictError();
+  if (index && (locatorKeys.size !== index.entries.length || [...locatorKeys].some((locatorKey) => !index.entries.some((entry) => entry.locatorKey === locatorKey)))) throw new ReviewMediaConflictError();
+  return {
+    taskId,
+    keys: [...keys].sort(),
+    recordKeys: [...targetRecordKeys].sort(),
+    locatorKeys: [...locatorKeys].sort(),
+    blobIndexKeys: [...blobIndexKeys].sort()
+  };
+}
+
+/** Must run inside the purge's already-locked core and direct-store transaction. */
+export function purgeTaskMediaInStore(store: DirectStoreTransaction, plan: TaskMediaPurgePlan, changedAt: string) {
+  if (!Number.isFinite(Date.parse(changedAt))) throw new ReviewMediaConflictError();
+  const accessKey = taskMediaAccessKey(plan.taskId);
+  const currentAccess = readTaskMediaAccessFromStore(store, plan.taskId);
+  if (currentAccess && currentAccess.state !== "recycled" && currentAccess.state !== "purged") throw new ReviewMediaConflictError();
+  if (currentAccess?.state === "recycled") {
+    transitionTaskMediaAccessInStore(store, { taskId: plan.taskId, expectedState: "recycled", state: "purged", now: changedAt });
+  }
+
+  const targetRecordKeys = new Set(plan.recordKeys);
+  const targetOpaqueIds = new Set<string>();
+  const recordsByKey = new Map<string, ReviewMediaRecord>();
+  for (const recordKey of plan.recordKeys) {
+    const record = normalizeRecord(store.read(recordKey));
+    if (!record || record.taskId !== plan.taskId || recordKey !== mediaRecordKey(record.taskId, record.frameId, record.variant)) throw new ReviewMediaConflictError();
+    recordsByKey.set(recordKey, record);
+    targetOpaqueIds.add(record.id);
+  }
+  const taskIndex = requireTaskMediaIndex(store.read(taskMediaIndexKey(plan.taskId)), plan.taskId);
+  if (taskIndex.entries.length !== recordsByKey.size || taskIndex.entries.some((entry) => !recordsByKey.has(entry.recordKey))) throw new ReviewMediaConflictError();
+  for (const entry of taskIndex.entries) {
+    const record = recordsByKey.get(entry.recordKey)!;
+    const locator = normalizeLocator(store.read(entry.locatorKey));
+    if (!locator || !matchesEntry(entry, entry.recordKey, record) || !matchesLocatorRecord(locator, record)) throw new ReviewMediaConflictError();
+    const blobIndex = requireBlobIndex(store.read(mediaBlobIndexKey(record.blobKey)), record.blobKey);
+    if (!blobIndex.entries.some((item) => sameEntry(item, entry))) throw new ReviewMediaConflictError();
+  }
+  for (const recordKey of plan.recordKeys) {
+    store.delete(recordKey);
+  }
+  for (const locatorKey of plan.locatorKeys) {
+    const locator = normalizeLocator(store.read(locatorKey));
+    if (locator?.taskId === plan.taskId) targetOpaqueIds.add(locator.opaqueId);
+    store.delete(locatorKey);
+  }
+
+  for (const blobIndexKey of plan.blobIndexKeys) {
+    const blobKey = blobIndexKey.replace("media-blob-index:", "media-blob:");
+    const index = requireBlobIndex(store.read(blobIndexKey), blobKey);
+    const remaining = index.entries.filter((entry) => !targetRecordKeys.has(entry.recordKey) && !targetOpaqueIds.has(entry.opaqueId));
+    if (remaining.length === index.entries.length) continue;
+    if (remaining.length === 0) {
+      store.delete(blobIndexKey);
+      store.delete(blobKey);
+    } else store.write(blobIndexKey, { ...index, entries: remaining });
+  }
+
+  store.delete(taskMediaIndexKey(plan.taskId));
+  // The purged transition invalidates concurrent readers before the access
+  // record disappears with the project. A missing access is also unavailable.
+  store.delete(accessKey);
 }
 
 /** Must be invoked in an outer mutateDbWithStore using planTaskMediaStoreKeys(). */
@@ -503,6 +683,28 @@ function requireBlobIndex(value: unknown, blobKey: string): MediaBlobIndex {
   const entries = normalizeEntries(index.entries);
   if (entries.length !== index.entries.length) throw new ReviewMediaConflictError();
   return { blobKey, entries };
+}
+
+function rawBlobIndexMayReferenceTarget(value: unknown, recordKeys: Set<string>, opaqueIds: Set<string>) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const entries = (value as { entries?: unknown }).entries;
+  if (!Array.isArray(entries)) return false;
+  return entries.some((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+    const candidate = entry as { recordKey?: unknown; opaqueId?: unknown };
+    return (typeof candidate.recordKey === "string" && recordKeys.has(candidate.recordKey)) ||
+      (typeof candidate.opaqueId === "string" && opaqueIds.has(candidate.opaqueId));
+  });
+}
+
+function rawLocatorMayReferenceTarget(value: unknown, locatorKey: string, taskId: string, recordKeys: Set<string>, opaqueIds: Set<string>) {
+  const keyOpaqueId = locatorKey.startsWith("media-id:") ? locatorKey.slice("media-id:".length) : undefined;
+  if (keyOpaqueId && opaqueIds.has(keyOpaqueId)) return true;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const candidate = value as { taskId?: unknown; recordKey?: unknown; opaqueId?: unknown };
+  return candidate.taskId === taskId ||
+    (typeof candidate.recordKey === "string" && recordKeys.has(candidate.recordKey)) ||
+    (typeof candidate.opaqueId === "string" && opaqueIds.has(candidate.opaqueId));
 }
 
 function normalizeEntries(value: unknown[], prefix?: string) {
