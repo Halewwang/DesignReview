@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { app, drainAiReviewJobsForTest } from "../server/index";
+import { administratorAccountIds, app, designerAccountIds, drainAiReviewJobsForTest, operationsAccountIds } from "../server/index";
 import { createEmptyDb, getStorageMode, isDurableStorage, mutateDb, readDb, readSessions } from "../server/db";
 import { startTestApiServer } from "./helpers/testApiServer";
 
@@ -85,6 +85,7 @@ beforeEach(async () => {
   delete process.env.AI_REVIEW_BACKGROUND_DELAY_MS;
   delete process.env.REVIEW_ADMIN_ACCESS_CODE;
   delete process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH;
+  process.env.REVIEW_ALLOW_UNPROVISIONED_LOGIN = "1";
   await mutateDb((db) => Object.assign(db, createEmptyDb()));
 });
 
@@ -100,14 +101,14 @@ describe("API validation and health", () => {
     process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "0";
     const access = await testRequest()
       .post("/api/access")
-      .send({ accessCode: "emke.de", role: "设计师", name: "Hale" });
+      .send({ accessCode: "Designer", accountId: "Kelly" });
 
     expect(access.status).toBe(200);
     expect(access.body.session).toMatchObject({
       token: expect.any(String),
       role: "设计师",
-      name: "Hale",
-      userId: "Hale",
+      name: "Kelly",
+      userId: "Kelly",
       expiresAt: expect.any(String)
     });
     expect(access.body.session).not.toHaveProperty("accessCode");
@@ -135,7 +136,7 @@ describe("API validation and health", () => {
 
     const access = await testRequest()
       .post("/api/access")
-      .send({ accessCode: "emke.de", role: "设计师", name: "Hale" });
+      .send({ accessCode: "Designer", accountId: "Kelly" });
 
     expect(access.status).toBe(200);
     expect(fileSnapshot(reviewPath)).toBe(beforeLogin);
@@ -185,6 +186,31 @@ describe("API validation and health", () => {
     expect(department.status).toBe(200);
     expect(department.body.session).toMatchObject({ role: "部门负责人", name: "Department Lead", userId: "Department Lead" });
     expect(unknown.status).toBe(401);
+  });
+
+  it("derives the role from each provisioned account and rejects unlisted accounts in production mode", async () => {
+    process.env.REVIEW_ALLOW_UNPROVISIONED_LOGIN = "0";
+
+    for (const accountId of designerAccountIds) {
+      const response = await testRequest().post("/api/access").send({ accountId, accessCode: "Designer" });
+      expect(response.status).toBe(200);
+      expect(response.body.session).toMatchObject({ role: "设计师", name: accountId, userId: accountId });
+    }
+    for (const accountId of administratorAccountIds) {
+      const response = await testRequest().post("/api/access").send({ accountId, accessCode: "admin" });
+      expect(response.status).toBe(200);
+      expect(response.body.session).toMatchObject({ role: "管理员", name: accountId, userId: accountId });
+    }
+    for (const accountId of operationsAccountIds) {
+      const response = await testRequest().post("/api/access").send({ accountId, accessCode: "Operations" });
+      expect(response.status).toBe(200);
+      expect(response.body.session).toMatchObject({ role: "运营", name: accountId, userId: accountId });
+    }
+
+    const unlisted = await testRequest().post("/api/access").send({ accountId: "Unlisted", accessCode: "Designer" });
+    const wrongCode = await testRequest().post("/api/access").send({ accountId: "Mayson", accessCode: "Designer" });
+    expect(unlisted.status).toBe(401);
+    expect(wrongCode.status).toBe(401);
   });
 
   it.each(["设计总监", "未知角色"])("rejects a persisted bearer session with the unsupported %s role", async (role) => {
@@ -1015,7 +1041,7 @@ describe("API validation and health", () => {
 
   it("rejects designer and administrator operations reviews", async () => {
     process.env.REVIEW_ALLOW_LEGACY_HEADER_AUTH = "0";
-    const designerToken = await issueSession("设计师", "Hale");
+    const designerToken = await issueSession("设计师", "Designer Test");
     const adminToken = await issueSession("管理员", "Admin");
     await seedOperationReviewTask();
 

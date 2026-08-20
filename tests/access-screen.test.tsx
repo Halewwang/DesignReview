@@ -1,10 +1,13 @@
 /** @vitest-environment happy-dom */
 import { act } from "react";
+import { Window } from "happy-dom";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+const storageWindow = new Window({ url: "http://localhost" });
+Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storageWindow.localStorage });
 
 type RootHandle = { unmount: () => void };
 const stylesSource = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
@@ -148,6 +151,9 @@ describe("login screen preferences integration", () => {
     const card = document.querySelector<HTMLElement>(".access-card")!;
     const trigger = document.querySelector<HTMLButtonElement>('[aria-label="打开偏好设置"]')!;
     expect(card.querySelector(".preference-switcher")).toBeNull();
+    expect(card.querySelector('[role="combobox"]')).toBeNull();
+    expect(card.textContent).toContain("账户 ID");
+    expect(card.textContent).toContain("访问口令");
     expect(card.contains(trigger)).toBe(false);
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
 

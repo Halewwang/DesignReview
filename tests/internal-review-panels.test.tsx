@@ -126,11 +126,10 @@ afterEach(async () => {
 });
 
 describe("internal staged-review role controls", () => {
-  it("keeps all four internal roles in login and gives each role its stage-first queue", () => {
+  it("derives internal roles from the account directory and gives each role its stage-first queue", () => {
     const mainSource = readFileSync(resolve(process.cwd(), "src/main.tsx"), "utf8");
-    for (const role of ["设计师", "部门负责人", "运营", "管理员"]) {
-      expect(mainSource).toContain(`<option value="${role}">`);
-    }
+    expect(mainSource).toContain("body: JSON.stringify({ accessCode, accountId: name })");
+    expect(mainSource).not.toContain('<option value="设计师">');
 
     const tasks = [
       { id: "own-final", status: "final_review", submitterId: "hale", submitterName: "Hale" },

@@ -26,7 +26,7 @@ import { canManageReviewTask, dashboardCommandCenter, filterReviewFramesByRound,
 import { scoreTone } from "./shared/scoreDisplay";
 import { detectPreferredLanguage, languageLabel, localizeDynamicText, type Language } from "./shared/i18n";
 import { localizedArrayItem, reviewText } from "./shared/localizedReviewText";
-import { accessCodeForRoleSelection, normalizeStoredSession, type StoredSession } from "./shared/session";
+import { normalizeStoredSession, type StoredSession } from "./shared/session";
 import { applyTheme, persistTheme, readStoredTheme, type Theme } from "./shared/theme";
 import { DEFAULT_UPLOAD_DATA_URL_CHARACTER_BUDGET, partitionImageFiles, prepareUploadImageDrafts, uploadRequestErrorMessage, uploadRequestKey, uploadRequestSignature, validateImageFiles, type UploadRequestKeyCache } from "./shared/uploads";
 import { createLatestRequestController, createRequestIdentityKey } from "./shared/requestControl";
@@ -171,7 +171,6 @@ const aiRubric = [
   { key: "delivery_standard", label: "交付规范", maxScore: 15, definition: "尺寸、安全区、文案准确性、素材完整性和导出质量是否达标。" },
   { key: "design_system_discipline", label: "设计系统纪律", maxScore: 10, definition: "是否以 EMKE VIS 为最高依据，保持网格、字体层级、留白、组件/模块和跨 Frame 视觉系统一致。" }
 ];
-const defaultAccessCode = "emke.de";
 const languageStorageKey = "emke-language";
 const navigationStorageKey = "emke-navigation:v1";
 const primaryQueueDescription: Record<Role, string> = {
@@ -184,7 +183,10 @@ const primaryQueueDescription: Record<Role, string> = {
 const uiCopy: Record<Language, Record<string, string>> = {
   zh: {
     "Internal design review command center. Use the access code to create tasks, select Frames, and view AI pre-review results.": "内部设计审核工作台。使用访问口令进入后，可创建任务、选择 Frame 并查看 AI 初审结果。",
+    "Account ID": "账户 ID",
+    "Enter your assigned account ID": "输入已分配的账户 ID",
     "Access code": "访问口令",
+    "Enter your assigned access code": "输入已分配的访问口令",
     "Administrator access code": "管理员访问口令",
     "Use the dedicated administrator code configured by the server": "请输入服务端配置的管理员专用口令",
     "Current role": "当前身份",
@@ -712,17 +714,19 @@ class AppErrorBoundary extends React.Component<{ children: React.ReactNode; rese
 }
 
 function AccessScreen({ theme, onThemeChange, onEnter }: { theme: Theme; onThemeChange: (theme: Theme) => void; onEnter: (session: Session) => void }) {
-  const { t, label, language, setLanguage } = useI18n();
-  const [accessCode, setAccessCode] = useState(defaultAccessCode);
-  const [role, setRole] = useState<Role>("设计师");
+  const { t, language, setLanguage } = useI18n();
+  const [accessCode, setAccessCode] = useState("");
   const [name, setName] = useState("");
   const [error, setError] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (isSubmitting) return;
     setError("");
+    setIsSubmitting(true);
     try {
-      const response = await fetch("/api/access", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accessCode, role, name }) });
+      const response = await fetch("/api/access", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accessCode, accountId: name }) });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) {
         setError(result.error ?? t("Request failed"));
@@ -734,6 +738,8 @@ function AccessScreen({ theme, onThemeChange, onEnter }: { theme: Theme; onTheme
       onEnter(session);
     } catch (error) {
       setError(error instanceof Error ? error.message : t("Request failed"));
+    } finally {
+      setIsSubmitting(false);
     }
   }
 
@@ -762,15 +768,13 @@ function AccessScreen({ theme, onThemeChange, onEnter }: { theme: Theme; onTheme
           <BrandLogo variant="wordmark" className="access-brand-logo" />
         </div>
         <p>{t("Internal design review command center. Use the access code to create tasks, select Frames, and view AI pre-review results.")}</p>
+        <label>{t("Account ID")}<input value={name} onChange={(event) => setName(event.target.value)} placeholder={t("Enter your assigned account ID")} autoComplete="username" required /></label>
         <label>
-          {t(role === "管理员" ? "Administrator access code" : "Access code")}
-          <input type="password" value={accessCode} onChange={(event) => setAccessCode(event.target.value)} placeholder={role === "管理员" ? t("Use the dedicated administrator code configured by the server") : defaultAccessCode} required />
-          {role === "管理员" && <small className="meta">{t("Use the dedicated administrator code configured by the server")}</small>}
+          {t("Access code")}
+          <input type="password" value={accessCode} onChange={(event) => setAccessCode(event.target.value)} placeholder={t("Enter your assigned access code")} autoComplete="current-password" required />
         </label>
-        <label>{t("Current role")}<select value={role} onChange={(event) => { const nextRole = event.target.value as Role; setRole(nextRole); setAccessCode(accessCodeForRoleSelection(nextRole, defaultAccessCode)); setError(""); }}><option value="设计师">{label("设计师")}</option><option value="部门负责人">{label("部门负责人")}</option><option value="运营">{label("运营")}</option><option value="管理员">{label("管理员")}</option></select></label>
-        <label>{t("Name")}<input value={name} onChange={(event) => setName(event.target.value)} placeholder={t("Used in activity logs")} required /></label>
         {error && <div className="error">{error}</div>}
-        <button className="primary access-submit" type="submit">{t("Enter workspace")} <ChevronRight size={16} /></button>
+        <button className="primary access-submit" type="submit" disabled={isSubmitting}>{isSubmitting ? t("Processing...") : t("Enter workspace")} <ChevronRight size={16} /></button>
       </form>
     </main>
   );

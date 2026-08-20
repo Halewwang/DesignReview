@@ -909,8 +909,9 @@ describe("operations UI contracts", () => {
     expect(mainSource).toContain("description={t(primaryQueueDescription[session.role])}");
   });
 
-  it("offers all four roles in workflow order at login", () => {
-    expect(mainSource).toMatch(/<option value="设计师">[\s\S]*<option value="部门负责人">[\s\S]*<option value="运营">[\s\S]*<option value="管理员">/);
+  it("derives the login role from the provisioned account ID", () => {
+    expect(mainSource).toContain("body: JSON.stringify({ accessCode, accountId: name })");
+    expect(mainSource).not.toMatch(/<option value="设计师">[\s\S]*<option value="部门负责人">[\s\S]*<option value="运营">[\s\S]*<option value="管理员">/);
   });
 
   it("shows task creation only to designers", () => {

@@ -45,6 +45,18 @@ dotenv.config();
 export const app = express();
 const port = Number(process.env.API_PORT ?? 8787);
 const accessCode = process.env.REVIEW_ACCESS_CODE ?? "emke.de";
+const designerAccessCode = "Designer";
+const administratorAccessCode = "admin";
+const operationsAccessCode = "Operations";
+export const designerAccountIds = ["Kelly", "Yman", "Jacket", "YE", "Can", "Clavin", "Cooked rice", "Ruby", "Rong", "Magic", "Sun", "Azura", "Alan"] as const;
+export const administratorAccountIds = ["Hale", "Cici", "James", "Jan"] as const;
+export const operationsAccountIds = ["Mayson"] as const;
+type ProvisionedLogin = { accountId: string; role: Role; accessCode: string };
+const provisionedLogins: ProvisionedLogin[] = [
+  ...designerAccountIds.map((accountId) => ({ accountId, role: "设计师" as const, accessCode: designerAccessCode })),
+  ...administratorAccountIds.map((accountId) => ({ accountId, role: "管理员" as const, accessCode: administratorAccessCode })),
+  ...operationsAccountIds.map((accountId) => ({ accountId, role: "运营" as const, accessCode: operationsAccessCode }))
+];
 type RequestActor = { actorName: string; actorRole: Role; actorId?: string };
 export type AiReviewQueueMessage = { jobId: string; taskId: string; submissionRound: number };
 export const AI_REVIEW_QUEUE_TOPIC = "emke-ai-review";
@@ -93,6 +105,15 @@ function expectedAccessCode(role: Role) {
   const adminAccessCode = process.env.REVIEW_ADMIN_ACCESS_CODE?.trim();
   if (adminAccessCode) return adminAccessCode;
   return process.env.VERCEL === "1" ? undefined : accessCode;
+}
+
+function findProvisionedLogin(accountId: string) {
+  const normalized = accountId.toLocaleLowerCase("en-US");
+  return provisionedLogins.find((account) => account.accountId.toLocaleLowerCase("en-US") === normalized);
+}
+
+function unprovisionedLoginAllowedForTests() {
+  return process.env.NODE_ENV === "test" && process.env.REVIEW_ALLOW_UNPROVISIONED_LOGIN === "1";
 }
 
 async function requireAccess(req: express.Request, res: express.Response, next: express.NextFunction) {
@@ -405,11 +426,14 @@ app.use(express.json({ limit: process.env.API_JSON_LIMIT ?? "240mb" }));
 app.use(requireAccess);
 
 app.post("/api/access", async (req, res) => {
+  const suppliedAccountId = String(req.body?.accountId ?? req.body?.name ?? "").trim();
+  const provisionedLogin = findProvisionedLogin(suppliedAccountId);
   const requestedRole = req.body?.role;
-  const role = isClientRole(requestedRole) ? requestedRole : undefined;
-  const name = String(req.body?.name ?? "").trim();
-  const expectedCode = role ? expectedAccessCode(role) : undefined;
-  if (!role || !name || !expectedCode || req.body?.accessCode !== expectedCode) {
+  const fallbackRole = unprovisionedLoginAllowedForTests() && isClientRole(requestedRole) ? requestedRole : undefined;
+  const role = provisionedLogin?.role ?? fallbackRole;
+  const name = provisionedLogin?.accountId ?? suppliedAccountId;
+  const expectedCode = provisionedLogin?.accessCode ?? (role ? expectedAccessCode(role) : undefined);
+  if (!role || !name || (provisionedLogin && fallbackRole && provisionedLogin.role !== fallbackRole) || !expectedCode || req.body?.accessCode !== expectedCode) {
     const error = role === "管理员"
       ? expectedCode ? "管理员访问口令错误" : "管理员访问口令未配置"
       : "访问口令错误";
