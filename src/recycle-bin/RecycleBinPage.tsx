@@ -3,37 +3,9 @@ import type { Language } from "../shared/i18n";
 import type { ClientRole } from "../shared/reviewContracts";
 import { ModalDialog } from "./ModalDialog";
 import type { RecycleBinItem } from "./recycleBinApi";
+import { formatRecycleDateTime, remainingRecycleTime } from "./recycleBinPresentation";
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
-
-export type RemainingRecycleTime = {
-  key: string;
-  values?: Record<string, number>;
-  expired: boolean;
-};
-
-export function remainingRecycleTime(purgeAfter: string, currentTime = Date.now()): RemainingRecycleTime {
-  const milliseconds = Date.parse(purgeAfter) - currentTime;
-  if (!Number.isFinite(milliseconds) || milliseconds <= 0) return { key: "Expired, awaiting cleanup", expired: true };
-  const totalSeconds = Math.ceil(milliseconds / 1000);
-  const days = Math.floor(totalSeconds / 86_400);
-  const hours = Math.floor((totalSeconds % 86_400) / 3_600);
-  const minutes = Math.floor((totalSeconds % 3_600) / 60);
-  const seconds = totalSeconds % 60;
-  if (days > 0) return { key: "{days} days {hours} hours remaining", values: { days, hours }, expired: false };
-  if (hours > 0) return { key: "{hours} hours {minutes} minutes remaining", values: { hours, minutes }, expired: false };
-  if (minutes > 0 || seconds > 0) return { key: "{minutes} minutes {seconds} seconds remaining", values: { minutes, seconds }, expired: false };
-  return { key: "Expired, awaiting cleanup", expired: true };
-}
-
-export function formatRecycleDateTime(value: string, language: Language) {
-  const parsed = Date.parse(value);
-  if (!Number.isFinite(parsed)) return value;
-  return new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
-    dateStyle: "medium",
-    timeStyle: "short"
-  }).format(new Date(parsed));
-}
 
 export function RecycleBinPage({
   items,
@@ -58,14 +30,16 @@ export function RecycleBinPage({
   t: Translate;
   label: (value: string) => string;
 }) {
-  const [clock, setClock] = useState(() => now?.() ?? Date.now());
+  const [clock, setClock] = useState(Date.now);
   const [restoring, setRestoring] = useState<string>("");
   const [conflict, setConflict] = useState("");
   const [restoreDialogItem, setRestoreDialogItem] = useState<RecycleBinItem | null>(null);
   const canRestore = role === "设计师" || role === "部门负责人" || role === "管理员";
 
   useEffect(() => {
-    const timer = window.setInterval(() => setClock(now?.() ?? Date.now()), 1000);
+    const refreshClock = () => setClock(now?.() ?? Date.now());
+    refreshClock();
+    const timer = window.setInterval(refreshClock, 1000);
     return () => window.clearInterval(timer);
   }, [now]);
 

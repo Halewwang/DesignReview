@@ -3,8 +3,9 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DeleteProjectDialog } from "../src/recycle-bin/DeleteProjectDialog";
-import { RecycleBinPage, formatRecycleDateTime, remainingRecycleTime } from "../src/recycle-bin/RecycleBinPage";
+import { RecycleBinPage } from "../src/recycle-bin/RecycleBinPage";
 import { createRecycleBinApi, type RecycleBinItem, type RecycleBinRequest } from "../src/recycle-bin/recycleBinApi";
+import { formatRecycleDateTime, remainingRecycleTime } from "../src/recycle-bin/recycleBinPresentation";
 import { canAccessRecycleBin, normalizeStoredReviewNavigation } from "../src/shared/reviewFlow";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
