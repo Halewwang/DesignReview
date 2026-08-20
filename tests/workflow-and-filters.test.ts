@@ -924,7 +924,9 @@ describe("operations UI contracts", () => {
     expect(canManageReviewTask({ role: "运营", ownsTask: true, selectedRound: 2, submissionRound: 2 })).toBe(false);
     expect(canManageReviewTask({ role: "管理员", ownsTask: true, selectedRound: 2, submissionRound: 2 })).toBe(false);
     expect(canManageReviewTask({ role: "设计师", ownsTask: true, selectedRound: 1, submissionRound: 2 })).toBe(false);
-    expect(mainSource).toMatch(/const canDelete = canManageTask && \[/);
+    expect(mainSource).toContain("const canRecycle = viewingCurrentRound");
+    expect(mainSource).toContain('session.role === "管理员" || session.role === "部门负责人" || (session.role === "设计师" && ownsTask)');
+    expect(mainSource).not.toMatch(/const canDelete = canManageTask && \[/);
     expect(mainSource).toContain('String(detailData.task.submitterId ?? "").trim().toLowerCase() === session.accountId.trim().toLowerCase()');
     expect(mainSource).not.toContain("[detailData.task.submitterId, detailData.task.submitterName]");
   });

@@ -65,7 +65,7 @@ export type ReviewTimelineContext = {
   jobStage?: string;
 };
 
-export type ReviewAppView = "dashboard" | "new" | "detail" | "vis" | "settings";
+export type ReviewAppView = "dashboard" | "new" | "detail" | "vis" | "settings" | "recycle-bin";
 
 export type ReviewNavigationState = {
   view: ReviewAppView;
@@ -86,7 +86,11 @@ const issueSeverityRank: Record<string, number> = { 严重: 0, 中等: 1, 轻微
 const actionStatuses = new Set(["draft", "figma_reading", "frame_selection", "figma_read_failed", "ai_review_failed"]);
 const liveReviewStatuses = new Set(["ai_reviewing", "resubmitted", "department_review", "operation_review", "final_review"]);
 const referenceStatuses = new Set(["approved", "archived", "withdrawn", "voided"]);
-const reviewViews = new Set<ReviewAppView>(["dashboard", "new", "detail", "vis", "settings"]);
+const reviewViews = new Set<ReviewAppView>(["dashboard", "new", "detail", "vis", "settings", "recycle-bin"]);
+
+export function canAccessRecycleBin(role: ClientRole) {
+  return role === "设计师" || role === "部门负责人" || role === "管理员";
+}
 
 export function mobileBackTarget(view: ReviewAppView): ReviewAppView | null {
   return view === "dashboard" ? null : "dashboard";
@@ -166,6 +170,7 @@ export function normalizeStoredReviewNavigation(value: unknown, role?: ClientRol
     ? "detail"
     : reviewViews.has(input.view as ReviewAppView) ? input.view as ReviewAppView : "dashboard";
   if (role && role !== "设计师" && view === "new") return { view: "dashboard", activeTaskId: null };
+  if (role && view === "recycle-bin" && !canAccessRecycleBin(role)) return { view: "dashboard", activeTaskId: null };
   if (view === "detail" && !activeTaskId) return { view: "dashboard", activeTaskId: null };
   return {
     view,

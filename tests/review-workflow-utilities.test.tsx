@@ -10,7 +10,7 @@ const chinese: Record<string, string> = {
   "Review utilities": "审核辅助操作",
   Refresh: "刷新",
   Withdraw: "撤回",
-  Void: "作废",
+  "Delete project": "删除项目",
   More: "更多"
 };
 
@@ -21,8 +21,8 @@ function renderActions(language: "zh" | "en") {
       reload={vi.fn()}
       canWithdraw
       withdrawTask={vi.fn()}
-      canDelete
-      deleteTask={vi.fn()}
+      canRecycle
+      recycleProject={vi.fn()}
       t={t}
     />
   );
@@ -30,8 +30,8 @@ function renderActions(language: "zh" | "en") {
 
 describe("review workflow utility actions", () => {
   it.each([
-    ["zh", ["刷新", "撤回", "作废", "更多"]],
-    ["en", ["Refresh", "Withdraw", "Void", "More"]]
+    ["zh", ["刷新", "撤回", "删除项目", "更多"]],
+    ["en", ["Refresh", "Withdraw", "Delete project", "More"]]
   ] as const)("renders direct wide actions and one narrow disclosure in %s", (language, labels) => {
     const html = renderActions(language);
 
@@ -40,6 +40,13 @@ describe("review workflow utility actions", () => {
     for (const label of labels) expect(html).toContain(label);
     expect(html).toMatch(/workflow-utility-actions--wide[\s\S]*Refresh|workflow-utility-actions--wide[\s\S]*刷新/);
     expect(html).toMatch(/<details class="workflow-overflow">[\s\S]*<summary>[\s\S]*(?:More|更多)/);
+  });
+
+  it("uses the explicit Delete project label and does not retain the legacy Void label", () => {
+    const html = renderActions("en");
+
+    expect(html).toContain("Delete project");
+    expect(html).not.toContain(">Void<");
   });
 
   it("shows direct actions only when the action column has room and keeps the narrow disclosure touchable", () => {

@@ -47,6 +47,9 @@ import { WorkflowUtilityActions } from "./review/WorkflowUtilityActions";
 import { aiReviewProgressStep, ReviewFlowRail as ReviewFlowRailView } from "./review/ReviewFlowRail";
 import { FinalReviewPage } from "./final-review/FinalReviewPage";
 import { resolveFinalReviewRouteAccess } from "./final-review/finalReviewApi";
+import { DeleteProjectDialog } from "./recycle-bin/DeleteProjectDialog";
+import { RecycleBinPage } from "./recycle-bin/RecycleBinPage";
+import { createRecycleBinApi, type RecycleBinItem } from "./recycle-bin/recycleBinApi";
 
 type ContentType = "电商页面" | "Amazon A+ 页面" | "官网 Banner";
 
@@ -200,6 +203,33 @@ const uiCopy: Record<Language, Record<string, string>> = {
     "Back to dashboard": "返回工作台",
     "Menu": "Menu",
     "Dashboard": "工作台",
+    "Recycle Bin": "回收站",
+    "Project recovery": "项目恢复",
+    "Projects in the Recycle Bin are kept for 7 days before permanent removal.": "回收站中的项目会保留 7 天，之后将自动彻底删除。",
+    "Recycle Bin projects": "回收站项目",
+    "Loading Recycle Bin...": "正在读取回收站...",
+    "No projects in the Recycle Bin": "回收站中没有项目",
+    "Deleted projects that you can recover will appear here.": "您可以恢复的已删除项目会显示在这里。",
+    "Deleted by {name}": "删除人：{name}",
+    "Deleted at": "删除时间",
+    "Previous stage": "删除前阶段",
+    "Permanent removal after": "彻底删除时间",
+    "Restore project": "恢复项目",
+    "Restoring...": "正在恢复...",
+    "Restore project failed": "恢复项目失败",
+    "This project changed. Refresh and try again.": "该项目已发生变化，请刷新后重试。",
+    "Expired, awaiting cleanup": "已到期，等待清理",
+    "{days} days {hours} hours remaining": "剩余 {days} 天 {hours} 小时",
+    "{hours} hours {minutes} minutes remaining": "剩余 {hours} 小时 {minutes} 分钟",
+    "{minutes} minutes {seconds} seconds remaining": "剩余 {minutes} 分钟 {seconds} 秒",
+    "Delete project": "删除项目",
+    "Delete project failed": "删除项目失败",
+    "Deleting...": "正在删除...",
+    "Deletion reason": "删除原因",
+    "Move this project to the Recycle Bin. It can be restored for 7 days.": "项目将移入回收站，7 天内可恢复。",
+    "All {count} review rounds will move to the Recycle Bin": "全部 {count} 轮审核都会移入回收站",
+    "The project will return to its previous review stage. Cancelled reviews and old final-review links will stay inactive.": "项目会恢复到删除前的审核阶段。已取消的审核和旧的终审链接会保持无效。",
+    "The project remains available until the server removes it.": "在服务端彻底删除前，项目仍可恢复。",
     "VIS source": "VIS 标准源",
     "Settings": "设置",
     "Account settings": "账户设置",
@@ -694,6 +724,7 @@ function App() {
           {view === "dashboard" && <Dashboard session={session} onNew={() => navigate("new")} onOpen={(id) => navigate("detail", id)} />}
           {view === "new" && <NewTask session={session} onBack={() => navigate("dashboard")} onDetail={(id) => navigate("detail", id)} />}
           {view === "detail" && activeTaskId && <ReviewDetail session={session} taskId={activeTaskId} onDashboard={() => navigate("dashboard")} />}
+          {view === "recycle-bin" && <RecycleBin session={session} />}
           {view === "vis" && <VisPage session={session} />}
           {view === "settings" && <SettingsPage session={session} onSessionInvalidated={clearSession} />}
         </Shell>
@@ -1081,6 +1112,29 @@ function TaskFilterBar({ filters, onChange }: { filters: TaskFilters; onChange: 
   );
 }
 
+function RecycleBin({ session }: { session: Session }) {
+  const { t, label, language } = useI18n();
+  const recycleBinApi = useMemo(() => createRecycleBinApi((path, options) => api(path, session, options)), [session]);
+  const { data, error, loading, reload } = useApi<RecycleBinItem[]>("/api/recycle-bin", session, []);
+
+  return (
+    <RecycleBinPage
+      items={data}
+      loading={loading}
+      error={error}
+      role={session.role}
+      language={language}
+      onRefresh={reload}
+      onRestore={async (item) => {
+        await recycleBinApi.restore(item);
+        await reload();
+      }}
+      t={t}
+      label={label}
+    />
+  );
+}
+
 function TaskCard({ task, onOpen, compact = false }: { task: Task; onOpen: (id: string) => void; compact?: boolean }) {
   const { t, label } = useI18n();
   const isReviewing = task.status === "ai_reviewing";
@@ -1308,6 +1362,8 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
   const [activeIssueId, setActiveIssueId] = useState("");
   const [issueComposer, setIssueComposer] = useState<{ frameId?: string; annotation?: { type: "point"; xPercent: number; yPercent: number } }>();
   const [error, setError] = useState("");
+  const [deleteProjectOpen, setDeleteProjectOpen] = useState(false);
+  const [deleteProjectConflict, setDeleteProjectConflict] = useState(false);
   const [resubmitBusy, setResubmitBusy] = useState(false);
   const uploadResubmitInputRef = useRef<HTMLInputElement>(null);
   const uploadResubmitRequestKeyRef = useRef<UploadRequestKeyCache | undefined>(undefined);
@@ -1457,14 +1513,14 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
     }
   }
 
-  async function deleteTask() {
-    if (!window.confirm(t("Confirm voiding this review task? Its Frames, results, issues, and activity history will be retained."))) return;
+  async function recycleProject(input: { reason: string; expectedUpdatedAt: string }) {
     setError("");
+    setDeleteProjectConflict(false);
     try {
-      await api(`/api/reviews/${taskId}`, session, { method: "DELETE" });
+      await api(`/api/reviews/${taskId}/recycle`, session, { method: "POST", body: input });
       onDashboard();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("Void failed"));
+      throw err;
     }
   }
 
@@ -1478,7 +1534,10 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
     submissionRound: detailData.task.submissionRound
   });
   const canWithdraw = canManageTask && ["frame_selection", "needs_revision", "resubmitted", "figma_read_failed", "ai_review_failed"].includes(detailData.task.status);
-  const canDelete = canManageTask && ["draft", "figma_reading", "frame_selection", "ai_reviewing", "needs_revision", "resubmitted", "approved", "archived", "withdrawn", "figma_read_failed", "ai_review_failed"].includes(detailData.task.status);
+  const canRecycle = viewingCurrentRound
+    && detailData.task.status !== "recycled"
+    && detailData.task.status !== "voided"
+    && (session.role === "管理员" || session.role === "部门负责人" || (session.role === "设计师" && ownsTask));
   const currentFramesHaveInternalMedia = frames.length > 0 && frames.every((frame) => isReviewMediaUrl(frame.exportedImageUrl) || isReviewMediaUrl(frame.thumbnailUrl));
   const uploadRecoveryStatuses = ["draft", "figma_reading", "figma_read_failed", "frame_selection", "needs_revision"];
   const needsUploadRecovery = uploadRecoveryStatuses.includes(detailData.task.status)
@@ -1529,9 +1588,19 @@ function ReviewDetail({ session, taskId, onDashboard }: { session: Session; task
         mustFixCount={activeIssues.filter((issue) => issue.mustFix).length}
         round={currentRound}
         primaryAction={<CurrentRoundBusinessActions submissionRound={detailData.task.submissionRound} selectedRound={currentRound}>{primaryAction}</CurrentRoundBusinessActions>}
-        overflow={<CurrentRoundBusinessActions submissionRound={detailData.task.submissionRound} selectedRound={currentRound}><WorkflowUtilityActions secondaryAction={secondaryAction} reload={reload} canWithdraw={canWithdraw} withdrawTask={withdrawTask} canDelete={canDelete} deleteTask={deleteTask} t={t} /></CurrentRoundBusinessActions>}
+        overflow={<CurrentRoundBusinessActions submissionRound={detailData.task.submissionRound} selectedRound={currentRound}><WorkflowUtilityActions secondaryAction={secondaryAction} reload={reload} canWithdraw={canWithdraw} withdrawTask={withdrawTask} canRecycle={canRecycle} recycleProject={() => { setDeleteProjectConflict(false); setDeleteProjectOpen(true); }} t={t} /></CurrentRoundBusinessActions>}
       />
       {(loadError || error) && <div className="error" role="alert">{loadError || error}</div>}
+      {deleteProjectConflict ? <div className="error recycle-bin-conflict" role="alert"><span>{t("This project changed. Refresh and try again.")}</span><button type="button" onClick={() => { setDeleteProjectConflict(false); reload(); }}>{t("Refresh")}</button></div> : null}
+      {deleteProjectOpen ? (
+        <DeleteProjectDialog
+          task={detailData.task}
+          onDelete={recycleProject}
+          onClose={() => setDeleteProjectOpen(false)}
+          onConflict={() => setDeleteProjectConflict(true)}
+          t={t}
+        />
+      ) : null}
       <WorkflowActionPanel
         role={session.role}
         status={detailData.task.status}

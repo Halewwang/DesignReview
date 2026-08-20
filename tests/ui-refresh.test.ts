@@ -224,7 +224,7 @@ describe("approved UI refresh contracts", () => {
     const detail = mainSource.slice(mainSource.indexOf("function ReviewDetail"), mainSource.indexOf("function DecisionStrip"));
     expect(mainSource).toContain("function DecisionStrip");
     expect(detail.indexOf("<DecisionStrip")).toBeLessThan(detail.indexOf('className="review-layout"'));
-    expect(detail).toMatch(/<WorkflowUtilityActions[\s\S]*?withdrawTask=\{withdrawTask\}[\s\S]*?deleteTask=\{deleteTask\}/);
+    expect(detail).toMatch(/<WorkflowUtilityActions[\s\S]*?withdrawTask=\{withdrawTask\}[\s\S]*?recycleProject=\{\(\) => \{ setDeleteProjectConflict\(false\); setDeleteProjectOpen\(true\); \}\}/);
   });
 
   it("aligns the decision actions, canvas toolbar, and issue panel to one desktop grid", () => {

@@ -3,10 +3,11 @@ import ArrowLeft from "lucide-react/dist/esm/icons/arrow-left.mjs";
 import FileText from "lucide-react/dist/esm/icons/file-text.mjs";
 import Gauge from "lucide-react/dist/esm/icons/gauge.mjs";
 import Settings from "lucide-react/dist/esm/icons/settings.mjs";
+import Trash2 from "lucide-react/dist/esm/icons/trash-2.mjs";
 import { AccountSettingsPanel } from "./AccountSettingsPanel";
 import { BrandLogo } from "./BrandLogo";
 import type { Language } from "./shared/i18n";
-import { mobileBackTarget, type ReviewAppView } from "./shared/reviewFlow";
+import { canAccessRecycleBin, mobileBackTarget, type ReviewAppView } from "./shared/reviewFlow";
 import type { StoredSession } from "./shared/session";
 import type { Theme } from "./shared/theme";
 import { useAccountSettingsOverlay } from "./useAccountSettingsOverlay";
@@ -93,6 +94,7 @@ export function AppShell({
         <nav className="sidebar-nav">
           <span>{t("Menu")}</span>
           <button className={view === "dashboard" ? "active" : ""} type="button" onClick={() => onView("dashboard")}><Gauge size={15} /> {t("Dashboard")}</button>
+          {canAccessRecycleBin(session.role) ? <button className={view === "recycle-bin" ? "active" : ""} type="button" onClick={() => onView("recycle-bin")}><Trash2 size={15} /> {t("Recycle Bin")}</button> : null}
           <button className={view === "vis" ? "active" : ""} type="button" onClick={() => onView("vis")}><FileText size={15} /> {t("VIS source")}</button>
         </nav>
         <div className="sidebar-footer">

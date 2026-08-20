@@ -49,6 +49,30 @@ async function renderHarness() {
   return host;
 }
 
+async function renderNavigationShell(role: "设计师" | "部门负责人" | "运营" | "管理员") {
+  const host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(
+    <AppShell
+      theme="light"
+      onThemeChange={() => undefined}
+      language="en"
+      onLanguageChange={() => undefined}
+      session={{ token: "token", accountId: "qa", role, name: "QA", expiresAt: "2027-08-12T00:00:00.000Z" }}
+      view="dashboard"
+      onView={() => undefined}
+      onLogout={() => undefined}
+      onSwitchAccount={() => undefined}
+      translate={(key) => key}
+      label={(value) => value}
+    >
+      <main>Workspace</main>
+    </AppShell>
+  ));
+  return host;
+}
+
 function buttonByText(host: HTMLElement, text: string) {
   return [...host.querySelectorAll<HTMLButtonElement>("button")]
     .find((button) => button.textContent?.includes(text));
@@ -62,6 +86,17 @@ afterEach(async () => {
 });
 
 describe("AppShell account settings integration", () => {
+  it.each([
+    ["设计师", true],
+    ["部门负责人", true],
+    ["管理员", true],
+    ["运营", false]
+  ] as const)("shows Recycle Bin only to %s when eligibility is %s", async (role, expected) => {
+    const host = await renderNavigationShell(role);
+    const recycleBin = buttonByText(host, "Recycle Bin");
+    expect(Boolean(recycleBin)).toBe(expected);
+  });
+
   it("uses the approved decorative emblem on both responsive brand controls", async () => {
     const shell = await renderHarness();
     const mobileBrand = shell.querySelector<HTMLButtonElement>(".mobile-brand")!;

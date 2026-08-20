@@ -11,8 +11,8 @@ export type WorkflowUtilityActionsProps = {
   reload: () => void;
   canWithdraw: boolean;
   withdrawTask: () => void;
-  canDelete: boolean;
-  deleteTask: () => void;
+  canRecycle: boolean;
+  recycleProject: () => void;
   t: Translate;
 };
 
@@ -21,8 +21,8 @@ function UtilityButtons({
   reload,
   canWithdraw,
   withdrawTask,
-  canDelete,
-  deleteTask,
+  canRecycle,
+  recycleProject,
   t
 }: WorkflowUtilityActionsProps) {
   return (
@@ -30,7 +30,7 @@ function UtilityButtons({
       {secondaryAction}
       <button type="button" onClick={reload}><RefreshCw size={16} />{t("Refresh")}</button>
       {canWithdraw ? <button type="button" onClick={withdrawTask}><Undo2 size={16} />{t("Withdraw")}</button> : null}
-      {canDelete ? <button className="danger" type="button" onClick={deleteTask}><Trash2 size={16} />{t("Void")}</button> : null}
+      {canRecycle ? <button className="danger" type="button" onClick={recycleProject}><Trash2 size={16} />{t("Delete project")}</button> : null}
     </>
   );
 }

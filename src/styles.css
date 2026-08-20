@@ -6656,6 +6656,192 @@ textarea {
   background: rgba(0, 0, 0, .42);
 }
 
+/* Recycle Bin and project recovery */
+.recycle-bin-workspace {
+  display: grid;
+  align-content: start;
+  gap: var(--space-4);
+}
+
+.recycle-bin-head,
+.recycle-bin-item-head,
+.recycle-bin-item-actions,
+.recycle-bin-dialog-head,
+.recycle-bin-dialog-actions,
+.recycle-bin-conflict {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.recycle-bin-head {
+  align-items: end;
+  padding: var(--space-5);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--section-radius);
+}
+
+.recycle-bin-head h2,
+.recycle-bin-head p,
+.recycle-bin-item h3,
+.recycle-bin-item p,
+.recycle-bin-state h3,
+.recycle-bin-state p,
+.recycle-bin-dialog-head h3,
+.recycle-bin-dialog-head p,
+.recycle-bin-project-summary strong,
+.recycle-bin-project-summary span {
+  margin: 0;
+}
+
+.recycle-bin-head > div,
+.recycle-bin-dialog-head > div,
+.recycle-bin-project-summary {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.recycle-bin-head p,
+.recycle-bin-dialog-head p,
+.recycle-bin-item-head p,
+.recycle-bin-state p,
+.recycle-bin-project-summary span {
+  color: var(--muted);
+}
+
+.recycle-bin-list {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.recycle-bin-item {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-4);
+}
+
+.recycle-bin-countdown {
+  flex: 0 0 auto;
+  color: var(--accent);
+  background: color-mix(in oklch, var(--accent) 14%, transparent);
+  border: 1px solid color-mix(in oklch, var(--accent) 36%, transparent);
+  border-radius: 999px;
+  padding: 6px 10px;
+  font-size: var(--type-meta);
+  font-weight: 720;
+  white-space: nowrap;
+}
+
+.recycle-bin-countdown.expired {
+  color: var(--danger);
+  background: color-mix(in oklch, var(--danger) 14%, transparent);
+  border-color: color-mix(in oklch, var(--danger) 36%, transparent);
+}
+
+.recycle-bin-meta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.recycle-bin-meta > div {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.recycle-bin-meta dt {
+  color: var(--muted);
+  font-size: var(--type-meta);
+}
+
+.recycle-bin-meta dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.recycle-bin-state {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-5);
+}
+
+.recycle-bin-conflict {
+  justify-content: flex-start;
+}
+
+.recycle-bin-dialog {
+  position: fixed;
+  inset: var(--space-4) var(--space-4) var(--space-4) auto;
+  z-index: 90;
+  width: min(460px, 100%);
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  margin: 0;
+  padding: var(--space-5);
+  color: var(--foreground);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--section-radius);
+  box-shadow: 0 20px 60px var(--shadow-color);
+}
+
+.recycle-bin-dialog::backdrop {
+  background: rgba(0, 0, 0, .42);
+}
+
+.recycle-bin-dialog > form {
+  display: grid;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+
+.recycle-bin-dialog > form > label {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.recycle-bin-dialog textarea {
+  min-height: 96px;
+  resize: vertical;
+}
+
+.recycle-bin-project-summary {
+  margin-top: var(--space-4);
+  padding: var(--space-3);
+  background: color-mix(in oklch, var(--surface-secondary) 54%, var(--surface));
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.recycle-bin-dialog-actions {
+  justify-content: flex-start;
+  margin-top: var(--space-4);
+}
+
+@media (max-width: 760px) {
+  .recycle-bin-head,
+  .recycle-bin-item-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .recycle-bin-meta {
+    grid-template-columns: 1fr;
+  }
+
+  .recycle-bin-dialog {
+    inset: auto 0 0;
+    width: 100%;
+    max-height: 88vh;
+    border-radius: var(--section-radius) var(--section-radius) 0 0;
+  }
+}
+
 .evidence-issue-dialog-head {
   display: flex;
   justify-content: space-between;
