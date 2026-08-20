@@ -2693,6 +2693,11 @@ function safeAiProviderConfig() {
   return withoutSecret(getAiProviderConfig());
 }
 
+function safeErrorCode(error: unknown) {
+  const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  return typeof code === "string" && /^[A-Z0-9_]{1,32}$/i.test(code) ? code : undefined;
+}
+
 app.use((error: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
   const status = errorStatus(error);
   const message = clientErrorMessage(error);
@@ -2702,7 +2707,8 @@ app.use((error: unknown, req: express.Request, res: express.Response, _next: exp
     path: req.path,
     status,
     error: message,
-    requestId: req.header("x-vercel-id") ?? undefined
+    requestId: req.header("x-vercel-id") ?? undefined,
+    code: safeErrorCode(error)
   }));
   res.status(status).json({ error: message });
 });
